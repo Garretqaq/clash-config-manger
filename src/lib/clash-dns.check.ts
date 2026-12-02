@@ -178,11 +178,28 @@ const badMode = validateDns({ enable: true, nameserver: ['1.1.1.1'], 'enhanced-m
 assert.strictEqual(badMode.ok, false)
 assert.ok(badMode.errors.some((e) => e.includes('enhanced-mode')))
 
-// 合法 CIDR 边界
+// 合法 CIDR 边界与加强校验（多斜杠 / 非十进制前缀 / 非法 IPv6）
 assert.strictEqual(validateDns({ 'fake-ip-range': '198.18.0.1/32' }).ok, true)
 assert.strictEqual(validateDns({ 'fake-ip-range': '198.18.0.1/33' }).ok, false)
 assert.strictEqual(validateDns({ 'fake-ip-range': '999.18.0.1/16' }).ok, false)
 assert.strictEqual(validateDns({ 'fake-ip-range': 'fd00::/8' }).ok, true)
+assert.strictEqual(validateDns({ 'fake-ip-range': '::1/128' }).ok, true)
+assert.strictEqual(validateDns({ 'fake-ip-range': '::ffff:192.0.2.1/128' }).ok, true)
+assert.strictEqual(validateDns({ 'fake-ip-range': '198.18.0.1/16/extra' }).ok, false)
+assert.strictEqual(validateDns({ 'fake-ip-range': '198.18.0.1/0x10' }).ok, false)
+assert.strictEqual(validateDns({ 'fake-ip-range': 'bad:ip/64' }).ok, false)
+assert.strictEqual(validateDns({ 'fake-ip-range': '1::2::3/64' }).ok, false)
+assert.strictEqual(validateDns({ 'fake-ip-range': '2001:db8:12345::/64' }).ok, false)
+assert.strictEqual(validateDns({ 'fake-ip-range': '2001:db8::/129' }).ok, false)
+
+// fallback-filter.ipcidr 逐项校验
+assert.strictEqual(
+  validateDns({ 'fallback-filter': { geoip: true, ipcidr: ['240.0.0.0/4', 'fd00::/8'] } }).ok,
+  true,
+)
+const badIpcidr = validateDns({ 'fallback-filter': { geoip: true, ipcidr: ['240.0.0.0/4', 'bad:ip/64'] } })
+assert.strictEqual(badIpcidr.ok, false)
+assert.ok(badIpcidr.errors.some((e) => e.includes('fallback-filter.ipcidr')))
 
 // 推荐配置：填满一等字段，且保留用户已有透传键
 assert.deepStrictEqual(DNS_PRESET.nameserver, [
@@ -196,5 +213,13 @@ assert.deepStrictEqual(preset['default-nameserver'], ['223.5.5.5', '119.29.29.29
 assert.deepStrictEqual(preset.fallback, DNS_PRESET.fallback)
 assert.deepStrictEqual(preset['fallback-filter'], DNS_PRESET['fallback-filter'])
 assert.deepStrictEqual(validateDns(preset).ok, true)
+
+// applyPreset 深拷贝数组：修改返回值不影响 DNS_PRESET
+assert.notStrictEqual(preset['default-nameserver'], DNS_PRESET['default-nameserver'])
+assert.notStrictEqual(preset.nameserver, DNS_PRESET.nameserver)
+assert.notStrictEqual(preset.fallback, DNS_PRESET.fallback)
+assert.notStrictEqual(preset['fallback-filter']?.ipcidr, DNS_PRESET['fallback-filter']?.ipcidr)
+preset.nameserver?.push('9.9.9.9')
+assert.strictEqual(DNS_PRESET.nameserver?.includes('9.9.9.9'), false)
 
 console.log('clash-dns self-check passed')

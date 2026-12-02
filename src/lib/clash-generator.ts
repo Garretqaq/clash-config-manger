@@ -11,6 +11,10 @@ interface GenerateOptions {
   dns?: Record<string, unknown> // 覆盖模板 dns；空对象 = 删除已有 dns 段（源无该段则不注入）
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
 export class ClashGenerator {
   /**
    * 生成完整的 Clash 配置
@@ -18,8 +22,16 @@ export class ClashGenerator {
   static generate(options: GenerateOptions): string {
     const { template, proxies, nodeMapping, removeUnusedGroups = false, rules, ruleProviders, dns } = options
 
-    // 解析模板
-    const config = yaml.load(template) as ClashConfig
+    if (typeof template !== 'string' || !template.trim()) {
+      throw new Error('模板内容不能为空')
+    }
+
+    // 解析模板并严格校验为非空普通对象
+    const loaded = yaml.load(template)
+    if (!isPlainObject(loaded)) {
+      throw new Error('模板根节点必须是有效的 YAML 对象')
+    }
+    const config = loaded as ClashConfig
 
     // 设置代理节点
     config.proxies = proxies
@@ -34,10 +46,11 @@ export class ClashGenerator {
 
     // 覆盖 rule-providers（若调用方提供）
     if (ruleProviders) {
-      // 非空对象总是覆盖；空对象仅在模板已有 rule-providers 段时覆盖
-      // （避免向无 rule-providers 的模板注入 rule-providers: {}）
-      if (Object.keys(ruleProviders).length > 0 || config['rule-providers'] !== undefined) {
+      // 非空对象总是覆盖；空对象仅在源已有 rule-providers 段时删除该段（与 dns 行为一致）
+      if (Object.keys(ruleProviders).length > 0) {
         config['rule-providers'] = ruleProviders
+      } else if (config['rule-providers'] !== undefined) {
+        delete config['rule-providers']
       }
     }
 
@@ -52,31 +65,31 @@ export class ClashGenerator {
       }
     }
 
-    // 获取模板中原始的分组名称
-    const templateGroupNames = new Set(
-      (config['proxy-groups'] || []).map((g) => g.name)
-    )
+    const nodeMappingGroupNames = Object.keys(nodeMapping)
+    const hasGroupInMapping = (name: string) =>
+      Object.prototype.hasOwnProperty.call(nodeMapping, name)
 
-    // 更新分组中的节点
-    if (config['proxy-groups']) {
-      const nodeMappingGroupNames = Object.keys(nodeMapping)
-      config['proxy-groups'] = config['proxy-groups']
+    // 更新或构建 proxy-groups
+    if (Array.isArray(config['proxy-groups'])) {
+      const existingGroups = config['proxy-groups']
+      const templateGroupNames = new Set(existingGroups.map((g) => g.name))
+
+      const updatedGroups = existingGroups
         .filter((group) => {
           // 如果启用了移除未使用分组，则过滤掉不在 nodeMapping 中的分组
           if (removeUnusedGroups) {
-            return nodeMappingGroupNames.includes(group.name)
+            return hasGroupInMapping(group.name)
           }
           return true
         })
         .map((group) => {
-          const mappedNodes = nodeMapping[group.name]
-          if (mappedNodes && mappedNodes.length > 0) {
+          if (hasGroupInMapping(group.name)) {
+            const mappedNodes = nodeMapping[group.name]
             return {
               ...group,
-              proxies: mappedNodes,
+              proxies: Array.isArray(mappedNodes) ? mappedNodes : [],
             }
           }
-          // 如果没有节点，保留原有 proxies（不覆盖为空）
           return group
         })
 
@@ -87,10 +100,19 @@ export class ClashGenerator {
           .map((name) => ({
             name,
             type: 'select' as const,
-            proxies: nodeMapping[name] || [],
+            proxies: Array.isArray(nodeMapping[name]) ? nodeMapping[name] : [],
           }))
-        config['proxy-groups'] = [...config['proxy-groups'], ...customGroups]
+        config['proxy-groups'] = [...updatedGroups, ...customGroups]
+      } else {
+        config['proxy-groups'] = updatedGroups
       }
+    } else if (removeUnusedGroups && nodeMappingGroupNames.length > 0) {
+      // 模板无 proxy-groups 时，若开启 removeUnusedGroups 且 nodeMapping 非空，仍构造并写入自定义分组
+      config['proxy-groups'] = nodeMappingGroupNames.map((name) => ({
+        name,
+        type: 'select' as const,
+        proxies: Array.isArray(nodeMapping[name]) ? nodeMapping[name] : [],
+      }))
     }
 
     return yaml.dump(config, {
@@ -111,14 +133,26 @@ export class ClashGenerator {
     port: number
     config: Record<string, unknown>
   }>): ClashProxyConfig[] {
-    return nodes.map((node) => ({
-      name: node.name,
-      type: node.type,
-      // Tailscale 等无 server/port 的协议，空值时不输出
-      ...(node.server ? { server: node.server } : {}),
-      ...(node.port > 0 ? { port: node.port } : {}),
-      ...node.config,
-    }))
+    return nodes.map((node) => {
+      const safeConfig: Record<string, unknown> = {}
+      if (isPlainObject(node.config)) {
+        for (const [key, value] of Object.entries(node.config)) {
+          if (key === 'name' || key === 'type' || key === 'server' || key === 'port') {
+            continue
+          }
+          safeConfig[key] = value
+        }
+      }
+
+      return {
+        ...safeConfig,
+        name: node.name,
+        type: node.type,
+        // Tailscale 等无 server/port 的协议，空值时不输出
+        ...(node.server ? { server: node.server } : {}),
+        ...(node.port > 0 ? { port: node.port } : {}),
+      }
+    })
   }
 
   /**
@@ -145,10 +179,13 @@ export class ClashGenerator {
    * 验证模板格式
    */
   static validateTemplate(template: string): { valid: boolean; error?: string } {
+    if (typeof template !== 'string' || !template.trim()) {
+      return { valid: false, error: '配置为空' }
+    }
     try {
-      const config = yaml.load(template) as ClashConfig
-      if (!config) {
-        return { valid: false, error: '配置为空' }
+      const config = yaml.load(template)
+      if (!isPlainObject(config)) {
+        return { valid: false, error: '模板根节点必须是有效的 YAML 对象' }
       }
       return { valid: true }
     } catch (error) {

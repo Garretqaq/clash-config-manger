@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { parseRules, serializeRules } from './clash-rules'
+import { NO_RESOLVE_TYPES, NO_VALUE_TYPES, parseRules, serializeRules } from './clash-rules'
 
 const content = `rules:
   - RULE-SET,google,🚀自动选择
@@ -54,5 +54,62 @@ assert.deepStrictEqual(dnItems[0], {
   value: 'example.com',
   target: 'DIRECT,no-resolve',
 })
+
+// 导出集合校验（含 RULE-SET / IP-CIDR6 / IP-ASN）
+assert.ok(NO_VALUE_TYPES.has('MATCH') && NO_VALUE_TYPES.has('FINAL'))
+assert.ok(
+  NO_RESOLVE_TYPES.has('IP-CIDR') &&
+    NO_RESOLVE_TYPES.has('IP-CIDR6') &&
+    NO_RESOLVE_TYPES.has('IP-ASN') &&
+    NO_RESOLVE_TYPES.has('GEOIP') &&
+    NO_RESOLVE_TYPES.has('RULE-SET')
+)
+
+// 复合规则（AND / OR / NOT）括号内逗号不被破坏，往返一致
+const compoundContent = `rules:
+  - AND,((DOMAIN,a.com),(NETWORK,tcp)),DIRECT
+  - OR,((DOMAIN-SUFFIX,google.com),(IP-CIDR,1.2.3.0/24,no-resolve)),PROXY
+  - NOT,((GEOIP,CN)),PROXY
+  - IP-CIDR6,fd00::/8,DIRECT,no-resolve
+  - IP-ASN,13335,DIRECT,no-resolve
+  - RULE-SET,telegramcidr,PROXY,no-resolve
+`
+const compoundItems = parseRules(compoundContent)
+assert.deepStrictEqual(compoundItems, [
+  { type: 'AND', value: '((DOMAIN,a.com),(NETWORK,tcp))', target: 'DIRECT' },
+  { type: 'OR', value: '((DOMAIN-SUFFIX,google.com),(IP-CIDR,1.2.3.0/24,no-resolve))', target: 'PROXY' },
+  { type: 'NOT', value: '((GEOIP,CN))', target: 'PROXY' },
+  { type: 'IP-CIDR6', value: 'fd00::/8', target: 'DIRECT', noResolve: true },
+  { type: 'IP-ASN', value: '13335', target: 'DIRECT', noResolve: true },
+  { type: 'RULE-SET', value: 'telegramcidr', target: 'PROXY', noResolve: true },
+])
+assert.deepStrictEqual(serializeRules(compoundItems), [
+  'AND,((DOMAIN,a.com),(NETWORK,tcp)),DIRECT',
+  'OR,((DOMAIN-SUFFIX,google.com),(IP-CIDR,1.2.3.0/24,no-resolve)),PROXY',
+  'NOT,((GEOIP,CN)),PROXY',
+  'IP-CIDR6,fd00::/8,DIRECT,no-resolve',
+  'IP-ASN,13335,DIRECT,no-resolve',
+  'RULE-SET,telegramcidr,PROXY,no-resolve',
+])
+
+// 过滤 null / 空白 / 非字符串项
+const noisyContent = `rules:
+  -
+  - "   "
+  - 12345
+  - DOMAIN,ok.com,DIRECT
+`
+assert.deepStrictEqual(parseRules(noisyContent), [
+  { type: 'DOMAIN', value: 'ok.com', target: 'DIRECT' },
+])
+
+// 非 NO_RESOLVE_TYPES 即使设置 noResolve: true 也不输出 ,no-resolve
+assert.deepStrictEqual(
+  serializeRules([
+    { type: 'DOMAIN-SUFFIX', value: 'example.com', target: 'DIRECT', noResolve: true },
+    { type: 'MATCH', value: '', target: 'DIRECT', noResolve: true },
+  ]),
+  ['DOMAIN-SUFFIX,example.com,DIRECT', 'MATCH,DIRECT']
+)
 
 console.log('clash-rules self-check passed')

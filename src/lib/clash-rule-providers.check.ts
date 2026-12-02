@@ -77,7 +77,8 @@ const strIntervalContent = `rule-providers:
 `
 const strItems = parseRuleProviders(strIntervalContent)
 assert.strictEqual(strItems[0].interval, '3600')
-assert.strictEqual((serializeRuleProviders(strItems) as any).foo.interval, 3600)
+const serializedStrObj = serializeRuleProviders(strItems) as Record<string, Record<string, unknown>>
+assert.strictEqual(serializedStrObj.foo.interval, 3600)
 
 // file 类型序列化时省略 url（且空 interval 不输出）
 const fileItem = [{ name: 'local', type: 'file', behavior: 'classical', url: '', path: './local.yaml', interval: '' }]
@@ -96,7 +97,7 @@ const generated = ClashGenerator.generate({
   nodeMapping: {},
   ruleProviders: obj,
 })
-const reparsed = yaml.load(generated) as any
+const reparsed = yaml.load(generated) as Record<string, unknown>
 assert.deepStrictEqual(reparsed['rule-providers'], obj)
 
 // 空对象 + 模板无 rule-providers 段 -> 不注入
@@ -106,9 +107,61 @@ const generatedEmpty = ClashGenerator.generate({
   nodeMapping: {},
   ruleProviders: {},
 })
-const reparsedEmpty = yaml.load(generatedEmpty) as any
+const reparsedEmpty = yaml.load(generatedEmpty) as Record<string, unknown>
 assert.strictEqual(reparsedEmpty['rule-providers'], undefined)
 // --- end generate-verification ---
+
+// 空对象 + 模板已有 rule-providers 段 -> 删除该段（与 dns 行为一致）
+const templateWithRp = `proxies: []
+proxy-groups: []
+rule-providers:
+  old:
+    type: http
+    behavior: domain
+    url: https://example.com/old.txt
+    path: ./old.yaml
+rules: []
+`
+const clearedRp = yaml.load(
+  ClashGenerator.generate({
+    template: templateWithRp,
+    proxies: [],
+    nodeMapping: {},
+    ruleProviders: {},
+  })
+) as Record<string, unknown>
+assert.strictEqual(clearedRp['rule-providers'], undefined)
+
+// 透传扩展字段保留（format / proxy / size-limit / payload）与空 path 不输出
+const passthroughContent = `rule-providers:
+  mrs_set:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: PROXY
+    size-limit: 1048576
+    url: https://example.com/domain.mrs
+    interval: 86400
+`
+const ptItems = parseRuleProviders(passthroughContent)
+assert.strictEqual(ptItems.length, 1)
+assert.strictEqual(ptItems[0].path, '')
+assert.deepStrictEqual(ptItems[0].extra, {
+  format: 'mrs',
+  proxy: 'PROXY',
+  'size-limit': 1048576,
+})
+assert.deepStrictEqual(serializeRuleProviders(ptItems), {
+  mrs_set: {
+    format: 'mrs',
+    proxy: 'PROXY',
+    'size-limit': 1048576,
+    type: 'http',
+    behavior: 'domain',
+    url: 'https://example.com/domain.mrs',
+    interval: 86400,
+  },
+})
 
 // validateRuleProviders: 引用存在 -> ok
 const okRules: RuleItem[] = [{ type: 'RULE-SET', value: 'reject', target: 'REJECT' }]
@@ -120,15 +173,82 @@ const badResult = validateRuleProviders(badRules, items)
 assert.strictEqual(badResult.ok, false)
 assert.ok(badResult.errors.some((e) => e.includes('nonexist')))
 
-// provider 重名 -> 报错
+// RULE-SET 规则值为空 -> 报错
+const emptyRuleSet = validateRuleProviders([{ type: 'RULE-SET', value: '  ', target: 'REJECT' }], items)
+assert.strictEqual(emptyRuleSet.ok, false)
+
+// provider 重名（含 trim 后重名） -> 报错
 const dupProviders = [
   { name: 'reject', type: 'http', behavior: 'domain', url: 'https://a.com', path: './a.yaml', interval: '86400' },
-  { name: 'reject', type: 'http', behavior: 'domain', url: 'https://b.com', path: './b.yaml', interval: '86400' },
+  { name: ' reject ', type: 'http', behavior: 'domain', url: 'https://b.com', path: './b.yaml', interval: '86400' },
 ]
-assert.ok(!validateRuleProviders([], dupProviders).ok)
+assert.strictEqual(validateRuleProviders([], dupProviders).ok, false)
+
+// provider 空白名称 -> 报错
+assert.strictEqual(
+  validateRuleProviders([], [{ name: '   ', type: 'file', behavior: 'domain', url: '', path: './a.yaml', interval: '' }]).ok,
+  false
+)
 
 // http 无 url -> 报错
 const noUrl = [{ name: 'x', type: 'http', behavior: 'domain', url: '', path: './x.yaml', interval: '86400' }]
-assert.ok(!validateRuleProviders([], noUrl).ok)
+assert.strictEqual(validateRuleProviders([], noUrl).ok, false)
+
+// file 无 path -> 报错
+const noPath = [{ name: 'x', type: 'file', behavior: 'domain', url: '', path: '  ', interval: '' }]
+assert.strictEqual(validateRuleProviders([], noPath).ok, false)
+
+// 非法 interval（非正数 / 非数字） -> 报错
+assert.strictEqual(
+  validateRuleProviders([], [{ name: 'x', type: 'file', behavior: 'domain', url: '', path: './x.yaml', interval: '0' }]).ok,
+  false
+)
+assert.strictEqual(
+  validateRuleProviders([], [{ name: 'x', type: 'file', behavior: 'domain', url: '', path: './x.yaml', interval: 'abc' }]).ok,
+  false
+)
+
+// ClashGenerator 补充校验：空数组分组覆盖、无 proxy-groups 模板写入自定义分组、generateProxies 清洗保留键、非法模板校验
+assert.strictEqual(ClashGenerator.validateTemplate('').valid, false)
+assert.strictEqual(ClashGenerator.validateTemplate('- just a list').valid, false)
+assert.strictEqual(ClashGenerator.validateTemplate('just a string').valid, false)
+assert.throws(() =>
+  ClashGenerator.generate({ template: '- list', proxies: [], nodeMapping: {} })
+)
+
+const emptiedGroupDoc = yaml.load(
+  ClashGenerator.generate({
+    template: `proxies: []\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [OLD]\n`,
+    proxies: [],
+    nodeMapping: { Proxy: [] },
+    removeUnusedGroups: true,
+  })
+) as { 'proxy-groups': Array<{ name: string; proxies: string[] }> }
+assert.deepStrictEqual(emptiedGroupDoc['proxy-groups'][0].proxies, [])
+
+const noGroupTemplateDoc = yaml.load(
+  ClashGenerator.generate({
+    template: 'mixed-port: 7890\n',
+    proxies: [],
+    nodeMapping: { Custom: ['DIRECT'] },
+    removeUnusedGroups: true,
+  })
+) as { 'proxy-groups': Array<{ name: string; type: string; proxies: string[] }> }
+assert.deepStrictEqual(noGroupTemplateDoc['proxy-groups'], [
+  { name: 'Custom', type: 'select', proxies: ['DIRECT'] },
+])
+
+const safeProxies = ClashGenerator.generateProxies([
+  {
+    name: 'real-node',
+    type: 'ss',
+    server: '1.2.3.4',
+    port: 443,
+    config: { name: 'hijacked', type: 'vmess', server: '127.0.0.1', port: 9999, cipher: 'aes-256-gcm' },
+  },
+])
+assert.deepStrictEqual(safeProxies, [
+  { cipher: 'aes-256-gcm', name: 'real-node', type: 'ss', server: '1.2.3.4', port: 443 },
+])
 
 console.log('clash-rule-providers self-check passed')

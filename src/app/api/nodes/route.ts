@@ -1,11 +1,176 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireAuth } from '@/lib/auth'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
 
+const RESERVED_CONFIG_KEYS = new Set(['name', 'type', 'server', 'port'])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function safeParseNodeConfig(raw: unknown): Record<string, unknown> {
+  if (isPlainObject(raw)) return raw
+  if (typeof raw !== 'string' || !raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return isPlainObject(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function sanitizeNodeConfigInput(
+  raw: unknown
+): { ok: true; config: Record<string, unknown> } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, config: {} }
+  }
+
+  let obj: unknown = raw
+  if (typeof raw === 'string') {
+    if (!raw.trim()) {
+      return { ok: true, config: {} }
+    }
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      return { ok: false, error: '节点 config 必须是有效的 JSON 对象' }
+    }
+  }
+
+  if (!isPlainObject(obj)) {
+    return { ok: false, error: '节点 config 必须是对象' }
+  }
+
+  const cleaned: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (!RESERVED_CONFIG_KEYS.has(k)) {
+      cleaned[k] = v
+    }
+  }
+  return { ok: true, config: cleaned }
+}
+
+function isPrismaErrorCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === code
+  )
+}
+
+async function parseJsonBody(
+  request: NextRequest
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false }> {
+  try {
+    const data = await request.json()
+    if (!isPlainObject(data)) return { ok: false }
+    return { ok: true, data }
+  } catch {
+    return { ok: false }
+  }
+}
+
+function validateNodePayload(body: Record<string, unknown>):
+  | {
+      ok: true
+      data: {
+        name: string
+        type: string
+        server: string
+        port: number
+        config: Record<string, unknown>
+        groupId: string | null
+      }
+    }
+  | { ok: false; error: string } {
+  const { name, type, server, port, config, groupId } = body
+
+  if (typeof name !== 'string' || !name.trim()) {
+    return { ok: false, error: '节点名称不能为空' }
+  }
+  if (typeof type !== 'string' || !type.trim()) {
+    return { ok: false, error: '节点类型不能为空' }
+  }
+
+  const trimmedType = type.trim()
+  const isTailscale = trimmedType === 'tailscale'
+  const serverStr = typeof server === 'string' ? server.trim() : ''
+
+  if (!isTailscale && !serverStr) {
+    return { ok: false, error: '服务器地址不能为空' }
+  }
+  if (server !== undefined && server !== null && typeof server !== 'string') {
+    return { ok: false, error: '服务器地址格式无效' }
+  }
+
+  const parsedPort =
+    typeof port === 'number'
+      ? port
+      : typeof port === 'string' && /^\d+$/.test(port.trim())
+        ? Number(port.trim())
+        : NaN
+
+  if (isTailscale) {
+    const finalPort = port === undefined || port === null || port === '' ? 0 : parsedPort
+    if (!Number.isInteger(finalPort) || finalPort < 0 || finalPort > 65535) {
+      return { ok: false, error: '端口号必须为 0-65535 之间的整数' }
+    }
+    const configResult = sanitizeNodeConfigInput(config)
+    if (!configResult.ok) return configResult
+
+    if (groupId !== undefined && groupId !== null && typeof groupId !== 'string') {
+      return { ok: false, error: 'groupId 格式无效' }
+    }
+    const normalizedGroupId = typeof groupId === 'string' && groupId.trim() ? groupId.trim() : null
+
+    return {
+      ok: true,
+      data: {
+        name: name.trim(),
+        type: trimmedType,
+        server: serverStr,
+        port: finalPort,
+        config: configResult.config,
+        groupId: normalizedGroupId,
+      },
+    }
+  }
+
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    return { ok: false, error: '端口号必须为 1-65535 之间的整数' }
+  }
+
+  const configResult = sanitizeNodeConfigInput(config)
+  if (!configResult.ok) return configResult
+
+  if (groupId !== undefined && groupId !== null && typeof groupId !== 'string') {
+    return { ok: false, error: 'groupId 格式无效' }
+  }
+  const normalizedGroupId = typeof groupId === 'string' && groupId.trim() ? groupId.trim() : null
+
+  return {
+    ok: true,
+    data: {
+      name: name.trim(),
+      type: trimmedType,
+      server: serverStr,
+      port: parsedPort,
+      config: configResult.config,
+      groupId: normalizedGroupId,
+    },
+  }
+}
+
 // GET /api/nodes - 获取所有节点
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ("response" in auth) return auth.response
+
   try {
     const { searchParams } = new URL(request.url)
     const groupId = searchParams.get('groupId')
@@ -28,10 +193,9 @@ export async function GET(request: NextRequest) {
       },
     })
 
-    // 将 config 字符串解析为对象
     const nodesWithConfig = nodes.map((node) => ({
       ...node,
-      config: typeof node.config === 'string' ? JSON.parse(node.config) : node.config,
+      config: safeParseNodeConfig(node.config),
     }))
 
     return NextResponse.json(nodesWithConfig)
@@ -43,9 +207,31 @@ export async function GET(request: NextRequest) {
 
 // POST /api/nodes - 创建节点
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ("response" in auth) return auth.response
+
   try {
-    const body = await request.json()
-    const { name, type, server, port, config, groupId } = body
+    const parsedBody = await parseJsonBody(request)
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
+    }
+
+    const validated = validateNodePayload(parsedBody.data)
+    if (!validated.ok) {
+      return NextResponse.json({ error: validated.error }, { status: 400 })
+    }
+
+    const { name, type, server, port, config, groupId } = validated.data
+
+    if (groupId) {
+      const targetGroup = await prisma.group.findUnique({
+        where: { id: groupId },
+        select: { id: true },
+      })
+      if (!targetGroup) {
+        return NextResponse.json({ error: '目标分组不存在' }, { status: 404 })
+      }
+    }
 
     const node = await prisma.proxyNode.create({
       data: {
@@ -53,16 +239,22 @@ export async function POST(request: NextRequest) {
         type,
         server,
         port,
-        config: typeof config === 'string' ? config : JSON.stringify(config || {}),
+        config: JSON.stringify(config),
         groupId,
       },
     })
 
-    return NextResponse.json({
-      ...node,
-      config: typeof node.config === 'string' ? JSON.parse(node.config) : node.config,
-    }, { status: 201 })
+    return NextResponse.json(
+      {
+        ...node,
+        config: safeParseNodeConfig(node.config),
+      },
+      { status: 201 }
+    )
   } catch (error) {
+    if (isPrismaErrorCode(error, 'P2003')) {
+      return NextResponse.json({ error: '目标分组不存在' }, { status: 400 })
+    }
     console.error('创建节点失败:', error)
     return NextResponse.json({ error: '创建节点失败' }, { status: 500 })
   }
@@ -70,74 +262,161 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/nodes - 更新节点（支持单个节点完整更新和批量分组更新）
 export async function PUT(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ("response" in auth) return auth.response
+
   try {
-    const body = await request.json()
-    
-    // 判断是批量更新分组还是单个节点完整更新
-    if (body.nodeIds) {
+    const parsedBody = await parseJsonBody(request)
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
+    }
+    const body = parsedBody.data
+
+    if (body.nodeIds !== undefined) {
       // 批量更新分组（拖拽功能）
       const { nodeIds, groupId } = body
-      
+      if (
+        !Array.isArray(nodeIds) ||
+        nodeIds.length === 0 ||
+        !nodeIds.every((id): id is string => typeof id === 'string' && id.trim() !== '')
+      ) {
+        return NextResponse.json({ error: 'nodeIds 必须是非空字符串数组' }, { status: 400 })
+      }
+
+      if (groupId === undefined) {
+        return NextResponse.json({ error: '缺少 groupId 参数' }, { status: 400 })
+      }
+      if (groupId !== null && typeof groupId !== 'string') {
+        return NextResponse.json({ error: 'groupId 格式无效' }, { status: 400 })
+      }
+      const normalizedGroupId = typeof groupId === 'string' && groupId.trim() ? groupId.trim() : null
+
+      if (normalizedGroupId) {
+        const targetGroup = await prisma.group.findUnique({
+          where: { id: normalizedGroupId },
+          select: { id: true },
+        })
+        if (!targetGroup) {
+          return NextResponse.json({ error: '目标分组不存在' }, { status: 404 })
+        }
+      }
+
       await prisma.proxyNode.updateMany({
         where: {
-          id: { in: nodeIds },
+          id: { in: nodeIds.map((id) => id.trim()) },
         },
         data: {
-          groupId,
+          groupId: normalizedGroupId,
         },
       })
 
       return NextResponse.json({ success: true })
-    } else if (body.id) {
+    }
+
+    if (typeof body.id === 'string' && body.id.trim() !== '') {
       // 单个节点完整更新（编辑功能）
-      const { id, name, type, server, port, config, groupId } = body
-      
+      const validated = validateNodePayload(body)
+      if (!validated.ok) {
+        return NextResponse.json({ error: validated.error }, { status: 400 })
+      }
+      const { name, type, server, port, config, groupId } = validated.data
+
+      if (groupId) {
+        const targetGroup = await prisma.group.findUnique({
+          where: { id: groupId },
+          select: { id: true },
+        })
+        if (!targetGroup) {
+          return NextResponse.json({ error: '目标分组不存在' }, { status: 404 })
+        }
+      }
+
       const updatedNode = await prisma.proxyNode.update({
         where: {
-          id,
+          id: body.id.trim(),
         },
         data: {
           name,
           type,
           server,
           port,
-          config: typeof config === 'string' ? config : JSON.stringify(config || {}),
-          groupId: groupId || null,
+          config: JSON.stringify(config),
+          groupId,
         },
       })
 
       return NextResponse.json({
         ...updatedNode,
-        config: typeof updatedNode.config === 'string' ? JSON.parse(updatedNode.config) : updatedNode.config,
+        config: safeParseNodeConfig(updatedNode.config),
       })
-    } else {
-      return NextResponse.json({ error: '无效的请求参数' }, { status: 400 })
     }
+
+    return NextResponse.json({ error: '无效的请求参数' }, { status: 400 })
   } catch (error) {
+    if (isPrismaErrorCode(error, 'P2025')) {
+      return NextResponse.json({ error: '节点不存在' }, { status: 404 })
+    }
+    if (isPrismaErrorCode(error, 'P2003')) {
+      return NextResponse.json({ error: '目标分组不存在' }, { status: 400 })
+    }
     console.error('更新节点失败:', error)
     return NextResponse.json({ error: '更新节点失败' }, { status: 500 })
   }
 }
 
-// DELETE /api/nodes - 批量删除节点
+// DELETE /api/nodes - 批量删除节点（兼容 URL query ?ids=a,b 与 JSON body { ids: string[] }）
 export async function DELETE(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ("response" in auth) return auth.response
+
   try {
     const { searchParams } = new URL(request.url)
-    const ids = searchParams.get('ids')
+    const idsParam = searchParams.get('ids')
+    let nodeIds: string[] = []
 
-    if (!ids) {
+    if (idsParam !== null) {
+      nodeIds = idsParam
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    } else {
+      const rawBody = await request.text()
+      if (rawBody.trim()) {
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(rawBody)
+        } catch {
+          return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
+        }
+        if (!isPlainObject(parsed)) {
+          return NextResponse.json({ error: '请求体必须是对象' }, { status: 400 })
+        }
+        if (Array.isArray(parsed.ids)) {
+          if (!parsed.ids.every((id): id is string => typeof id === 'string')) {
+            return NextResponse.json({ error: 'ids 必须是字符串数组' }, { status: 400 })
+          }
+          nodeIds = parsed.ids.map((id) => id.trim()).filter(Boolean)
+        } else if (typeof parsed.ids === 'string') {
+          nodeIds = parsed.ids
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
+        }
+      }
+    }
+
+    const uniqueNodeIds = Array.from(new Set(nodeIds))
+    if (uniqueNodeIds.length === 0) {
       return NextResponse.json({ error: '缺少节点 ID' }, { status: 400 })
     }
 
-    const nodeIds = ids.split(',')
-
-    await prisma.proxyNode.deleteMany({
+    const result = await prisma.proxyNode.deleteMany({
       where: {
-        id: { in: nodeIds },
+        id: { in: uniqueNodeIds },
       },
     })
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, deleted: result.count })
   } catch (error) {
     console.error('删除节点失败:', error)
     return NextResponse.json({ error: '删除节点失败' }, { status: 500 })

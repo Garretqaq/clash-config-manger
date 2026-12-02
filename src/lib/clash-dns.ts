@@ -147,28 +147,82 @@ export function serializeDns(dns: DnsConfig): Record<string, unknown> {
   return out
 }
 
-// 「填入推荐配置」：预设值覆盖同名键，用户原有的其他子键保留
+// 「填入推荐配置」：预设值覆盖同名键，用户原有的其他子键保留（深拷贝数组防止共享引用）
 export function applyPreset(dns: DnsConfig): DnsConfig {
   const current = isPlainObject(dns['fallback-filter']) ? dns['fallback-filter'] : {}
+  const presetFallbackFilter = DNS_PRESET['fallback-filter'] as DnsFallbackFilter
   return {
     ...dns,
     ...DNS_PRESET,
-    'fallback-filter': { ...current, ...(DNS_PRESET['fallback-filter'] as DnsFallbackFilter) },
+    'default-nameserver': [...(DNS_PRESET['default-nameserver'] ?? [])],
+    nameserver: [...(DNS_PRESET.nameserver ?? [])],
+    fallback: [...(DNS_PRESET.fallback ?? [])],
+    'fallback-filter': {
+      ...current,
+      ...presetFallbackFilter,
+      ipcidr: [...(presetFallbackFilter.ipcidr ?? [])],
+    },
   }
 }
 
+function isValidIPv4(addr: string): boolean {
+  const parts = addr.split('.')
+  if (parts.length !== 4) return false
+  return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
+}
+
+// 纯 JS 严格 IPv6 分段校验（因为 clash-dns.ts 也会在浏览器客户端组件中被导入，不能引入 node:net）
+function isValidIPv6(addr: string): boolean {
+  if (!addr || addr.includes('%')) return false
+  const doubleColonParts = addr.split('::')
+  if (doubleColonParts.length > 2) return false
+
+  const countSideGroups = (side: string, allowIpv4Tail: boolean): number | null => {
+    if (!side) return 0
+    const parts = side.split(':')
+    let count = 0
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (!part) return null
+      if (part.includes('.')) {
+        if (!allowIpv4Tail || i !== parts.length - 1 || !isValidIPv4(part)) {
+          return null
+        }
+        count += 2
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(part)) {
+        count += 1
+      } else {
+        return null
+      }
+    }
+    return count
+  }
+
+  if (doubleColonParts.length === 2) {
+    const [left, right] = doubleColonParts
+    const leftCount = countSideGroups(left, false)
+    const rightCount = countSideGroups(right, true)
+    if (leftCount === null || rightCount === null) return false
+    return leftCount + rightCount < 8
+  }
+
+  const totalCount = countSideGroups(addr, true)
+  return totalCount === 8
+}
+
 function isCidr(value: string): boolean {
-  const [addr, prefixRaw] = value.split('/')
-  if (!addr || prefixRaw === undefined || prefixRaw === '') return false
+  const parts = value.split('/')
+  if (parts.length !== 2) return false
+  const [addr, prefixRaw] = parts
+  if (!addr || !/^\d{1,3}$/.test(prefixRaw)) return false
   const prefix = Number(prefixRaw)
   if (!Number.isInteger(prefix) || prefix < 0) return false
 
-  if (addr.includes(':')) return prefix <= 128
+  if (addr.includes(':')) {
+    return isValidIPv6(addr) && prefix <= 128
+  }
 
-  const parts = addr.split('.')
-  if (parts.length !== 4) return false
-  if (!parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) return false
-  return prefix <= 32
+  return isValidIPv4(addr) && prefix <= 32
 }
 
 // 轻量校验：只拦明显跑不起来的组合，其余自由输入
@@ -190,13 +244,19 @@ export function validateDns(dns: DnsConfig): { ok: boolean; errors: string[] } {
     errors.push(`fake-ip-range 不是合法 CIDR：${fakeIpRange}`)
   }
 
-  // 3. fallback-filter.geoip 为 true 时，若显式写了 geoip-code 则不能为空
-  //    （geoip-code 不是表单字段，仅在源 YAML 显式写出且为空时才拦）
+  // 3. fallback-filter 校验：geoip-code 非空 + ipcidr 逐项为合法 CIDR
   const fallbackFilter = serialized['fallback-filter']
   if (isPlainObject(fallbackFilter)) {
     if (fallbackFilter.geoip === true && 'geoip-code' in fallbackFilter) {
       if (String(fallbackFilter['geoip-code'] ?? '').trim() === '') {
         errors.push('fallback-filter.geoip 为 true 时 geoip-code 不能为空')
+      }
+    }
+    if (Array.isArray(fallbackFilter.ipcidr)) {
+      for (const item of fallbackFilter.ipcidr) {
+        if (typeof item !== 'string' || !isCidr(item)) {
+          errors.push(`fallback-filter.ipcidr 包含非法 CIDR：${String(item)}`)
+        }
       }
     }
   }

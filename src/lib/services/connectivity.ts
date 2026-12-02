@@ -1,4 +1,5 @@
-import net from 'net'
+import net from 'node:net'
+import { assertSafeConnectTarget } from '../network-guard'
 
 export interface TestResult {
   nodeId: string
@@ -19,26 +20,57 @@ export interface NodeTestData {
 interface BatchOptions {
   concurrency?: number
   timeout?: number
+  signal?: AbortSignal
+}
+
+const MIN_CONCURRENCY = 1
+const MAX_CONCURRENCY = 20
+const DEFAULT_CONCURRENCY = 5
+
+const MIN_TIMEOUT_MS = 500
+const MAX_TIMEOUT_MS = 10000
+const DEFAULT_TIMEOUT_MS = 3000
+
+function clampConcurrency(concurrency?: number): number {
+  if (typeof concurrency !== 'number' || !Number.isFinite(concurrency)) {
+    return DEFAULT_CONCURRENCY
+  }
+  return Math.min(MAX_CONCURRENCY, Math.max(MIN_CONCURRENCY, Math.floor(concurrency)))
+}
+
+function clampTimeout(timeout?: number): number {
+  if (typeof timeout !== 'number' || !Number.isFinite(timeout)) {
+    return DEFAULT_TIMEOUT_MS
+  }
+  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(timeout)))
 }
 
 /**
- * 从节点配置中获取测速端口
+ * 从节点配置中获取测速端口（兼容数字型与范围字符串 mport）
  */
 function getTestPort(node: NodeTestData): number {
-  const { config } = node
+  const mport = node.config?.mport
 
-  // Hysteria/Hysteria2 的 mport 字段可能是 "32000-33000" 格式
-  const mport = config?.mport
-  if (mport && typeof mport === 'string' && mport.includes('-')) {
-    // 取范围的第一个端口
-    const [startPort] = mport.split('-')
-    return parseInt(startPort, 10) || node.port
+  if (typeof mport === 'number' && Number.isInteger(mport) && mport >= 1 && mport <= 65535) {
+    return mport
   }
 
-  // 如果是单个端口范围值
-  if (mport && typeof mport === 'string') {
-    const parsed = parseInt(mport, 10)
-    if (!isNaN(parsed)) return parsed
+  if (typeof mport === 'string') {
+    const trimmed = mport.trim()
+    if (trimmed.includes('-')) {
+      const [startPort] = trimmed.split('-')
+      if (/^\d+$/.test(startPort.trim())) {
+        const parsed = Number(startPort.trim())
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+          return parsed
+        }
+      }
+    } else if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+        return parsed
+      }
+    }
   }
 
   return node.port
@@ -49,17 +81,30 @@ function getTestPort(node: NodeTestData): number {
  */
 export async function testNodeConnectivity(
   node: NodeTestData,
-  timeout: number = 3000
+  timeout: number = DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal
 ): Promise<TestResult> {
   const testPort = getTestPort(node)
+  const clampedTimeout = clampTimeout(timeout)
+
+  if (signal?.aborted) {
+    return {
+      nodeId: node.id,
+      port: testPort,
+      connected: false,
+      error: '测试已取消',
+      timestamp: new Date(),
+    }
+  }
 
   try {
-    const connected = await testTCPConnection(node.server, testPort, timeout)
+    const safeTarget = await assertSafeConnectTarget(node.server, testPort)
+    const connected = await testTCPConnection(safeTarget.address, testPort, clampedTimeout, signal)
     return {
       nodeId: node.id,
       port: testPort,
       connected,
-      error: connected ? undefined : 'TCP 连接失败',
+      error: connected ? undefined : signal?.aborted ? '测试已取消' : 'TCP 连接失败',
       timestamp: new Date(),
     }
   } catch (error) {
@@ -74,51 +119,94 @@ export async function testNodeConnectivity(
 }
 
 /**
- * TCP 端口连接测试
+ * TCP 端口连接测试（含 settled 幂等守卫、同步异常清理与 AbortSignal 支持）
  */
-function testTCPConnection(host: string, port: number, timeout: number): Promise<boolean> {
+function testTCPConnection(
+  host: string,
+  port: number,
+  timeout: number,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (signal?.aborted) {
+    return Promise.resolve(false)
+  }
+
   return new Promise((resolve) => {
-    const socket = new net.Socket()
-    socket.setTimeout(timeout)
+    let settled = false
+    let socket: net.Socket | null = null
 
-    socket.connect(port, host, () => {
-      socket.destroy()
-      resolve(true)
-    })
+    const finish = (result: boolean) => {
+      if (settled) return
+      settled = true
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+      if (socket && !socket.destroyed) {
+        socket.destroy()
+      }
+      resolve(result)
+    }
 
-    socket.on('error', () => {
-      socket.destroy()
-      resolve(false)
-    })
+    const onAbort = () => {
+      finish(false)
+    }
 
-    socket.on('timeout', () => {
-      socket.destroy()
-      resolve(false)
-    })
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    try {
+      socket = new net.Socket()
+      socket.setTimeout(timeout)
+
+      socket.once('connect', () => finish(true))
+      socket.once('error', () => finish(false))
+      socket.once('timeout', () => finish(false))
+      socket.once('close', () => finish(false))
+
+      socket.connect(port, host)
+    } catch {
+      finish(false)
+    }
   })
 }
 
 /**
- * 批量测试节点 TCP 连通性
+ * 批量测试节点 TCP 连通性（共享队列并发工作池，消除长尾等待）
  */
 export async function batchTestNodes(
   nodes: NodeTestData[],
   options: BatchOptions = {}
 ): Promise<TestResult[]> {
-  const { concurrency = 5, timeout = 3000 } = options
-
   if (nodes.length === 0) return []
 
-  const results: TestResult[] = []
+  const concurrency = clampConcurrency(options.concurrency)
+  const timeout = clampTimeout(options.timeout)
+  const signal = options.signal
 
-  // 分批处理，控制并发数
-  for (let i = 0; i < nodes.length; i += concurrency) {
-    const batch = nodes.slice(i, i + concurrency)
-    const batchResults = await Promise.all(
-      batch.map((node) => testNodeConnectivity(node, timeout))
-    )
-    results.push(...batchResults)
-  }
+  const results = new Array<TestResult | undefined>(nodes.length).fill(undefined)
+  let nextIndex = 0
 
-  return results
+  const workerCount = Math.min(concurrency, nodes.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      if (signal?.aborted) break
+      const idx = nextIndex++
+      if (idx >= nodes.length) break
+      results[idx] = await testNodeConnectivity(nodes[idx], timeout, signal)
+    }
+  })
+
+  await Promise.all(workers)
+
+  return results.map(
+    (res, idx) =>
+      res ?? {
+        nodeId: nodes[idx].id,
+        port: getTestPort(nodes[idx]),
+        connected: false,
+        error: '测试已取消',
+        timestamp: new Date(),
+      }
+  )
 }

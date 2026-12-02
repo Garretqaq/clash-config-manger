@@ -1,45 +1,187 @@
 import yaml from 'js-yaml'
 import type { ClashConfig, ClashProxyConfig } from './types'
+import { safeFetchText } from './network-guard'
 
-// 支持的 URL 协议
-const SUPPORTED_PROTOCOLS = ['trojan://', 'vless://', 'vmess://', 'ss://', 'ssr://', 'hysteria2://', 'hysteria://', 'socks5://', 'http://']
+// 支持的 URL 协议（大小写不敏感）
+const SUPPORTED_URI_REGEX = /^(trojan|vless|vmess|ss|ssr|hysteria2|hy2|hysteria|socks5|https?):\/\//i
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
 
 export class ClashParser {
   /**
-   * 从 URL 获取并解析 Clash 配置
+   * 安全 URL 解码：遇到非法 % 序列不抛出 URIError，仅解码合法转义片段
    */
-  static async fetchFromUrl(url: string): Promise<ClashConfig> {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'ClashConfigManager/1.0',
-      },
-    })
+  private static safeDecodeURIComponent(value: string): string {
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value.replace(/%[0-9A-Fa-f]{2}/g, (match) => {
+        try {
+          return decodeURIComponent(match)
+        } catch {
+          return match
+        }
+      })
+    }
+  }
 
-    if (!response.ok) {
-      throw new Error(`获取订阅失败: ${response.status}`)
+  /**
+   * Base64 解码（支持 URL-safe -/_ 与无填充），返回 UTF-8 字符串
+   */
+  private static decodeBase64(input: string): string | null {
+    try {
+      const compact = input.replace(/\s+/g, '')
+      if (!compact || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) {
+        return null
+      }
+      const standard = compact.replace(/-/g, '+').replace(/_/g, '/')
+      const padLen = (4 - (standard.length % 4)) % 4
+      const padded = standard + '='.repeat(padLen)
+
+      if (typeof Buffer !== 'undefined') {
+        return Buffer.from(padded, 'base64').toString('utf8')
+      }
+      const binary = atob(padded)
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+      return new TextDecoder().decode(bytes)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 解析 host:port 或 [ipv6]:port
+   */
+  private static parseHostPort(hostPort: string): { server: string; port: number } {
+    const trimmed = hostPort.replace(/\/+$/, '').trim()
+    if (!trimmed) return { server: '', port: 0 }
+
+    if (trimmed.startsWith('[')) {
+      const closeIdx = trimmed.indexOf(']')
+      if (closeIdx === -1) return { server: '', port: 0 }
+      const server = trimmed.slice(1, closeIdx).trim()
+      const rest = trimmed.slice(closeIdx + 1)
+      if (rest.startsWith(':')) {
+        const portNum = Number(rest.slice(1))
+        return { server, port: Number.isInteger(portNum) ? portNum : 0 }
+      }
+      return { server, port: 0 }
     }
 
-    const content = await response.text()
+    const firstColon = trimmed.indexOf(':')
+    const lastColon = trimmed.lastIndexOf(':')
+    if (firstColon === -1) {
+      return { server: trimmed, port: 0 }
+    }
+    // 裸 IPv6 未包方括号时存在多个冒号，避免错误拆分
+    if (firstColon !== lastColon) {
+      return { server: trimmed, port: 0 }
+    }
+    const server = trimmed.slice(0, lastColon).trim()
+    const portStr = trimmed.slice(lastColon + 1).trim()
+    const portNum = /^\d+$/.test(portStr) ? Number(portStr) : 0
+    return { server, port: Number.isInteger(portNum) ? portNum : 0 }
+  }
+
+  private static parseQueryString(queryString: string): Record<string, string> {
+    const params: Record<string, string> = {}
+    if (!queryString) return params
+
+    for (const pair of queryString.split('&')) {
+      if (!pair) continue
+      const eqIdx = pair.indexOf('=')
+      if (eqIdx === -1) {
+        const key = this.safeDecodeURIComponent(pair).trim()
+        if (key) params[key] = ''
+      } else {
+        const key = this.safeDecodeURIComponent(pair.slice(0, eqIdx)).trim()
+        const value = this.safeDecodeURIComponent(pair.slice(eqIdx + 1))
+        if (key) params[key] = value
+      }
+    }
+    return params
+  }
+
+  /**
+   * 从 URL 获取并解析 Clash 配置（安全拉取：防 SSRF、超时、字节上限）
+   */
+  static async fetchFromUrl(url: string): Promise<ClashConfig> {
+    const content = await safeFetchText(url, {
+      timeoutMs: 15000,
+      maxBytes: 10 * 1024 * 1024,
+      maxRedirects: 5,
+    })
     return this.parseContent(content)
   }
 
   /**
-   * 解析内容（自动检测格式）
+   * 解析内容（自动检测 Base64 订阅 / URL 列表 / YAML 格式）
    */
   static parseContent(content: string): ClashConfig {
-    // 检测是否为 URL 格式（每行以协议开头）
-    const lines = content.trim().split('\n').filter(l => l.trim())
-    const isUrlFormat = lines.length > 0 && lines.some(line =>
-      SUPPORTED_PROTOCOLS.some(protocol => line.trim().startsWith(protocol))
-    )
+    return this.parseContentInternal(content, true)
+  }
 
-    if (isUrlFormat) {
-      // 解析 URL 格式
-      const proxies = this.parseUrlLines(lines)
-      return { proxies }
+  private static parseContentInternal(content: string, allowBase64: boolean): ClashConfig {
+    const trimmed = content.trim()
+    if (!trimmed) return {}
+
+    // 1. Base64 订阅自动识别与解码
+    if (allowBase64 && !trimmed.includes(':') && /^[A-Za-z0-9+/_-\s]+={0,2}$/.test(trimmed)) {
+      const decoded = this.decodeBase64(trimmed)
+      if (decoded && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(decoded)) {
+        const decodedLines = decoded
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('#'))
+        const hasUri = decodedLines.some((l) => SUPPORTED_URI_REGEX.test(l))
+        if (hasUri) {
+          return this.parseContentInternal(decoded, false)
+        }
+        try {
+          const yamlObj = yaml.load(decoded)
+          if (isPlainObject(yamlObj)) {
+            return yamlObj as ClashConfig
+          }
+        } catch {
+          // 非 YAML，继续后续判断
+        }
+      }
     }
 
-    // 解析 YAML 格式
+    // 2. 区分 URL 列表与 YAML：避免 YAML 中出现单行裸 URL 误判整份 YAML
+    const nonEmptyLines = trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'))
+
+    if (
+      nonEmptyLines.length > 0 &&
+      nonEmptyLines.every((line) => SUPPORTED_URI_REGEX.test(line))
+    ) {
+      return { proxies: this.parseUrlLines(nonEmptyLines) }
+    }
+
+    // 尝试按 YAML 对象解析
+    let yamlParsed: unknown
+    let yamlError: unknown = null
+    try {
+      yamlParsed = yaml.load(trimmed)
+    } catch (err) {
+      yamlError = err
+    }
+
+    if (!yamlError && isPlainObject(yamlParsed)) {
+      return yamlParsed as ClashConfig
+    }
+
+    // 若非合法 YAML 配置对象且包含代理 URI 行，按 URL 列表兜底解析
+    if (nonEmptyLines.some((line) => SUPPORTED_URI_REGEX.test(line))) {
+      return { proxies: this.parseUrlLines(nonEmptyLines) }
+    }
+
+    // 否则按 YAML 解析抛出明确错误
     return this.parseYaml(content)
   }
 
@@ -48,10 +190,16 @@ export class ClashParser {
    */
   static parseYaml(content: string): ClashConfig {
     try {
-      const config = yaml.load(content) as ClashConfig
-      return config || {}
+      const parsed = yaml.load(content)
+      if (parsed === undefined || parsed === null) {
+        return {}
+      }
+      if (!isPlainObject(parsed)) {
+        throw new Error('YAML 根节点必须是配置对象')
+      }
+      return parsed as ClashConfig
     } catch (error) {
-      throw new Error(`解析 YAML 失败: ${error}`)
+      throw new Error(`解析 YAML 失败: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -63,14 +211,14 @@ export class ClashParser {
 
     for (const line of lines) {
       const trimmed = line.trim()
-      if (!trimmed) continue
+      if (!trimmed || trimmed.startsWith('#')) continue
 
       try {
         const proxy = this.parseUrl(trimmed)
         if (proxy) {
           proxies.push(proxy)
         }
-      } catch (error) {
+      } catch {
         console.warn(`解析节点失败: ${trimmed.slice(0, 50)}...`)
       }
     }
@@ -82,51 +230,55 @@ export class ClashParser {
    * 解析单个 URL
    */
   static parseUrl(url: string): ClashProxyConfig | null {
-    // URL 格式: protocol://userinfo@server:port?params#name
-    const protocolMatch = url.match(/^(trojan|vless|vmess|ss|ssr|hysteria2|hysteria|socks5|http)s?:\/\//i)
+    const trimmedUrl = url.trim()
+    const protocolMatch = trimmedUrl.match(SUPPORTED_URI_REGEX)
     if (!protocolMatch) return null
 
-    const protocol = protocolMatch[1].toLowerCase()
-    const hashIndex = url.indexOf('#')
-    const name = hashIndex !== -1 ? decodeURIComponent(url.slice(hashIndex + 1)) : `${protocol}-节点`
+    const rawScheme = protocolMatch[1].toLowerCase()
+    const isHttps = rawScheme === 'https'
+    const protocol = rawScheme === 'hy2' ? 'hysteria2' : isHttps ? 'http' : rawScheme
 
-    // 移除 hash 部分
-    let withoutHash = hashIndex !== -1 ? url.slice(0, hashIndex) : url
+    const hashIndex = trimmedUrl.indexOf('#')
+    const fragmentName =
+      hashIndex !== -1 ? this.safeDecodeURIComponent(trimmedUrl.slice(hashIndex + 1)).trim() : ''
+    const withoutHash = hashIndex !== -1 ? trimmedUrl.slice(0, hashIndex) : trimmedUrl
+    const afterScheme = withoutHash.slice(protocolMatch[0].length)
 
-    // 提取 userinfo 和服务器部分
-    const userInfoMatch = withoutHash.match(/^.+:\/\/([^@]+)@(.+)$/)
-    if (!userInfoMatch) return null
-
-    const userInfo = userInfoMatch[1]
-    const serverPart = userInfoMatch[2]
-
-    // 提取查询参数
-    const queryIndex = serverPart.indexOf('?')
-    let serverPort: string
-    let queryString = ''
-    if (queryIndex !== -1) {
-      serverPort = serverPart.slice(0, queryIndex)
-      queryString = serverPart.slice(queryIndex + 1)
-    } else {
-      serverPort = serverPart
+    // 1. 特殊格式：vmess://<base64-json>
+    if (protocol === 'vmess' && !afterScheme.includes('@')) {
+      return this.parseVmessBase64(afterScheme, fragmentName)
     }
 
-    // 解析服务器和端口
-    const [server, portStr] = serverPort.split(':')
-    const port = parseInt(portStr, 10) || 0
-
-    // 解析查询参数
-    const params: Record<string, string> = {}
-    if (queryString) {
-      queryString.split('&').forEach(pair => {
-        const [key, value] = pair.split('=')
-        if (key) {
-          params[decodeURIComponent(key)] = decodeURIComponent(value || '')
-        }
-      })
+    // 2. 特殊格式：ssr://<base64>
+    if (protocol === 'ssr' && !afterScheme.includes('@')) {
+      return this.parseSsrBase64(afterScheme, fragmentName)
     }
 
-    // 根据协议构建节点配置
+    // 3. 特殊格式：旧版 ss://<base64(method:password@server:port)>
+    if (protocol === 'ss' && !afterScheme.includes('@')) {
+      return this.parseLegacySS(afterScheme, fragmentName)
+    }
+
+    // 4. 通用 URI：[userinfo@]hostPort[?query]
+    const queryIndex = afterScheme.indexOf('?')
+    const authority = queryIndex !== -1 ? afterScheme.slice(0, queryIndex) : afterScheme
+    const queryString = queryIndex !== -1 ? afterScheme.slice(queryIndex + 1) : ''
+
+    const atIndex = authority.lastIndexOf('@')
+    let userInfo = ''
+    let hostPort = authority
+    if (atIndex !== -1) {
+      userInfo = authority.slice(0, atIndex)
+      hostPort = authority.slice(atIndex + 1)
+    } else if (protocol !== 'socks5' && protocol !== 'http') {
+      // 除 socks5/http 外均需要认证信息（避免把纯网页链接误当代理节点）
+      return null
+    }
+
+    const { server, port } = this.parseHostPort(hostPort)
+    const params = this.parseQueryString(queryString)
+    const name = fragmentName || (server ? `${protocol}-${server}` : `${protocol}-节点`)
+
     const baseConfig: ClashProxyConfig = {
       name,
       type: protocol,
@@ -139,21 +291,21 @@ export class ClashParser {
       case 'hysteria2':
         return {
           ...baseConfig,
-          password: userInfo,
+          password: this.safeDecodeURIComponent(userInfo),
           ...this.buildTrojanParams(params),
         }
 
       case 'vless':
         return {
           ...baseConfig,
-          uuid: userInfo,
+          uuid: this.safeDecodeURIComponent(userInfo),
           ...this.buildVlessParams(params),
         }
 
       case 'vmess':
         return {
           ...baseConfig,
-          uuid: userInfo,
+          uuid: this.safeDecodeURIComponent(userInfo),
           ...this.buildVmessParams(params),
         }
 
@@ -175,13 +327,13 @@ export class ClashParser {
       case 'http':
         return {
           ...baseConfig,
-          ...this.buildSocks5HttpParams(userInfo, params),
+          ...this.buildSocks5HttpParams(userInfo, params, isHttps),
         }
 
       case 'hysteria':
         return {
           ...baseConfig,
-          auth: userInfo,
+          auth: this.safeDecodeURIComponent(userInfo),
           ...this.buildHysteriaParams(params),
         }
 
@@ -191,36 +343,223 @@ export class ClashParser {
   }
 
   /**
+   * 解析标准 V2RayN vmess://<base64-json>
+   */
+  private static parseVmessBase64(body: string, fallbackName: string): ClashProxyConfig | null {
+    const decoded = this.decodeBase64(body.replace(/\/+$/, ''))
+    if (!decoded) return null
+
+    let raw: unknown
+    try {
+      raw = JSON.parse(decoded)
+    } catch {
+      return null
+    }
+    if (!isPlainObject(raw)) return null
+
+    const server = String(raw.add ?? '').trim()
+    const portNum = Number(raw.port)
+    const port = Number.isInteger(portNum) ? portNum : 0
+    const uuid = String(raw.id ?? '').trim()
+    const name = String(raw.ps ?? '').trim() || fallbackName || `vmess-${server}`
+    const aidNum = parseInt(String(raw.aid ?? '0'), 10)
+    const alterId = Number.isNaN(aidNum) ? 0 : aidNum
+
+    const result: ClashProxyConfig = {
+      name,
+      type: 'vmess',
+      server,
+      port,
+      uuid,
+      alterId,
+      cipher: String(raw.scy || raw.cipher || 'auto'),
+    }
+
+    if (raw.tls === 'tls' || raw.tls === true) {
+      result['tls'] = true
+    }
+    const sni = String(raw.sni || raw.host || '').trim()
+    if (sni && result['tls']) {
+      result['servername'] = sni
+    }
+    if (raw.allowInsecure === true || raw.allowInsecure === 1 || raw.allowInsecure === '1') {
+      result['skip-cert-verify'] = true
+    }
+    if (raw.fp) {
+      result['client-fingerprint'] = String(raw.fp)
+    }
+    if (raw.alpn) {
+      const alpn = String(raw.alpn).split(',').map((s) => s.trim()).filter(Boolean)
+      if (alpn.length > 0) result['alpn'] = alpn
+    }
+
+    const netType = String(raw.net || '').trim()
+    if (netType && netType !== 'tcp') {
+      result['network'] = netType
+    }
+
+    const path = String(raw.path ?? '').trim()
+    const host = String(raw.host ?? '').trim()
+    if (netType === 'ws' && (path || host)) {
+      const wsOpts: Record<string, unknown> = {}
+      if (path) wsOpts.path = path
+      if (host) wsOpts.headers = { Host: host }
+      result['ws-opts'] = wsOpts
+    } else if (netType === 'grpc' && path) {
+      result['grpc-opts'] = { 'grpc-service-name': path }
+    } else if (netType === 'h2' && (path || host)) {
+      const h2Opts: Record<string, unknown> = {}
+      if (path) h2Opts.path = path
+      if (host) h2Opts.host = host.split(',').map((s) => s.trim()).filter(Boolean)
+      result['h2-opts'] = h2Opts
+    }
+
+    return result
+  }
+
+  /**
+   * 解析标准 ssr://<base64(server:port:protocol:method:obfs:b64pass/?params)>
+   */
+  private static parseSsrBase64(body: string, fallbackName: string): ClashProxyConfig | null {
+    const decoded = this.decodeBase64(body)
+    if (!decoded) return null
+
+    const qIdx = decoded.indexOf('?')
+    const mainPart = (qIdx !== -1 ? decoded.slice(0, qIdx) : decoded).replace(/\/+$/, '')
+    const queryPart = qIdx !== -1 ? decoded.slice(qIdx + 1) : ''
+
+    const parts = mainPart.split(':')
+    if (parts.length < 6) return null
+
+    const passwordB64 = parts.pop()!
+    const obfs = parts.pop()!
+    const cipher = parts.pop()!
+    const protocol = parts.pop()!
+    const portStr = parts.pop()!
+    const server = parts.join(':').replace(/^\[|\]$/g, '').trim()
+    const portNum = /^\d+$/.test(portStr) ? Number(portStr) : 0
+    const password = this.decodeBase64(passwordB64) ?? passwordB64
+
+    const params = this.parseQueryString(queryPart)
+    const remarks = params.remarks ? this.decodeBase64(params.remarks) : null
+    const name = (remarks && remarks.trim()) || fallbackName || (server ? `ssr-${server}` : 'ssr-节点')
+
+    const result: ClashProxyConfig = {
+      name,
+      type: 'ssr',
+      server,
+      port: Number.isInteger(portNum) ? portNum : 0,
+      cipher,
+      password,
+      protocol,
+      obfs,
+    }
+
+    if (params.protoparam) {
+      const protoParam = this.decodeBase64(params.protoparam)
+      if (protoParam) result['protocol-param'] = protoParam
+    }
+    if (params.obfsparam) {
+      const obfsParam = this.decodeBase64(params.obfsparam)
+      if (obfsParam) result['obfs-param'] = obfsParam
+    }
+
+    return result
+  }
+
+  /**
+   * 解析旧版 ss://<base64(method:password@server:port)>[?query]
+   */
+  private static parseLegacySS(body: string, fallbackName: string): ClashProxyConfig | null {
+    const queryIndex = body.indexOf('?')
+    const mainRaw = (queryIndex !== -1 ? body.slice(0, queryIndex) : body).replace(/\/+$/, '')
+    const queryString = queryIndex !== -1 ? body.slice(queryIndex + 1) : ''
+
+    const decoded = this.decodeBase64(mainRaw)
+    if (!decoded) return null
+
+    const atIdx = decoded.lastIndexOf('@')
+    if (atIdx === -1) return null
+
+    const cred = decoded.slice(0, atIdx)
+    const hostPort = decoded.slice(atIdx + 1)
+    const colonIdx = cred.indexOf(':')
+    if (colonIdx === -1) return null
+
+    const cipher = cred.slice(0, colonIdx)
+    const password = cred.slice(colonIdx + 1)
+    const { server, port } = this.parseHostPort(hostPort)
+    const params = this.parseQueryString(queryString)
+    const name = fallbackName || (server ? `ss-${server}` : 'ss-节点')
+
+    return {
+      name,
+      type: 'ss',
+      server,
+      port,
+      cipher,
+      password,
+      ...this.buildSSParams(params),
+    }
+  }
+
+  /**
    * 构建 Trojan/Hysteria2 参数
    */
   private static buildTrojanParams(params: Record<string, string>): Record<string, unknown> {
     const result: Record<string, unknown> = {}
     if (params.sni) result['sni'] = params.sni
-    if (params.tls && params.tls === 'tls') result['tls'] = true
-    if (params.insecure === '1') result['skip-cert-verify'] = true
+    if (params.tls === 'tls' || params.security === 'tls') result['tls'] = true
+    if (params.insecure === '1' || params.allowInsecure === '1') result['skip-cert-verify'] = true
     if (params.type) result['network'] = params.type
     if (params.path) result['ws-path'] = params.path
     if (params.host) result['ws-headers'] = { Host: params.host }
     if (params.mport) result['mport'] = params.mport
+    if (params.obfs) result['obfs'] = params.obfs
+    if (params['obfs-password']) result['obfs-password'] = params['obfs-password']
     return result
   }
 
   /**
-   * 构建 VLESS 参数
+   * 构建 VLESS 参数（规范输出 reality-opts 与 ws-opts）
    */
   private static buildVlessParams(params: Record<string, string>): Record<string, unknown> {
     const result: Record<string, unknown> = {}
-    if (params.sni) result['sni'] = params.sni
+    if (params.sni) result['servername'] = params.sni
     if (params.servername) result['servername'] = params.servername
     if (params.type) result['network'] = params.type
-    if (params.path || params.spx) result['ws-path'] = params.path || params.spx
-    if (params.host || params.spX) result['ws-headers'] = { Host: params.host || params.spX }
+    if (params.type === 'ws' && (params.path || params.host)) {
+      const wsOpts: Record<string, unknown> = {}
+      if (params.path) wsOpts.path = params.path
+      if (params.host) wsOpts.headers = { Host: params.host }
+      result['ws-opts'] = wsOpts
+    } else if (params.type === 'grpc' && params.serviceName) {
+      result['grpc-opts'] = { 'grpc-service-name': params.serviceName }
+    } else {
+      if (params.path) result['ws-path'] = params.path
+      if (params.host) result['ws-headers'] = { Host: params.host }
+    }
     if (params.flow) result['flow'] = params.flow
     if (params.security === 'tls') result['tls'] = true
-    if (params.security === 'reality') result['reality'] = true
-    if (params.pbkey) result['public-key'] = params.pbkey
-    if (params.spkts) result['short-id'] = params.spkts || params.sid
-    if (params.fp) result['fingerprint'] = params.fp
+    if (params.security === 'reality') {
+      result['tls'] = true
+      const realityOpts: Record<string, string> = {}
+      const publicKey = params.pbk || params.pbkey
+      const shortId = params.sid || params.spkts
+      if (publicKey) realityOpts['public-key'] = publicKey
+      if (shortId) realityOpts['short-id'] = shortId
+      if (Object.keys(realityOpts).length > 0) {
+        result['reality-opts'] = realityOpts
+      }
+    }
+    if (params.fp) result['client-fingerprint'] = params.fp
+    if (params.alpn) {
+      const alpn = params.alpn.split(',').map((s) => s.trim()).filter(Boolean)
+      if (alpn.length > 0) result['alpn'] = alpn
+    }
+    if (params.insecure === '1' || params.allowInsecure === '1') {
+      result['skip-cert-verify'] = true
+    }
     return result
   }
 
@@ -229,7 +568,11 @@ export class ClashParser {
    */
   private static buildVmessParams(params: Record<string, string>): Record<string, unknown> {
     const result: Record<string, unknown> = {}
-    if (params.aid || params.alterId) result['alterId'] = parseInt(params.aid || params.alterId || '0', 10)
+    const aidRaw = params.aid || params.alterId
+    if (aidRaw) {
+      const parsedAid = parseInt(aidRaw, 10)
+      if (!Number.isNaN(parsedAid)) result['alterId'] = parsedAid
+    }
     if (params.cipher) result['cipher'] = params.cipher
     if (params.type) result['network'] = params.type
     if (params.path) result['ws-path'] = params.path
@@ -240,35 +583,91 @@ export class ClashParser {
   }
 
   /**
-   * 解析 Shadowsocks userinfo (base64 编码的 method:password)
+   * 解析 Shadowsocks userinfo (base64 编码的 method:password 或明文)
    */
   private static parseSSUserInfo(userInfo: string): Record<string, string> {
-    try {
-      const decoded = atob(userInfo)
-      const [cipher, password] = decoded.split(':')
-      return { cipher: cipher || '', password: password || '' }
-    } catch {
-      // 如果不是有效的 base64，直接作为密码
-      return { password: userInfo }
+    const decodedUrl = this.safeDecodeURIComponent(userInfo)
+    if (decodedUrl.includes(':')) {
+      const colonIdx = decodedUrl.indexOf(':')
+      return {
+        cipher: decodedUrl.slice(0, colonIdx),
+        password: decodedUrl.slice(colonIdx + 1),
+      }
     }
+
+    const decodedB64 = this.decodeBase64(decodedUrl)
+    if (decodedB64 && decodedB64.includes(':')) {
+      const colonIdx = decodedB64.indexOf(':')
+      return {
+        cipher: decodedB64.slice(0, colonIdx),
+        password: decodedB64.slice(colonIdx + 1),
+      }
+    }
+
+    return { password: decodedUrl }
   }
 
   /**
-   * 构建 Shadowsocks 参数
+   * 构建 Shadowsocks 参数（规范解析 SIP002 plugin/plugin-opts）
    */
   private static buildSSParams(params: Record<string, string>): Record<string, unknown> {
     const result: Record<string, unknown> = {}
+
     if (params.plugin) {
-      const pluginOpts = params['plugin-opts'] || ''
-      const pluginMatch = pluginOpts.match(/;([^;]+)/g)
-      if (pluginMatch) {
-        pluginMatch.forEach(opt => {
-          const [key, value] = opt.slice(1).split('=')
-          if (key === 'host') result['servername'] = value
-          if (key === 'path') result['ws-path'] = value
-        })
+      const segments = params.plugin.split(';').filter(Boolean)
+      if (segments.length > 0) {
+        const rawPluginName = segments[0].trim()
+        const normalizedPluginName =
+          rawPluginName === 'obfs-local' || rawPluginName === 'simple-obfs'
+            ? 'obfs'
+            : rawPluginName
+        result['plugin'] = normalizedPluginName
+
+        const pluginOpts: Record<string, unknown> = {}
+        for (const seg of segments.slice(1)) {
+          const eqIdx = seg.indexOf('=')
+          if (eqIdx === -1) {
+            const flag = seg.trim()
+            if (flag) pluginOpts[flag] = true
+          } else {
+            const rawKey = seg.slice(0, eqIdx).trim()
+            const rawVal = seg.slice(eqIdx + 1).trim()
+            if (!rawKey) continue
+
+            if (normalizedPluginName === 'obfs') {
+              if (rawKey === 'obfs') pluginOpts['mode'] = rawVal
+              else if (rawKey === 'obfs-host') pluginOpts['host'] = rawVal
+              else pluginOpts[rawKey] = rawVal
+            } else if (rawKey === 'tls' || rawKey === 'mux' || rawKey === 'skip-cert-verify') {
+              pluginOpts[rawKey] = rawVal === '' || rawVal === 'true' || rawVal === '1'
+            } else {
+              pluginOpts[rawKey] = rawVal
+            }
+          }
+        }
+        if (Object.keys(pluginOpts).length > 0) {
+          result['plugin-opts'] = pluginOpts
+        }
       }
     }
+
+    if (params['plugin-opts'] && !result['plugin-opts']) {
+      const pluginOpts: Record<string, unknown> = {}
+      for (const seg of params['plugin-opts'].split(';').filter(Boolean)) {
+        const eqIdx = seg.indexOf('=')
+        if (eqIdx === -1) {
+          pluginOpts[seg.trim()] = true
+        } else {
+          const k = seg.slice(0, eqIdx).trim()
+          const v = seg.slice(eqIdx + 1).trim()
+          if (k) pluginOpts[k] = v
+        }
+      }
+      if (Object.keys(pluginOpts).length > 0) {
+        result['plugin-opts'] = pluginOpts
+      }
+    }
+
     if (params.obfs) result['obfs'] = params.obfs
     if (params.obfs_host) result['obfs-host'] = params.obfs_host
     return result
@@ -298,17 +697,29 @@ export class ClashParser {
   }
 
   /**
-   * 构建 SOCKS5/HTTP 参数
+   * 构建 SOCKS5/HTTP 参数（支持无认证）
    */
-  private static buildSocks5HttpParams(userInfo: string, params: Record<string, string>): Record<string, unknown> {
+  private static buildSocks5HttpParams(
+    userInfo: string,
+    params: Record<string, string>,
+    isHttps: boolean
+  ): Record<string, unknown> {
     const result: Record<string, unknown> = {}
     if (userInfo) {
-      const [username, password] = userInfo.split(':')
-      if (username) result['username'] = username
-      if (password) result['password'] = password
+      const colonIdx = userInfo.indexOf(':')
+      if (colonIdx !== -1) {
+        const username = this.safeDecodeURIComponent(userInfo.slice(0, colonIdx))
+        const password = this.safeDecodeURIComponent(userInfo.slice(colonIdx + 1))
+        if (username) result['username'] = username
+        if (password) result['password'] = password
+      } else {
+        result['username'] = this.safeDecodeURIComponent(userInfo)
+      }
     }
-    if (params.tls === 'true') result['tls'] = true
-    if (params['skip-cert-verify'] === 'true') result['skip-cert-verify'] = true
+    if (isHttps || params.tls === 'true' || params.tls === '1') result['tls'] = true
+    if (params['skip-cert-verify'] === 'true' || params.insecure === '1') {
+      result['skip-cert-verify'] = true
+    }
     return result
   }
 
@@ -319,9 +730,15 @@ export class ClashParser {
     const result: Record<string, unknown> = {}
     if (params.sni) result['sni'] = params.sni
     if (params.alpn) result['alpn'] = params.alpn
-    if (params.insecure === '1') result['skip-cert-verify'] = true
-    if (params.upmbps) result['up'] = parseInt(params.upmbps, 10)
-    if (params.downmbps) result['down'] = parseInt(params.downmbps, 10)
+    if (params.insecure === '1' || params.allowInsecure === '1') result['skip-cert-verify'] = true
+    if (params.upmbps) {
+      const up = parseInt(params.upmbps, 10)
+      if (!Number.isNaN(up)) result['up'] = up
+    }
+    if (params.downmbps) {
+      const down = parseInt(params.downmbps, 10)
+      if (!Number.isNaN(down)) result['down'] = down
+    }
     if (params.mport) result['mport'] = params.mport
     return result
   }
@@ -330,23 +747,45 @@ export class ClashParser {
    * 提取所有代理节点
    */
   static extractProxies(config: ClashConfig): ClashProxyConfig[] {
-    return config.proxies || []
+    if (!config || !Array.isArray(config.proxies)) return []
+    return config.proxies
   }
 
   /**
-   * 验证节点配置
+   * 验证节点配置（严格校验非空普通对象、端口 1..65535）
    */
   static validateProxy(proxy: ClashProxyConfig): boolean {
-    // Tailscale 基于身份鉴权，没有 server/port
-    if (proxy.type === 'tailscale') {
-      return !!(proxy.name && proxy.type)
+    if (!isPlainObject(proxy)) {
+      return false
     }
-    return !!(
-      proxy.name &&
-      proxy.type &&
-      proxy.server &&
-      proxy.port
-    )
+
+    const name =
+      typeof proxy.name === 'string'
+        ? proxy.name.trim()
+        : typeof proxy.name === 'number'
+          ? String(proxy.name)
+          : ''
+    const type = typeof proxy.type === 'string' ? proxy.type.trim() : ''
+
+    if (!name || !type) {
+      return false
+    }
+
+    // Tailscale 基于身份鉴权，没有 server/port
+    if (type === 'tailscale') {
+      return true
+    }
+
+    const server = typeof proxy.server === 'string' ? proxy.server.trim() : ''
+    const rawPort = proxy.port as unknown
+    const port =
+      typeof rawPort === 'number'
+        ? rawPort
+        : typeof rawPort === 'string' && /^\d+$/.test(rawPort.trim())
+          ? Number(rawPort.trim())
+          : NaN
+
+    return !!(server && Number.isInteger(port) && port >= 1 && port <= 65535)
   }
 
   /**
@@ -360,11 +799,12 @@ export class ClashParser {
     config: Record<string, unknown>
   } {
     const { name, type, server, port, ...rest } = proxy
+    const parsedPort = Number(port)
     return {
-      name,
-      type,
-      server: server ?? '',
-      port: port ?? 0,
+      name: String(name ?? '').trim(),
+      type: String(type ?? '').trim(),
+      server: server !== undefined && server !== null ? String(server).trim() : '',
+      port: Number.isInteger(parsedPort) && parsedPort >= 0 ? parsedPort : 0,
       config: rest,
     }
   }

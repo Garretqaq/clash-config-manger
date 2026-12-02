@@ -1,21 +1,12 @@
 export type ProxyType = 'ss' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria' | 'hysteria2' | 'anytls' | 'trusttunnel' | 'openvpn' | 'tailscale' | 'gost-relay'
 
-export type ConnectionStatus = 'connected' | 'disconnected' | 'testing'
-
-export interface NodeConnection {
-  nodeId: string
-  connected: boolean
-  port?: number
-  timestamp?: Date
-}
-
-export const CONNECTION_STATUS_COLORS: Record<ConnectionStatus, string> = {
+export const CONNECTION_STATUS_COLORS: Record<'connected' | 'disconnected' | 'testing', string> = {
   connected: 'text-green-500',
   disconnected: 'text-red-500',
   testing: 'text-yellow-500',
 }
 
-export const CONNECTION_STATUS_BG_COLORS: Record<ConnectionStatus, string> = {
+export const CONNECTION_STATUS_BG_COLORS: Record<'connected' | 'disconnected' | 'testing', string> = {
   connected: 'bg-green-500/20',
   disconnected: 'bg-red-500/20',
   testing: 'bg-yellow-500/20',
@@ -39,6 +30,7 @@ export interface Group {
   name: string
   type: 'select' | 'url-test' | 'fallback' | 'load-balance'
   sortOrder: number
+  subscriptionId?: string | null
   nodes?: ProxyNode[]
   createdAt: Date
   updatedAt: Date
