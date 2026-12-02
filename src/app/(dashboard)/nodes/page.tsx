@@ -29,6 +29,7 @@ import { PageLoading } from "@/components/ui/states"
 import { FolderPlus, Plus, ChevronDown, ChevronRight, Eye, Code, Wifi, Loader2, CheckSquare, Square } from "lucide-react"
 import type { ProxyNode, Group, ProxyType } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { retryDeleteWithReferenceGuard } from "@/lib/reference-guard"
 import yaml from "js-yaml"
 
 const NODE_TYPES: { value: ProxyType; label: string }[] = [
@@ -847,30 +848,14 @@ export default function NodesPage() {
       if (!confirmed) return
 
       try {
-        let res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: "DELETE" })
-
-        // 有配置整体引用了该分组：二次确认后强制删除
-        if (res.status === 409) {
-          const payload = (await res.json().catch(() => null)) as
-            | { error?: string; referencedConfigs?: string[] }
-            | null
-          const names = payload?.referencedConfigs ?? []
-          const detail =
-            names.length > 0
-              ? `：${names.slice(0, 5).join("、")}${names.length > 5 ? ` 等 ${names.length} 份` : ""}`
-              : ""
-          const forced = await confirm({
-            title: "该分组仍被配置整体引用",
-            description: `${payload?.error ?? "删除后这些挂载会失效"}${detail}`,
-            confirmText: "仍然删除",
-            cancelText: "取消",
-            variant: "destructive",
-          })
-          if (!forced) return
-          res = await fetch(`/api/groups?id=${encodeURIComponent(id)}&force=true`, {
-            method: "DELETE",
-          })
-        }
+        const initial = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+        const res = await retryDeleteWithReferenceGuard({
+          response: initial,
+          forceUrl: `/api/groups?id=${encodeURIComponent(id)}&force=true`,
+          confirm,
+          title: "该分组仍被配置整体引用",
+        })
+        if (!res) return
 
         if (!res.ok) {
           throw new Error(await readErrorMessage(res, "删除分组失败"))

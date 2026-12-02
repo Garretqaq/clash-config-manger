@@ -32,6 +32,7 @@ import {
 } from "lucide-react"
 import type { Subscription } from "@/lib/types"
 import { formatDate } from "@/lib/utils"
+import { retryDeleteWithReferenceGuard } from "@/lib/reference-guard"
 
 interface SubscriptionGroup {
   id: string
@@ -231,32 +232,16 @@ export default function SubscriptionsPage() {
     if (!confirmed) return
 
     try {
-      let res = await fetch(`/api/subscriptions?id=${encodeURIComponent(id)}`, {
+      const initial = await fetch(`/api/subscriptions?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
       })
-
-      // 有配置整体引用了该订阅的分组：二次确认后强制删除
-      if (res.status === 409) {
-        const payload = (await res.json().catch(() => null)) as
-          | { error?: string; referencedConfigs?: string[] }
-          | null
-        const names = payload?.referencedConfigs ?? []
-        const detail =
-          names.length > 0
-            ? `：${names.slice(0, 5).join("、")}${names.length > 5 ? ` 等 ${names.length} 份` : ""}`
-            : ""
-        const forced = await confirm({
-          title: "该订阅的分组仍被配置引用",
-          description: `${payload?.error ?? "删除后这些挂载会失效"}${detail}`,
-          confirmText: "仍然删除",
-          cancelText: "取消",
-          variant: "destructive",
-        })
-        if (!forced) return
-        res = await fetch(`/api/subscriptions?id=${encodeURIComponent(id)}&force=true`, {
-          method: "DELETE",
-        })
-      }
+      const res = await retryDeleteWithReferenceGuard({
+        response: initial,
+        forceUrl: `/api/subscriptions?id=${encodeURIComponent(id)}&force=true`,
+        confirm,
+        title: "该订阅的分组仍被配置引用",
+      })
+      if (!res) return
 
       if (!res.ok) {
         throw new Error(await readErrorMessage(res, "删除订阅失败"))
