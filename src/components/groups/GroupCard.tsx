@@ -5,7 +5,7 @@ import { useCallback, useMemo } from "react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Folder, Trash2, Wifi, Loader2 } from "lucide-react"
+import { Folder, Trash2, Wifi, Loader2, RefreshCw } from "lucide-react"
 import type { Group, ProxyNode } from "@/lib/types"
 import { NodeCard } from "@/components/nodes/NodeCard"
 
@@ -13,6 +13,8 @@ interface GroupCardProps {
   group: Group
   nodes: ProxyNode[]
   onDeleteGroup?: (id: string) => void
+  onSyncGroup?: (id: string) => void
+  isSyncingGroup?: boolean
   onDeleteNode?: (id: string) => void
   onBatchDelete?: (ids: string[]) => void
   onEditNode?: (node: ProxyNode) => void
@@ -29,6 +31,8 @@ export function GroupCard({
   group,
   nodes,
   onDeleteGroup,
+  onSyncGroup,
+  isSyncingGroup = false,
   onDeleteNode,
   onBatchDelete,
   onEditNode,
@@ -163,6 +167,22 @@ export function GroupCard({
             </>
           ) : (
             <>
+              {onSyncGroup && group.subscriptionId && (
+                <button
+                  type="button"
+                  onClick={() => onSyncGroup(group.id)}
+                  disabled={isSyncingGroup}
+                  title="同步上游订阅"
+                  className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent disabled:opacity-50"
+                >
+                  {isSyncingGroup ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  同步
+                </button>
+              )}
               {onTestNodes && nodes.length > 0 && (
                 <button
                   type="button"

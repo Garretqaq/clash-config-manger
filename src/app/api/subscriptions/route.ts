@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { ClashParser } from '@/lib/clash-parser'
+import {
+  countConfigsReferencingGroups,
+  regenerateConfigsReferencingGroups,
+} from '@/lib/subscription-sync'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
@@ -538,12 +542,26 @@ export async function PUT(request: NextRequest) {
         `[订阅同步] ${subscription.name}: 完成同步 (总计 ${normalizedProxies.length}, 新增 ${syncResult.stats.created}, 更新 ${syncResult.stats.updated}, 删除 ${syncResult.stats.deleted})`
       )
 
+      // 节点变更后，联动重算整体引用了本订阅分组的配置（失败不阻断同步本身）
+      let resync = { affected: 0, failures: [] as string[] }
+      try {
+        const linkedGroups = await prisma.group.findMany({
+          where: { subscriptionId: subId },
+          select: { id: true },
+        })
+        resync = await regenerateConfigsReferencingGroups(linkedGroups.map((group) => group.id))
+      } catch (error) {
+        console.error(`[订阅同步] ${subscription.name}: 联动重生成配置失败`, error)
+      }
+
       return NextResponse.json({
         success: true,
         count: normalizedProxies.length,
         groupId: syncResult.defaultGroup.id,
         groupName: syncResult.defaultGroup.name,
         stats: syncResult.stats,
+        configsUpdated: resync.affected,
+        configsFailed: resync.failures,
       })
     }
 
@@ -595,9 +613,28 @@ export async function DELETE(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id')?.trim()
+    const force = searchParams.get('force') === 'true'
 
     if (!id) {
       return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 })
+    }
+
+    // 删除前预警：本订阅的分组可能被配置整体引用，删除会让那些挂载失效
+    if (!force) {
+      const groups = await prisma.group.findMany({
+        where: { subscriptionId: id },
+        select: { id: true },
+      })
+      const referencedConfigs = await countConfigsReferencingGroups(groups.map((group) => group.id))
+      if (referencedConfigs.length > 0) {
+        return NextResponse.json(
+          {
+            error: `有 ${referencedConfigs.length} 份配置整体引用了该订阅的分组，删除后这些挂载会失效`,
+            referencedConfigs,
+          },
+          { status: 409 }
+        )
+      }
     }
 
     const deleted = await prisma.$transaction(async (tx) => {

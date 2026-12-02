@@ -365,6 +365,7 @@ export default function NodesPage() {
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set())
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
+  const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null)
   const lastSelectedIdRef = useRef<string | null>(null)
   const { confirm } = useConfirmDialog()
 
@@ -789,6 +790,53 @@ export default function NodesPage() {
     }
   }
 
+  const handleSyncGroup = useCallback(
+    async (groupId: string) => {
+      const group = groups.find((g) => g.id === groupId)
+      if (!group?.subscriptionId) return
+
+      setSyncingGroupId(groupId)
+      try {
+        const res = await fetch("/api/subscriptions", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: group.subscriptionId, action: "sync" }),
+        })
+        if (!res.ok) {
+          throw new Error(await readErrorMessage(res, "同步失败"))
+        }
+
+        const payload = (await res.json().catch(() => null)) as
+          | { count?: number; configsUpdated?: number; configsFailed?: string[] }
+          | null
+        await fetchData()
+
+        const failed = payload?.configsFailed ?? []
+        showToast({
+          title: "同步完成",
+          description: [
+            `${payload?.count ?? 0} 个节点`,
+            payload?.configsUpdated ? `联动更新 ${payload.configsUpdated} 份配置` : "",
+            failed.length > 0 ? `${failed.length} 份配置重生成失败` : "",
+          ]
+            .filter(Boolean)
+            .join("，"),
+          variant: failed.length > 0 ? "destructive" : "success",
+        })
+      } catch (error) {
+        console.error("同步分组失败:", error)
+        showToast({
+          title: "同步失败",
+          description: error instanceof Error ? error.message : "同步分组失败",
+          variant: "destructive",
+        })
+      } finally {
+        setSyncingGroupId(null)
+      }
+    },
+    [groups, fetchData]
+  )
+
   const handleDeleteGroup = useCallback(
     async (id: string) => {
       const confirmed = await confirm({
@@ -799,7 +847,31 @@ export default function NodesPage() {
       if (!confirmed) return
 
       try {
-        const res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+        let res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+
+        // 有配置整体引用了该分组：二次确认后强制删除
+        if (res.status === 409) {
+          const payload = (await res.json().catch(() => null)) as
+            | { error?: string; referencedConfigs?: string[] }
+            | null
+          const names = payload?.referencedConfigs ?? []
+          const detail =
+            names.length > 0
+              ? `：${names.slice(0, 5).join("、")}${names.length > 5 ? ` 等 ${names.length} 份` : ""}`
+              : ""
+          const forced = await confirm({
+            title: "该分组仍被配置整体引用",
+            description: `${payload?.error ?? "删除后这些挂载会失效"}${detail}`,
+            confirmText: "仍然删除",
+            cancelText: "取消",
+            variant: "destructive",
+          })
+          if (!forced) return
+          res = await fetch(`/api/groups?id=${encodeURIComponent(id)}&force=true`, {
+            method: "DELETE",
+          })
+        }
+
         if (!res.ok) {
           throw new Error(await readErrorMessage(res, "删除分组失败"))
         }
@@ -1066,6 +1138,8 @@ export default function NodesPage() {
               group={group}
               nodes={nodesByGroup.get(group.id) || []}
               onDeleteGroup={handleDeleteGroup}
+              onSyncGroup={handleSyncGroup}
+              isSyncingGroup={syncingGroupId === group.id}
               onDeleteNode={handleDeleteNode}
               onBatchDelete={handleBatchDeleteNodes}
               onEditNode={handleOpenEditNode}

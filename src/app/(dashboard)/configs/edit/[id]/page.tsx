@@ -71,6 +71,7 @@ import {
   createHandleRemoveNode,
   createHandleRemoveGroup,
   createHandleRemoveNestedGroup,
+  createHandleRemoveMountedGroup,
   separateNestedGroupsAndNodes,
   convertToSaveFormat,
   generateNodeMappingNames,
@@ -227,6 +228,17 @@ export default function EditConfigPage() {
 
         let missingNodeCount = 0
         let missingGroupRefCount = 0
+        let missingNodeGroupCount = 0
+
+        // 节点池分组 id → 名称与节点快照，用于把整体引用还原成可渲染的挂载项
+        const nodesByGroupId = new Map<string, ProxyNode[]>()
+        for (const node of safeNodes) {
+          if (!node.groupId) continue
+          const list = nodesByGroupId.get(node.groupId)
+          if (list) list.push(node)
+          else nodesByGroupId.set(node.groupId, [node])
+        }
+        const groupById = new Map(safeGroups.map((g) => [g.id, g]))
 
         const mapping: Record<string, NodeMappingValue[]> = {}
         groupNames.forEach((name) => {
@@ -239,6 +251,18 @@ export default function EditConfigPage() {
                   validItems.push({ type: "group", name: item.name })
                 } else {
                   missingGroupRefCount += 1
+                }
+              } else if (typeof item === "object" && item !== null && item.type === "nodeGroup") {
+                const nodeGroup = groupById.get(item.id)
+                if (nodeGroup) {
+                  validItems.push({
+                    type: "nodeGroup",
+                    id: nodeGroup.id,
+                    name: nodeGroup.name,
+                    nodes: nodesByGroupId.get(nodeGroup.id) ?? [],
+                  })
+                } else {
+                  missingNodeGroupCount += 1
                 }
               } else if (typeof item === "string") {
                 const node = nodeMap.get(item)
@@ -294,10 +318,11 @@ export default function EditConfigPage() {
           buildEditorSnapshot(config.name, mapping, parsedRules, parsedProviders, parsedDns)
         )
 
-        if (missingNodeCount > 0 || missingGroupRefCount > 0) {
+        if (missingNodeCount > 0 || missingGroupRefCount > 0 || missingNodeGroupCount > 0) {
           const hints: string[] = []
           if (missingNodeCount > 0) hints.push(`${missingNodeCount} 个已删除节点`)
           if (missingGroupRefCount > 0) hints.push(`${missingGroupRefCount} 个已移除嵌套分组`)
+          if (missingNodeGroupCount > 0) hints.push(`${missingNodeGroupCount} 个已删除的引用分组`)
           showToast({
             title: "部分历史引用已失效",
             description: `已自动过滤 ${hints.join("、")}`,
@@ -378,12 +403,16 @@ export default function EditConfigPage() {
       node?: ProxyNode
       isGroupCard?: boolean
       groupName?: string
+      nodeGroup?: { name: string }
     }
     if (data?.node) {
       setActiveNode(data.node)
       setActiveGroupName(null)
     } else if (data?.isGroupCard && data.groupName) {
       setActiveGroupName(data.groupName)
+      setActiveNode(null)
+    } else if (data?.nodeGroup) {
+      setActiveGroupName(data.nodeGroup.name)
       setActiveNode(null)
     }
   }
@@ -410,6 +439,11 @@ export default function EditConfigPage() {
 
   const handleRemoveNestedGroup = useMemo(
     () => createHandleRemoveNestedGroup(setNodeMapping),
+    []
+  )
+
+  const handleRemoveMountedGroup = useMemo(
+    () => createHandleRemoveMountedGroup(setNodeMapping),
     []
   )
 
@@ -719,10 +753,8 @@ export default function EditConfigPage() {
               <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                 {Object.keys(nodeMapping).map((groupName) => {
                   const items = nodeMapping[groupName] || []
-                  const { nestedGroups, nodes: groupNodes } = separateNestedGroupsAndNodes(
-                    items,
-                    nodeMapping
-                  )
+                  const { nestedGroups, mountedGroups, nodes: groupNodes } =
+                    separateNestedGroupsAndNodes(items, nodeMapping)
 
                   return (
                     <DraggableGroupCard
@@ -730,10 +762,14 @@ export default function EditConfigPage() {
                       groupName={groupName}
                       nodes={groupNodes}
                       nestedGroups={nestedGroups}
+                      mountedGroups={mountedGroups}
                       onRemoveNode={(nodeId) => handleRemoveNode(groupName, nodeId)}
                       onRemoveGroup={() => handleRemoveGroup(groupName)}
                       onRemoveNestedGroup={(nestedGroupName) =>
                         handleRemoveNestedGroup(groupName, nestedGroupName)
+                      }
+                      onRemoveMountedGroup={(nodeGroupId, nodeGroupName) =>
+                        handleRemoveMountedGroup(groupName, nodeGroupId, nodeGroupName)
                       }
                     />
                   )

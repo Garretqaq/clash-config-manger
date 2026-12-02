@@ -62,6 +62,7 @@ import {
   createHandleRemoveNode,
   createHandleRemoveGroup,
   createHandleRemoveNestedGroup,
+  createHandleRemoveMountedGroup,
   separateNestedGroupsAndNodes,
   convertToSaveFormat,
   generateNodeMappingNames,
@@ -369,6 +370,11 @@ export default function ConfigsPage() {
     []
   )
 
+  const handleRemoveMountedGroup = useMemo(
+    () => createHandleRemoveMountedGroup(setNodeMapping),
+    []
+  )
+
   const handleAddGroup = () => {
     const trimmed = newGroupName.trim()
     if (!trimmed) {
@@ -662,10 +668,8 @@ export default function ConfigsPage() {
                 <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                   {Object.keys(nodeMapping).map((groupName) => {
                     const items = nodeMapping[groupName] || []
-                    const { nestedGroups, nodes: groupNodes } = separateNestedGroupsAndNodes(
-                      items,
-                      nodeMapping
-                    )
+                    const { nestedGroups, mountedGroups, nodes: groupNodes } =
+                      separateNestedGroupsAndNodes(items, nodeMapping)
 
                     return (
                       <DraggableGroupCard
@@ -673,10 +677,14 @@ export default function ConfigsPage() {
                         groupName={groupName}
                         nodes={groupNodes}
                         nestedGroups={nestedGroups}
+                        mountedGroups={mountedGroups}
                         onRemoveNode={(nodeId) => handleRemoveNode(groupName, nodeId)}
                         onRemoveGroup={() => handleRemoveGroup(groupName)}
                         onRemoveNestedGroup={(nestedGroupName) =>
                           handleRemoveNestedGroup(groupName, nestedGroupName)
+                        }
+                        onRemoveMountedGroup={(nodeGroupId, nodeGroupName) =>
+                          handleRemoveMountedGroup(groupName, nodeGroupId, nodeGroupName)
                         }
                       />
                     )

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { countConfigsReferencingGroups } from '@/lib/subscription-sync'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
@@ -164,9 +165,24 @@ export async function DELETE(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id')?.trim()
+    const force = searchParams.get('force') === 'true'
 
     if (!id) {
       return NextResponse.json({ error: '缺少分组 ID' }, { status: 400 })
+    }
+
+    // 删除前预警：分组可能被配置整体引用，删除会让那些挂载失效
+    if (!force) {
+      const referencedConfigs = await countConfigsReferencingGroups([id])
+      if (referencedConfigs.length > 0) {
+        return NextResponse.json(
+          {
+            error: `有 ${referencedConfigs.length} 份配置整体引用了该分组，删除后这些挂载会失效`,
+            referencedConfigs,
+          },
+          { status: 409 }
+        )
+      }
     }
 
     await prisma.$transaction(async (tx) => {

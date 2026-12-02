@@ -191,10 +191,16 @@ export default function SubscriptionsPage() {
 
       const result = await res.json()
       if (result?.success) {
+        const linked = result.configsUpdated
+          ? `，联动更新 ${result.configsUpdated} 份配置`
+          : ""
+        const failed = Array.isArray(result.configsFailed) && result.configsFailed.length > 0
         showToast({
           title: "同步成功",
-          description: `获取到 ${result.count} 个节点，已分配到「${result.groupName}」分组`,
-          variant: "success",
+          description: failed
+            ? `获取到 ${result.count} 个节点${linked}，${result.configsFailed.length} 份配置重生成失败`
+            : `获取到 ${result.count} 个节点，已分配到「${result.groupName}」分组${linked}`,
+          variant: failed ? "destructive" : "success",
         })
         await fetchData()
       } else {
@@ -225,9 +231,33 @@ export default function SubscriptionsPage() {
     if (!confirmed) return
 
     try {
-      const res = await fetch(`/api/subscriptions?id=${encodeURIComponent(id)}`, {
+      let res = await fetch(`/api/subscriptions?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
       })
+
+      // 有配置整体引用了该订阅的分组：二次确认后强制删除
+      if (res.status === 409) {
+        const payload = (await res.json().catch(() => null)) as
+          | { error?: string; referencedConfigs?: string[] }
+          | null
+        const names = payload?.referencedConfigs ?? []
+        const detail =
+          names.length > 0
+            ? `：${names.slice(0, 5).join("、")}${names.length > 5 ? ` 等 ${names.length} 份` : ""}`
+            : ""
+        const forced = await confirm({
+          title: "该订阅的分组仍被配置引用",
+          description: `${payload?.error ?? "删除后这些挂载会失效"}${detail}`,
+          confirmText: "仍然删除",
+          cancelText: "取消",
+          variant: "destructive",
+        })
+        if (!forced) return
+        res = await fetch(`/api/subscriptions?id=${encodeURIComponent(id)}&force=true`, {
+          method: "DELETE",
+        })
+      }
+
       if (!res.ok) {
         throw new Error(await readErrorMessage(res, "删除订阅失败"))
       }

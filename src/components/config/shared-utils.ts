@@ -1,7 +1,7 @@
 import yaml from "js-yaml"
 import type { DragEndEvent } from "@dnd-kit/core"
 import { arrayMove } from "@dnd-kit/sortable"
-import type { ProxyNode, NodeMappingValue } from "@/lib/types"
+import type { ProxyNode, NodeMappingValue, NodeGroupMount } from "@/lib/types"
 import type { RuleItem } from "@/lib/clash-rules"
 import { showToast } from "@/components/ui/toast"
 
@@ -38,6 +38,18 @@ export function extractGroupNames(content: string): string[] {
   }
 }
 
+// ============== 分组级条目（嵌套分组 / 节点池分组整体引用） ==============
+export function isGroupLevelItem(
+  item: NodeMappingValue
+): item is { type: "group"; name: string } | NodeGroupMount {
+  return (
+    typeof item === "object" &&
+    item !== null &&
+    "type" in item &&
+    (item.type === "group" || item.type === "nodeGroup")
+  )
+}
+
 // ============== 预览节点按 node.id 去重 ==============
 export function buildPreviewNodes(
   nodeMapping: Record<string, NodeMappingValue[]>
@@ -45,9 +57,15 @@ export function buildPreviewNodes(
   const uniqueById = new Map<string, ProxyNode>()
   for (const items of Object.values(nodeMapping)) {
     for (const item of items) {
-      if (typeof item === "object" && item !== null && "id" in item && !uniqueById.has(item.id)) {
-        uniqueById.set(item.id, item)
+      if (isGroupLevelItem(item)) {
+        if (item.type === "nodeGroup") {
+          for (const node of item.nodes) {
+            if (!uniqueById.has(node.id)) uniqueById.set(node.id, node)
+          }
+        }
+        continue
       }
+      if (!uniqueById.has(item.id)) uniqueById.set(item.id, item)
     }
   }
   return Array.from(uniqueById.values())
@@ -143,11 +161,48 @@ export function createHandleDragEnd(
       groupName?: string
       fromGroup?: boolean
       isGroupCard?: boolean
+      nodeGroup?: NodeGroupMount
     }
     const overData = over.data.current as {
       node?: ProxyNode
       groupName?: string
       isPool?: boolean
+    }
+
+    // 场景0: 将节点池分组整体拖入配置分组
+    if (activeData?.nodeGroup && overData?.groupName) {
+      const mounted = activeData.nodeGroup
+      const targetGroup = overData.groupName
+      const targetItems = nodeMapping[targetGroup] || []
+
+      if (targetItems.some((item) => isGroupLevelItem(item) && item.type === "nodeGroup" && item.id === mounted.id)) {
+        showToast({
+          title: "无法操作",
+          description: `分组「${mounted.name}」已经在 ${targetGroup} 中`,
+          variant: "destructive",
+        })
+        return
+      }
+
+      setNodeMapping((prev) => {
+        const currentItems = prev[targetGroup] || []
+        const groupLevel = currentItems.filter(isGroupLevelItem)
+        const nodes = currentItems.filter(
+          (item): item is ProxyNode => !isGroupLevelItem(item)
+        )
+
+        return {
+          ...prev,
+          [targetGroup]: [...groupLevel, mounted, ...nodes],
+        }
+      })
+
+      showToast({
+        title: "添加成功",
+        description: `已将分组「${mounted.name}」（${mounted.nodes.length} 个节点）整体加入 ${targetGroup}`,
+        variant: "success",
+      })
+      return
     }
 
     // 场景1: 拖拽分组卡片到另一个分组
@@ -189,14 +244,14 @@ export function createHandleDragEnd(
       // 添加分组引用(排在嵌套分组末尾,节点之前)
       setNodeMapping((prev) => {
         const currentItems = prev[targetGroup] || []
-        const groups = currentItems.filter(
-          (item) => typeof item === "object" && item !== null && "type" in item && item.type === "group"
+        const groupLevel = currentItems.filter(isGroupLevelItem)
+        const nodes = currentItems.filter(
+          (item): item is ProxyNode => !isGroupLevelItem(item)
         )
-        const nodes = currentItems.filter((item) => typeof item === "object" && item !== null && "id" in item)
 
         return {
           ...prev,
-          [targetGroup]: [...groups, { type: "group" as const, name: draggedGroup }, ...nodes],
+          [targetGroup]: [...groupLevel, { type: "group" as const, name: draggedGroup }, ...nodes],
         }
       })
 
@@ -217,7 +272,7 @@ export function createHandleDragEnd(
         ...prev,
         [fromGroup]:
           prev[fromGroup]?.filter(
-            (item) => !(typeof item === "object" && item !== null && "id" in item && item.id === node.id)
+            (item) => !isGroupLevelItem(item) && item.id !== node.id
           ) || [],
       }))
 
@@ -236,9 +291,7 @@ export function createHandleDragEnd(
 
       if (activeGroup === overGroup) {
         const items = [...(nodeMapping[activeGroup] || [])]
-        const nodes = items.filter(
-          (item): item is ProxyNode => typeof item === "object" && item !== null && "id" in item
-        )
+        const nodes = items.filter((item): item is ProxyNode => !isGroupLevelItem(item))
         const oldIndex = nodes.findIndex((n) => n.id === activeData.node?.id)
         const overNode = overData.node
 
@@ -246,12 +299,10 @@ export function createHandleDragEnd(
           const newIndex = nodes.findIndex((n) => n.id === overNode.id)
           if (oldIndex !== -1 && newIndex !== -1) {
             const newNodes = arrayMove(nodes, oldIndex, newIndex)
-            const groups = items.filter(
-              (item) => typeof item === "object" && item !== null && "type" in item && item.type === "group"
-            )
+            const groupLevel = items.filter(isGroupLevelItem)
             setNodeMapping((prev) => ({
               ...prev,
-              [activeGroup]: [...groups, ...newNodes],
+              [activeGroup]: [...groupLevel, ...newNodes],
             }))
           }
         }
@@ -265,9 +316,7 @@ export function createHandleDragEnd(
       const groupName = overData.groupName
 
       if (
-        nodeMapping[groupName]?.some(
-          (item) => typeof item === "object" && item !== null && "id" in item && item.id === node.id
-        )
+        nodeMapping[groupName]?.some((item) => !isGroupLevelItem(item) && item.id === node.id)
       ) {
         return
       }
@@ -288,9 +337,7 @@ export function createHandleRemoveNode(
     setNodeMapping((prev) => ({
       ...prev,
       [groupName]:
-        prev[groupName]?.filter(
-          (item) => !(typeof item === "object" && item !== null && "id" in item && item.id === nodeId)
-        ) || [],
+        prev[groupName]?.filter((item) => !isGroupLevelItem(item) && item.id !== nodeId) || [],
     }))
   }
 }
@@ -371,6 +418,7 @@ export function separateNestedGroupsAndNodes(
   allNodeMapping: Record<string, NodeMappingValue[]>
 ): {
   nestedGroups: Array<{ name: string; nodes: ProxyNode[] }>
+  mountedGroups: NodeGroupMount[]
   nodes: ProxyNode[]
 } {
   const nestedGroups = items
@@ -382,34 +430,58 @@ export function separateNestedGroupsAndNodes(
       name: groupRef.name,
       nodes:
         allNodeMapping[groupRef.name]?.filter(
-          (item): item is ProxyNode => typeof item === "object" && item !== null && "id" in item
+          (item): item is ProxyNode => !isGroupLevelItem(item)
         ) || [],
     }))
 
-  const nodes = items.filter(
-    (item): item is ProxyNode => typeof item === "object" && item !== null && "id" in item
+  const mountedGroups = items.filter(
+    (item): item is NodeGroupMount => isGroupLevelItem(item) && item.type === "nodeGroup"
   )
 
-  return { nestedGroups, nodes }
+  const nodes = items.filter((item): item is ProxyNode => !isGroupLevelItem(item))
+
+  return { nestedGroups, mountedGroups, nodes }
+}
+
+// ============== 移除整组挂载 ==============
+export function createHandleRemoveMountedGroup(
+  setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>
+) {
+  return (parentGroup: string, nodeGroupId: string, nodeGroupName: string) => {
+    setNodeMapping((prev) => ({
+      ...prev,
+      [parentGroup]: (prev[parentGroup] || []).filter(
+        (item) => !(isGroupLevelItem(item) && item.type === "nodeGroup" && item.id === nodeGroupId)
+      ),
+    }))
+
+    showToast({
+      title: "移除成功",
+      description: `已从 ${parentGroup} 中移除分组「${nodeGroupName}」`,
+      variant: "success",
+    })
+  }
 }
 
 // ============== 转换为保存格式 ==============
+export type NodeMappingSaveItem = string | { type: "group"; name: string } | { type: "nodeGroup"; id: string }
+
 export function convertToSaveFormat(
   nodeMapping: Record<string, NodeMappingValue[]>
-): Record<string, Array<string | { type: "group"; name: string }>> {
-  const nodeMappingIds: Record<string, Array<string | { type: "group"; name: string }>> = {}
+): Record<string, NodeMappingSaveItem[]> {
+  const nodeMappingIds: Record<string, NodeMappingSaveItem[]> = {}
 
   for (const [groupName, items] of Object.entries(nodeMapping)) {
     nodeMappingIds[groupName] = items
-      .map((item) => {
-        if (typeof item === "object" && item !== null && "type" in item && item.type === "group") {
-          return { type: "group" as const, name: item.name }
-        } else if (typeof item === "object" && item !== null && "id" in item) {
-          return item.id
+      .map((item): NodeMappingSaveItem | "" => {
+        if (isGroupLevelItem(item)) {
+          return item.type === "group"
+            ? { type: "group", name: item.name }
+            : { type: "nodeGroup", id: item.id }
         }
-        return ""
+        return item.id
       })
-      .filter(Boolean) as Array<string | { type: "group"; name: string }>
+      .filter((item): item is NodeMappingSaveItem => Boolean(item))
   }
 
   return nodeMappingIds
@@ -422,16 +494,30 @@ export function generateNodeMappingNames(
   const nodeMappingNames: Record<string, string[]> = {}
 
   for (const [groupName, items] of Object.entries(nodeMapping)) {
-    nodeMappingNames[groupName] = items
-      .map((item) => {
-        if (typeof item === "object" && item !== null && "type" in item && item.type === "group") {
-          return item.name
-        } else if (typeof item === "object" && item !== null && "name" in item) {
-          return item.name
+    const names: string[] = []
+    const seen = new Set<string>()
+
+    for (const item of items) {
+      if (isGroupLevelItem(item)) {
+        if (item.type === "group") {
+          names.push(item.name)
+          continue
         }
-        return ""
-      })
-      .filter(Boolean)
+        // 整体引用：展开为该分组当前的全部节点（按节点 id 去重）
+        for (const node of item.nodes) {
+          if (seen.has(node.id)) continue
+          seen.add(node.id)
+          names.push(node.name)
+        }
+        continue
+      }
+
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      names.push(item.name)
+    }
+
+    nodeMappingNames[groupName] = names
   }
 
   return nodeMappingNames

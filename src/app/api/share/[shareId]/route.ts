@@ -203,7 +203,15 @@ export async function GET(
       }
 
       // 按最新节点数据与规则集库定义重新生成（配置保存后与模板分叉，content 作骨架）
-      const { proxies, nodeNameMapping } = await resolveProxies(nodeMapping)
+      const { proxies, nodeNameMapping, duplicateNames } = await resolveProxies(nodeMapping)
+      if (duplicateNames.length > 0) {
+        // 不把节点名暴露给公开分享的访问者
+        console.error('动态分享生成中止：节点名重复', duplicateNames)
+        return new NextResponse('配置生成失败：存在重名节点，请检查配置', {
+          status: 500,
+          headers: NO_STORE_HEADERS,
+        })
+      }
       const { providers } = await getConfigRuleProviders(config)
 
       try {
