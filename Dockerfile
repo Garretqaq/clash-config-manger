@@ -74,9 +74,12 @@ COPY --from=prisma /app/node_modules/@prisma ./node_modules/@prisma
 
 # 启动脚本：先按运行期配置同步数据库表结构，再启动应用
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
+# Prisma CLI 在执行 generate / db push 前会校验自身安装目录与引擎目录是否可写，
+# 不可写时直接报 "Can't write to /app/node_modules/prisma" 退出；
+# 这里的 prisma 包由上一行 npm install 以 root 安装，必须一并授权给运行用户
 RUN chmod +x ./docker-entrypoint.sh && \
     mkdir -p /app/data /home/nextjs && \
-    chown -R nextjs:nodejs /app/data /app/prisma /app/node_modules/.prisma /app/node_modules/@prisma /home/nextjs
+    chown -R nextjs:nodejs /app/data /app/prisma /home/nextjs /app/node_modules/prisma /app/node_modules/.prisma /app/node_modules/@prisma
 
 # 切换到非 root 用户
 USER nextjs
