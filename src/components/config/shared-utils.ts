@@ -1,30 +1,93 @@
+import yaml from "js-yaml"
 import type { DragEndEvent } from "@dnd-kit/core"
 import { arrayMove } from "@dnd-kit/sortable"
 import type { ProxyNode, NodeMappingValue } from "@/lib/types"
+import type { RuleItem } from "@/lib/clash-rules"
 import { showToast } from "@/components/ui/toast"
+
+export const RESERVED_GROUP_NAMES = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS"])
 
 // ============== 提取分组名称 ==============
 export function extractGroupNames(content: string): string[] {
-  const groups: string[] = []
-  const lines = content.split("\n")
-  let inGroups = false
-
-  for (const line of lines) {
-    if (line.trim() === "proxy-groups:") {
-      inGroups = true
-      continue
+  try {
+    const parsed = yaml.load(content)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return []
     }
-    if (inGroups) {
-      if (line.match(/^[a-z]/)) {
-        break // 遇到新的顶级 key
+    const rawGroups = (parsed as Record<string, unknown>)["proxy-groups"]
+    if (!Array.isArray(rawGroups)) {
+      return []
+    }
+    const seen = new Set<string>()
+    const groups: string[] = []
+    for (const group of rawGroups) {
+      if (group && typeof group === "object" && !Array.isArray(group)) {
+        const rawName = (group as Record<string, unknown>).name
+        if (typeof rawName === "string" || typeof rawName === "number") {
+          const name = String(rawName).trim()
+          if (name && !seen.has(name)) {
+            seen.add(name)
+            groups.push(name)
+          }
+        }
       }
-      const match = line.match(/^\s+-\s+name:\s+['"]?([^'"]+)['"]?/)
-      if (match) {
-        groups.push(match[1])
+    }
+    return groups
+  } catch {
+    return []
+  }
+}
+
+// ============== 预览节点按 node.id 去重 ==============
+export function buildPreviewNodes(
+  nodeMapping: Record<string, NodeMappingValue[]>
+): ProxyNode[] {
+  const uniqueById = new Map<string, ProxyNode>()
+  for (const items of Object.values(nodeMapping)) {
+    for (const item of items) {
+      if (typeof item === "object" && item !== null && "id" in item && !uniqueById.has(item.id)) {
+        uniqueById.set(item.id, item)
       }
     }
   }
-  return groups
+  return Array.from(uniqueById.values())
+}
+
+// ============== DFS 环路检测：检查从 startGroup 出发是否可达 targetGroup ==============
+export function isGroupReachable(
+  startGroup: string,
+  targetGroup: string,
+  nodeMapping: Record<string, NodeMappingValue[]>
+): boolean {
+  const visited = new Set<string>()
+  const stack: string[] = [startGroup]
+
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    if (current === targetGroup) {
+      return true
+    }
+    if (visited.has(current)) {
+      continue
+    }
+    visited.add(current)
+
+    const items = nodeMapping[current] || []
+    for (const item of items) {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        "type" in item &&
+        item.type === "group" &&
+        typeof item.name === "string" &&
+        !visited.has(item.name)
+      ) {
+        stack.push(item.name)
+      }
+    }
+  }
+
+  return false
 }
 
 // ============== 检查分组引用关系 ==============
@@ -38,6 +101,7 @@ export function checkGroupReferences(
     const hasReference = items.some(
       (item) =>
         typeof item === "object" &&
+        item !== null &&
         "type" in item &&
         item.type === "group" &&
         item.name === groupName
@@ -48,6 +112,20 @@ export function checkGroupReferences(
   }
 
   return referencedBy
+}
+
+// ============== 检查 rules 中对该分组的引用（返回 1-based 规则行号） ==============
+export function checkGroupRuleReferences(
+  groupName: string,
+  rules: Array<{ target?: string }>
+): number[] {
+  const indices: number[] = []
+  rules.forEach((r, index) => {
+    if (r.target === groupName) {
+      indices.push(index + 1)
+    }
+  })
+  return indices
 }
 
 // ============== 拖拽结束处理器 ==============
@@ -88,6 +166,7 @@ export function createHandleDragEnd(
       const hasNestedDraggedGroup = targetMapping.some(
         (item) =>
           typeof item === "object" &&
+          item !== null &&
           "type" in item &&
           item.type === "group" &&
           item.name === draggedGroup
@@ -97,19 +176,11 @@ export function createHandleDragEnd(
         return
       }
 
-      // 检查是否会造成循环引用(目标分组已嵌套在拖拽分组中)
-      const draggedMapping = nodeMapping[draggedGroup] || []
-      const hasTargetAsNested = draggedMapping.some(
-        (item) =>
-          typeof item === "object" &&
-          "type" in item &&
-          item.type === "group" &&
-          item.name === targetGroup
-      )
-      if (hasTargetAsNested) {
+      // 完整 DFS 环路检测：防止直接或间接循环嵌套（如 A->B->C->A）
+      if (isGroupReachable(draggedGroup, targetGroup, nodeMapping)) {
         showToast({
           title: "无法操作",
-          description: `${targetGroup} 已嵌套在 ${draggedGroup} 中,无法反向嵌套`,
+          description: `将 ${draggedGroup} 嵌套到 ${targetGroup} 会形成循环引用`,
           variant: "destructive",
         })
         return
@@ -118,11 +189,10 @@ export function createHandleDragEnd(
       // 添加分组引用(排在嵌套分组末尾,节点之前)
       setNodeMapping((prev) => {
         const currentItems = prev[targetGroup] || []
-        // 分离分组引用和节点
         const groups = currentItems.filter(
-          (item) => typeof item === "object" && "type" in item && item.type === "group"
+          (item) => typeof item === "object" && item !== null && "type" in item && item.type === "group"
         )
-        const nodes = currentItems.filter((item) => typeof item === "object" && "id" in item)
+        const nodes = currentItems.filter((item) => typeof item === "object" && item !== null && "id" in item)
 
         return {
           ...prev,
@@ -143,12 +213,11 @@ export function createHandleDragEnd(
       const node = activeData.node
       const fromGroup = activeData.groupName
 
-      // 从分组中移除节点
       setNodeMapping((prev) => ({
         ...prev,
         [fromGroup]:
           prev[fromGroup]?.filter(
-            (item) => !(typeof item === "object" && "id" in item && item.id === node.id)
+            (item) => !(typeof item === "object" && item !== null && "id" in item && item.id === node.id)
           ) || [],
       }))
 
@@ -166,10 +235,9 @@ export function createHandleDragEnd(
       const overGroup = overData.groupName
 
       if (activeGroup === overGroup) {
-        // 同组排序
         const items = [...(nodeMapping[activeGroup] || [])]
         const nodes = items.filter(
-          (item): item is ProxyNode => typeof item === "object" && "id" in item
+          (item): item is ProxyNode => typeof item === "object" && item !== null && "id" in item
         )
         const oldIndex = nodes.findIndex((n) => n.id === activeData.node?.id)
         const overNode = overData.node
@@ -178,9 +246,8 @@ export function createHandleDragEnd(
           const newIndex = nodes.findIndex((n) => n.id === overNode.id)
           if (oldIndex !== -1 && newIndex !== -1) {
             const newNodes = arrayMove(nodes, oldIndex, newIndex)
-            // 保留分组引用,更新节点顺序
             const groups = items.filter(
-              (item) => typeof item === "object" && "type" in item && item.type === "group"
+              (item) => typeof item === "object" && item !== null && "type" in item && item.type === "group"
             )
             setNodeMapping((prev) => ({
               ...prev,
@@ -197,10 +264,9 @@ export function createHandleDragEnd(
       const node = activeData.node
       const groupName = overData.groupName
 
-      // 检查是否已存在
       if (
         nodeMapping[groupName]?.some(
-          (item) => typeof item === "object" && "id" in item && item.id === node.id
+          (item) => typeof item === "object" && item !== null && "id" in item && item.id === node.id
         )
       ) {
         return
@@ -223,7 +289,7 @@ export function createHandleRemoveNode(
       ...prev,
       [groupName]:
         prev[groupName]?.filter(
-          (item) => !(typeof item === "object" && "id" in item && item.id === nodeId)
+          (item) => !(typeof item === "object" && item !== null && "id" in item && item.id === nodeId)
         ) || [],
     }))
   }
@@ -232,12 +298,12 @@ export function createHandleRemoveNode(
 // ============== 移除分组 ==============
 export function createHandleRemoveGroup(
   nodeMapping: Record<string, NodeMappingValue[]>,
-  setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>
+  setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>,
+  rules?: RuleItem[]
 ) {
   return (groupName: string) => {
-    // 检查是否被引用
+    // 1. 检查是否被其他分组嵌套引用
     const references = checkGroupReferences(groupName, nodeMapping)
-
     if (references.length > 0) {
       showToast({
         title: "无法删除",
@@ -247,7 +313,21 @@ export function createHandleRemoveGroup(
       return
     }
 
-    // 未被引用,可以删除
+    // 2. 检查是否被 rules 中的规则引用
+    if (rules && rules.length > 0) {
+      const ruleIndices = checkGroupRuleReferences(groupName, rules)
+      if (ruleIndices.length > 0) {
+        const preview = ruleIndices.slice(0, 5).join("、")
+        const suffix = ruleIndices.length > 5 ? ` 等共 ${ruleIndices.length} 条` : ""
+        showToast({
+          title: "无法删除",
+          description: `该分组仍被第 ${preview} 条${suffix}规则引用，请先修改相关规则的目标。`,
+          variant: "destructive",
+        })
+        return
+      }
+    }
+
     setNodeMapping((prev) => {
       const newMapping = { ...prev }
       delete newMapping[groupName]
@@ -265,10 +345,11 @@ export function createHandleRemoveNestedGroup(
   return (parentGroup: string, nestedGroupName: string) => {
     setNodeMapping((prev) => ({
       ...prev,
-      [parentGroup]: prev[parentGroup].filter(
+      [parentGroup]: (prev[parentGroup] || []).filter(
         (item) =>
           !(
             typeof item === "object" &&
+            item !== null &&
             "type" in item &&
             item.type === "group" &&
             item.name === nestedGroupName
@@ -295,18 +376,18 @@ export function separateNestedGroupsAndNodes(
   const nestedGroups = items
     .filter(
       (item): item is { type: "group"; name: string } =>
-        typeof item === "object" && "type" in item && item.type === "group"
+        typeof item === "object" && item !== null && "type" in item && item.type === "group"
     )
     .map((groupRef) => ({
       name: groupRef.name,
       nodes:
         allNodeMapping[groupRef.name]?.filter(
-          (item): item is ProxyNode => typeof item === "object" && "id" in item
+          (item): item is ProxyNode => typeof item === "object" && item !== null && "id" in item
         ) || [],
     }))
 
   const nodes = items.filter(
-    (item): item is ProxyNode => typeof item === "object" && "id" in item
+    (item): item is ProxyNode => typeof item === "object" && item !== null && "id" in item
   )
 
   return { nestedGroups, nodes }
@@ -321,11 +402,9 @@ export function convertToSaveFormat(
   for (const [groupName, items] of Object.entries(nodeMapping)) {
     nodeMappingIds[groupName] = items
       .map((item) => {
-        if (typeof item === "object" && "type" in item && item.type === "group") {
-          // 分组引用,直接保留
+        if (typeof item === "object" && item !== null && "type" in item && item.type === "group") {
           return { type: "group" as const, name: item.name }
-        } else if (typeof item === "object" && "id" in item) {
-          // ProxyNode 对象,提取 ID
+        } else if (typeof item === "object" && item !== null && "id" in item) {
           return item.id
         }
         return ""
@@ -345,11 +424,9 @@ export function generateNodeMappingNames(
   for (const [groupName, items] of Object.entries(nodeMapping)) {
     nodeMappingNames[groupName] = items
       .map((item) => {
-        if (typeof item === "object" && "type" in item && item.type === "group") {
-          // 分组引用,使用分组名
+        if (typeof item === "object" && item !== null && "type" in item && item.type === "group") {
           return item.name
-        } else if (typeof item === "object" && "name" in item) {
-          // 节点,使用节点名
+        } else if (typeof item === "object" && item !== null && "name" in item) {
           return item.name
         }
         return ""

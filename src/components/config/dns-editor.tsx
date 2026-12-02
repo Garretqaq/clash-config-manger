@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import { ChevronDown, ChevronRight, Globe, Wand2, X } from "lucide-react"
+import { useState, useMemo } from "react"
+import { ChevronDown, ChevronRight, Globe, Wand2, X, AlertTriangle } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -16,8 +16,72 @@ import {
   type DnsConfig,
 } from "@/lib/clash-dns"
 
-// 数组 ⇆ 每行一条的 Textarea 文本
-const listText = (value: unknown): string => (Array.isArray(value) ? value.map(String).join("\n") : "")
+function normalizeList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.map((v) => String(v).trim()).filter(Boolean)
+}
+
+function findDuplicateItems(items: string[]): string[] {
+  const counts = new Map<string, number>()
+  for (const item of items) {
+    counts.set(item, (counts.get(item) ?? 0) + 1)
+  }
+  const dups: string[] = []
+  counts.forEach((count, key) => {
+    if (count > 1) dups.push(key)
+  })
+  return dups
+}
+
+function DnsListTextarea({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: unknown
+  onChange: (list: string[]) => void
+  placeholder: string
+}) {
+  const externalList = useMemo(() => normalizeList(value), [value])
+  const externalText = useMemo(() => externalList.join("\n"), [externalList])
+  const externalKey = useMemo(() => JSON.stringify(externalList), [externalList])
+
+  // 本地草稿文本：仅当 baseExternalKey 与外部清洗结果一致时保留（允许末尾换行与编辑态空白）
+  const [editing, setEditing] = useState<{ baseExternalKey: string; text: string } | null>(null)
+
+  const displayValue =
+    editing && editing.baseExternalKey === externalKey ? editing.text : externalText
+
+  const duplicates = useMemo(() => findDuplicateItems(externalList), [externalList])
+
+  const handleChange = (nextText: string) => {
+    const cleaned = nextText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const nextExternalKey = JSON.stringify(cleaned)
+    setEditing({ baseExternalKey: nextExternalKey, text: nextText })
+    onChange(cleaned)
+  }
+
+  return (
+    <div className="space-y-1">
+      <Textarea
+        className="font-mono text-xs min-h-[76px]"
+        rows={4}
+        value={displayValue}
+        onChange={(e) => handleChange(e.target.value)}
+        onBlur={() => setEditing(null)}
+        placeholder={placeholder}
+      />
+      {duplicates.length > 0 && (
+        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+          存在重复项（trim 后相同）：{duplicates.join("、")}
+        </p>
+      )}
+    </div>
+  )
+}
 
 export function DnsEditor({
   dns,
@@ -27,15 +91,16 @@ export function DnsEditor({
   onChange: (dns: DnsConfig) => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [resetEpoch, setResetEpoch] = useState(0)
 
   const set = (key: string, value: unknown) => onChange({ ...dns, [key]: value })
 
-  const setList = (key: string, text: string) =>
-    set(key, text.split("\n").map((s) => s.trim()).filter(Boolean))
-
-  const fallbackFilter = (dns["fallback-filter"] && typeof dns["fallback-filter"] === "object"
-    ? dns["fallback-filter"]
-    : {}) as Record<string, unknown>
+  const rawFallbackFilter = dns["fallback-filter"]
+  const fallbackFilter = (
+    rawFallbackFilter && typeof rawFallbackFilter === "object" && !Array.isArray(rawFallbackFilter)
+      ? rawFallbackFilter
+      : {}
+  ) as Record<string, unknown>
 
   const setFallbackFilter = (patch: Record<string, unknown>) =>
     set("fallback-filter", { ...fallbackFilter, ...patch })
@@ -43,13 +108,12 @@ export function DnsEditor({
   const serialized = serializeDns(dns)
   const configured = Object.keys(serialized).length > 0
   const enhancedMode = typeof dns["enhanced-mode"] === "string" ? dns["enhanced-mode"] : ""
-  const extraModes =
+  const isUnknownEnhancedMode =
     enhancedMode !== "" && !(ENHANCED_MODES as readonly string[]).includes(enhancedMode)
-      ? [enhancedMode]
-      : []
+  const extraModes = isUnknownEnhancedMode ? [enhancedMode] : []
 
-  // 未列入一等字段的子键（fake-ip-filter / nameserver-policy / listen 等）原样保留，不在此展示
-  const passthroughKeys = Object.keys(serialized).filter(
+  // 未列入一等字段的子键（fake-ip-filter / nameserver-policy / listen / fallback-filter.* 等）原样保留，不在此展示
+  const topLevelPassthroughKeys = Object.keys(serialized).filter(
     (k) =>
       ![
         "enable",
@@ -63,6 +127,16 @@ export function DnsEditor({
         "fake-ip-range",
       ].includes(k),
   )
+  const serializedFallbackFilter = serialized["fallback-filter"]
+  const fallbackFilterPassthroughKeys =
+    serializedFallbackFilter &&
+    typeof serializedFallbackFilter === "object" &&
+    !Array.isArray(serializedFallbackFilter)
+      ? Object.keys(serializedFallbackFilter as Record<string, unknown>)
+          .filter((k) => k !== "geoip" && k !== "ipcidr")
+          .map((k) => `fallback-filter.${k}`)
+      : []
+  const passthroughKeys = [...topLevelPassthroughKeys, ...fallbackFilterPassthroughKeys]
 
   return (
     <Card>
@@ -100,17 +174,27 @@ export function DnsEditor({
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">enhanced-mode</Label>
               <select
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-2 text-xs font-mono"
+                className="flex h-9 w-full rounded-md border border-input bg-background text-foreground px-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-ring"
                 value={enhancedMode}
                 onChange={(e) => set("enhanced-mode", e.target.value)}
               >
-                <option value="">未设置</option>
+                <option value="" className="bg-background text-foreground">
+                  未设置
+                </option>
                 {[...ENHANCED_MODES, ...extraModes].map((m) => (
-                  <option key={m} value={m}>
+                  <option key={m} value={m} className="bg-background text-foreground">
                     {m}
                   </option>
                 ))}
               </select>
+              {isUnknownEnhancedMode && (
+                <p className="text-xs text-destructive flex items-start gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    当前值「{enhancedMode}」不在后端校验白名单（{ENHANCED_MODES.join(" / ")}）内，保存时将被拦截，请改选支持的值或清空。
+                  </span>
+                </p>
+              )}
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">fake-ip-range</Label>
@@ -126,31 +210,28 @@ export function DnsEditor({
           <div className="grid gap-2 md:grid-cols-3">
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">default-nameserver</Label>
-              <Textarea
-                className="font-mono text-xs min-h-[76px]"
-                rows={4}
-                value={listText(dns["default-nameserver"])}
-                onChange={(e) => setList("default-nameserver", e.target.value)}
+              <DnsListTextarea
+                key={`default-nameserver-${resetEpoch}`}
+                value={dns["default-nameserver"]}
+                onChange={(list) => set("default-nameserver", list)}
                 placeholder={"223.5.5.5\n119.29.29.29"}
               />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">nameserver</Label>
-              <Textarea
-                className="font-mono text-xs min-h-[76px]"
-                rows={4}
-                value={listText(dns.nameserver)}
-                onChange={(e) => setList("nameserver", e.target.value)}
+              <DnsListTextarea
+                key={`nameserver-${resetEpoch}`}
+                value={dns.nameserver}
+                onChange={(list) => set("nameserver", list)}
                 placeholder={"https://doh.pub/dns-query\nhttps://dns.alidns.com/dns-query"}
               />
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">fallback</Label>
-              <Textarea
-                className="font-mono text-xs min-h-[76px]"
-                rows={4}
-                value={listText(dns.fallback)}
-                onChange={(e) => setList("fallback", e.target.value)}
+              <DnsListTextarea
+                key={`fallback-${resetEpoch}`}
+                value={dns.fallback}
+                onChange={(list) => set("fallback", list)}
                 placeholder={"https://dns.cloudflare.com/dns-query\nhttps://dns.google/dns-query\ntls://8.8.4.4:853"}
               />
             </div>
@@ -169,15 +250,10 @@ export function DnsEditor({
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">ipcidr（每行一条）</Label>
-              <Textarea
-                className="font-mono text-xs min-h-[76px]"
-                rows={4}
-                value={listText(fallbackFilter.ipcidr)}
-                onChange={(e) =>
-                  setFallbackFilter({
-                    ipcidr: e.target.value.split("\n").map((s) => s.trim()).filter(Boolean),
-                  })
-                }
+              <DnsListTextarea
+                key={`ipcidr-${resetEpoch}`}
+                value={fallbackFilter.ipcidr}
+                onChange={(list) => setFallbackFilter({ ipcidr: list })}
                 placeholder={"240.0.0.0/4\n0.0.0.0/32"}
               />
             </div>
@@ -190,15 +266,27 @@ export function DnsEditor({
           </p>
 
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => onChange(applyPreset(dns))}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setResetEpoch((n) => n + 1)
+                onChange(applyPreset(dns))
+              }}
+            >
               <Wand2 className="h-4 w-4 mr-2" />
               填入推荐配置
             </Button>
             <Button
+              type="button"
               variant="ghost"
               size="sm"
               className="text-muted-foreground hover:text-destructive"
-              onClick={() => onChange({})}
+              onClick={() => {
+                setResetEpoch((n) => n + 1)
+                onChange({})
+              }}
               disabled={!configured}
             >
               <X className="h-4 w-4 mr-2" />

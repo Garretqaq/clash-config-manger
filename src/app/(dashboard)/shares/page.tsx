@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -26,11 +26,22 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import type { ShareLink } from "@/lib/types"
-import { formatDate } from "@/lib/utils"
+import { formatDate, copyToClipboard } from "@/lib/utils"
 
 interface ShareLinkWithStatus extends ShareLink {
   status: "active" | "expired"
   accessToken: string
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const text = await res.text()
+    if (!text) return fallback
+    const parsed = JSON.parse(text) as { error?: unknown }
+    return typeof parsed.error === "string" && parsed.error ? parsed.error : fallback
+  } catch {
+    return fallback
+  }
 }
 
 export default function SharesPage() {
@@ -42,25 +53,52 @@ export default function SharesPage() {
   const [editingLink, setEditingLink] = useState<ShareLinkWithStatus | null>(null)
   const [editTitle, setEditTitle] = useState("")
   const [editSaving, setEditSaving] = useState(false)
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const abortControllerRef = useRef<AbortController | null>(null)
 
   const fetchShareLinks = useCallback(async () => {
+    abortControllerRef.current?.abort()
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
     try {
       const params = new URLSearchParams()
       if (search) params.set("q", search)
       if (statusFilter !== "all") params.set("status", statusFilter)
 
-      const res = await fetch(`/api/share?${params.toString()}`)
-      const data = await res.json()
+      const res = await fetch(`/api/share?${params.toString()}`, {
+        signal: controller.signal,
+      })
 
-      if (res.ok) {
-        setShareLinks(data)
-      } else {
-        showToast({ title: "获取分享列表失败", description: data.error, variant: "destructive" })
+      if (!res.ok) {
+        const message = await readErrorMessage(res, `请求失败 (${res.status})`)
+        showToast({ title: "获取分享列表失败", description: message, variant: "destructive" })
+        return
       }
+
+      const data = (await res.json()) as ShareLinkWithStatus[]
+      if (controller.signal.aborted) return
+
+      const list = Array.isArray(data) ? data : []
+      setShareLinks(list)
+
+      // 列表刷新后同步过滤 selectedIds，只保留当前仍存在于 shareLinks 的可见项，防止误删隐藏项
+      const visibleIds = new Set(list.map((link) => link.shareId))
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev
+        const next = new Set<string>()
+        prev.forEach((id) => {
+          if (visibleIds.has(id)) next.add(id)
+        })
+        return next.size === prev.size ? prev : next
+      })
     } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return
       showToast({ title: "获取分享列表失败", description: "网络错误", variant: "destructive" })
     } finally {
-      setLoading(false)
+      if (abortControllerRef.current === controller) {
+        setLoading(false)
+      }
     }
   }, [search, statusFilter])
 
@@ -68,25 +106,30 @@ export default function SharesPage() {
     const timer = setTimeout(() => {
       fetchShareLinks()
     }, 300)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      abortControllerRef.current?.abort()
+    }
   }, [fetchShareLinks])
 
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
-      setSelectedIds(new Set(shareLinks.map(link => link.shareId)))
+      setSelectedIds(new Set(shareLinks.map((link) => link.shareId)))
     } else {
       setSelectedIds(new Set())
     }
   }
 
   const handleSelectOne = (shareId: string, checked: boolean) => {
-    const newSelected = new Set(selectedIds)
-    if (checked) {
-      newSelected.add(shareId)
-    } else {
-      newSelected.delete(shareId)
-    }
-    setSelectedIds(newSelected)
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) {
+        next.add(shareId)
+      } else {
+        next.delete(shareId)
+      }
+      return next
+    })
   }
 
   const handleDelete = async (shareId: string) => {
@@ -100,18 +143,20 @@ export default function SharesPage() {
     if (!confirmed) return
 
     try {
-      const res = await fetch(`/api/share?shareId=${shareId}`, { method: "DELETE" })
+      const res = await fetch(`/api/share?shareId=${encodeURIComponent(shareId)}`, {
+        method: "DELETE",
+      })
       if (res.ok) {
         showToast({ title: "删除成功", variant: "success" })
-        fetchShareLinks()
-        setSelectedIds(prev => {
+        setSelectedIds((prev) => {
           const next = new Set(prev)
           next.delete(shareId)
           return next
         })
+        fetchShareLinks()
       } else {
-        const data = await res.json()
-        showToast({ title: "删除失败", description: data.error, variant: "destructive" })
+        const message = await readErrorMessage(res, `请求失败 (${res.status})`)
+        showToast({ title: "删除失败", description: message, variant: "destructive" })
       }
     } catch {
       showToast({ title: "删除失败", description: "网络错误", variant: "destructive" })
@@ -119,42 +164,60 @@ export default function SharesPage() {
   }
 
   const handleBatchDelete = async () => {
-    if (selectedIds.size === 0) return
+    if (selectedIds.size === 0 || batchDeleting) return
+
+    const targetIds = shareLinks
+      .filter((link) => selectedIds.has(link.shareId))
+      .map((link) => link.shareId)
+    if (targetIds.length === 0) return
 
     const confirmed = await showConfirm({
       title: "确认批量删除",
-      description: `确定要删除选中的 ${selectedIds.size} 条分享链接吗？此操作无法撤销。`,
+      description: `确定要删除选中的 ${targetIds.length} 条分享链接吗？此操作无法撤销。`,
       confirmText: "删除",
       variant: "destructive",
     })
 
     if (!confirmed) return
 
+    setBatchDeleting(true)
     try {
       const res = await fetch("/api/share/batch-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ shareIds: Array.from(selectedIds) }),
+        body: JSON.stringify({ shareIds: targetIds }),
       })
 
       if (res.ok) {
-        showToast({ title: `成功删除 ${selectedIds.size} 条分享链接`, variant: "success" })
-        fetchShareLinks()
+        const data = (await res.json().catch(() => ({}))) as { deleted?: unknown }
+        const deletedCount = typeof data.deleted === "number" ? data.deleted : targetIds.length
+        showToast({ title: `成功删除 ${deletedCount} 条分享链接`, variant: "success" })
         setSelectedIds(new Set())
+        fetchShareLinks()
       } else {
-        const data = await res.json()
-        showToast({ title: "批量删除失败", description: data.error, variant: "destructive" })
+        const message = await readErrorMessage(res, `请求失败 (${res.status})`)
+        showToast({ title: "批量删除失败", description: message, variant: "destructive" })
       }
     } catch {
       showToast({ title: "批量删除失败", description: "网络错误", variant: "destructive" })
+    } finally {
+      setBatchDeleting(false)
     }
   }
 
-  const handleCopyLink = (link: ShareLinkWithStatus) => {
+  const handleCopyLink = async (link: ShareLinkWithStatus) => {
+    if (!link.accessToken) {
+      showToast({ title: "复制失败", description: "缺少访问令牌", variant: "destructive" })
+      return
+    }
     const baseUrl = typeof window !== "undefined" ? window.location.origin : ""
-    const shareUrl = `${baseUrl}/api/share/${link.shareId}?token=${link.accessToken}`
-    navigator.clipboard.writeText(shareUrl)
-    showToast({ title: "已复制到剪贴板", variant: "success" })
+    const shareUrl = `${baseUrl}/api/share/${encodeURIComponent(link.shareId)}?token=${encodeURIComponent(link.accessToken)}`
+    const ok = await copyToClipboard(shareUrl)
+    if (ok) {
+      showToast({ title: "已复制到剪贴板", variant: "success" })
+    } else {
+      showToast({ title: "复制失败", description: "请手动复制链接", variant: "destructive" })
+    }
   }
 
   const handleOpenEdit = (link: ShareLinkWithStatus) => {
@@ -163,10 +226,10 @@ export default function SharesPage() {
   }
 
   const handleSaveTitle = async () => {
-    if (!editingLink) return
+    if (!editingLink || editSaving) return
     setEditSaving(true)
     try {
-      const res = await fetch(`/api/share/${editingLink.shareId}`, {
+      const res = await fetch(`/api/share/${encodeURIComponent(editingLink.shareId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: editTitle }),
@@ -176,8 +239,8 @@ export default function SharesPage() {
         setEditingLink(null)
         fetchShareLinks()
       } else {
-        const data = await res.json()
-        showToast({ title: "更新失败", description: data.error, variant: "destructive" })
+        const message = await readErrorMessage(res, `请求失败 (${res.status})`)
+        showToast({ title: "更新失败", description: message, variant: "destructive" })
       }
     } catch {
       showToast({ title: "更新失败", description: "网络错误", variant: "destructive" })
@@ -188,15 +251,27 @@ export default function SharesPage() {
 
   const formatExpiryDate = (date: string | null | undefined) => {
     if (!date) return "永久有效"
-    return formatDate(date)
+    return formatDate(date) || "-"
   }
+
+  const allSelected =
+    shareLinks.length > 0 && shareLinks.every((link) => selectedIds.has(link.shareId))
 
   return (
     <div>
       <PageHeader title="分享管理" description="管理已分享的配置文件链接">
         {selectedIds.size > 0 && (
-          <Button variant="destructive" onClick={handleBatchDelete}>
-            <Trash2 className="h-4 w-4 mr-2" />
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={handleBatchDelete}
+            disabled={batchDeleting}
+          >
+            {batchDeleting ? (
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+            ) : (
+              <Trash2 className="h-4 w-4 mr-2" />
+            )}
             删除选中 ({selectedIds.size})
           </Button>
         )}
@@ -251,7 +326,8 @@ export default function SharesPage() {
                   <tr className="border-b bg-muted/50">
                     <th className="p-4 text-left">
                       <Checkbox
-                        checked={selectedIds.size === shareLinks.length && shareLinks.length > 0}
+                        aria-label="全选"
+                        checked={allSelected}
                         onChange={(e) => handleSelectAll(e.target.checked)}
                       />
                     </th>
@@ -270,6 +346,7 @@ export default function SharesPage() {
                     <tr key={link.shareId} className="border-b hover:bg-muted/25">
                       <td className="p-4">
                         <Checkbox
+                          aria-label={`选择 ${link.title || link.configName || link.shareId}`}
                           checked={selectedIds.has(link.shareId)}
                           onChange={(e) => handleSelectOne(link.shareId, e.target.checked)}
                         />
@@ -289,31 +366,37 @@ export default function SharesPage() {
                         </Badge>
                       </td>
                       <td className="p-4 text-sm text-muted-foreground">
-                        {formatDate(link.createdAt)}
+                        {formatDate(link.createdAt) || "-"}
                       </td>
                       <td className="p-4 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <Button
+                            type="button"
                             variant="ghost"
                             size="icon"
                             onClick={() => handleCopyLink(link)}
                             title="复制链接"
+                            aria-label="复制链接"
                           >
                             <Copy className="h-4 w-4" />
                           </Button>
                           <Button
+                            type="button"
                             variant="ghost"
                             size="icon"
                             onClick={() => handleOpenEdit(link)}
                             title="编辑标题"
+                            aria-label="编辑标题"
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
                           <Button
+                            type="button"
                             variant="ghost"
                             size="icon"
                             onClick={() => handleDelete(link.shareId)}
                             title="删除"
+                            aria-label="删除"
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>
@@ -345,10 +428,10 @@ export default function SharesPage() {
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditingLink(null)}>
+            <Button type="button" variant="outline" onClick={() => setEditingLink(null)}>
               取消
             </Button>
-            <Button onClick={handleSaveTitle} disabled={editSaving}>
+            <Button type="button" onClick={handleSaveTitle} disabled={editSaving}>
               {editSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               保存
             </Button>

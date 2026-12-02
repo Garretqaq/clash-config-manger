@@ -24,28 +24,23 @@ import {
   Trash2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { ProxyNode, NodeMappingValue } from "@/lib/types"
+import type { ProxyNode } from "@/lib/types"
 
 // ============== 可拖拽的节点卡片 ==============
 export function DraggablePoolNode({ node }: { node: ProxyNode }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `pool-node-${node.id}`,
     data: { node },
   })
 
-  const style = {
-    transform: CSS.Translate.toString(transform),
-  }
-
   return (
     <div
       ref={setNodeRef}
-      style={style}
       {...attributes}
       {...listeners}
       className={cn(
         "flex items-center gap-2 px-3 py-1.5 rounded hover:bg-accent text-sm cursor-grab active:cursor-grabbing transition-all",
-        isDragging && "opacity-50 shadow-lg bg-accent"
+        isDragging && "opacity-40 bg-accent"
       )}
     >
       <GripVertical className="h-3 w-3 text-muted-foreground" />
@@ -73,7 +68,6 @@ export function NestedGroupItem({
   return (
     <div className="border-l-4 border-l-yellow-500 bg-yellow-50/50 dark:bg-yellow-900/10 rounded-md p-3 mb-2">
       <div className="flex items-center gap-2">
-        <GripVertical className="h-3 w-3 text-muted-foreground" />
         <span className="text-muted-foreground text-sm">└─</span>
         <FolderTree className="h-3 w-3 text-yellow-600 dark:text-yellow-500" />
         <span className="text-sm font-medium flex-1">{groupName}</span>
@@ -81,15 +75,19 @@ export function NestedGroupItem({
           {nodes.length} 节点
         </Badge>
         <button
+          type="button"
           onClick={() => setIsExpanded(!isExpanded)}
           className="text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted"
+          aria-label={isExpanded ? "折叠嵌套分组" : "展开嵌套分组"}
         >
           {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
         </button>
         <button
+          type="button"
           onClick={onRemove}
           className="text-muted-foreground hover:text-destructive p-1 rounded hover:bg-destructive/10"
           title="移除嵌套分组"
+          aria-label={`移除嵌套分组 ${groupName}`}
         >
           <Trash2 className="h-3 w-3" />
         </button>
@@ -148,6 +146,8 @@ export function SortableGroupNode({
       )}
     >
       <button
+        type="button"
+        aria-label={`拖拽排序节点 ${node.name}`}
         {...attributes}
         {...listeners}
         className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground"
@@ -157,6 +157,8 @@ export function SortableGroupNode({
       <Server className="h-3 w-3 text-muted-foreground" />
       <span className="text-sm truncate flex-1">{node.name}</span>
       <button
+        type="button"
+        aria-label={`从 ${groupName} 移除 ${node.name}`}
         onClick={() => onRemove(node.id)}
         className="text-muted-foreground hover:text-destructive cursor-pointer"
       >
@@ -207,18 +209,21 @@ export function DraggableGroupCard({
           {...dragAttributes}
           {...dragListeners}
           className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground"
+          title="拖拽嵌套到其他分组"
         >
           <GripVertical className="h-4 w-4" />
         </div>
         <Folder className="h-4 w-4 text-primary" />
         <h4 className="font-medium">{groupName}</h4>
         <Badge variant="outline" className="ml-auto">
-          {nestedGroups.length + nodes.length}
+          {nestedGroups.length > 0 ? `${nestedGroups.length} 组 + ${nodes.length} 节点` : `${nodes.length} 节点`}
         </Badge>
         <button
+          type="button"
           onClick={onRemoveGroup}
           className="text-muted-foreground hover:text-destructive cursor-pointer p-1 rounded hover:bg-destructive/10"
           title="删除分组"
+          aria-label={`删除分组 ${groupName}`}
         >
           <Trash2 className="h-3 w-3" />
         </button>
@@ -277,6 +282,7 @@ export function NodePoolGroup({
   return (
     <div className={cn("border rounded-lg overflow-hidden", groupColor)}>
       <button
+        type="button"
         onClick={() => setIsExpanded(!isExpanded)}
         className="w-full flex items-center gap-2 px-3 py-2 bg-muted/50 hover:bg-muted transition-colors text-left"
       >
@@ -307,23 +313,25 @@ export function DroppableNodePool({
 }: {
   poolGroupList: { id: string; name: string; nodes: ProxyNode[] }[]
 }) {
-  const { setNodeRef, isOver } = useDroppable({
+  const { setNodeRef, isOver, active } = useDroppable({
     id: "config-node-pool",
     data: { isPool: true },
   })
+
+  const canDropBack = isOver && Boolean((active?.data.current as { fromGroup?: boolean } | undefined)?.fromGroup)
 
   return (
     <Card
       ref={setNodeRef}
       className={cn(
         "h-fit max-h-[calc(100vh-200px)] transition-all",
-        isOver && "ring-2 ring-primary border-primary bg-primary/5"
+        canDropBack && "ring-2 ring-primary border-primary bg-primary/5"
       )}
     >
       <CardHeader className="pb-3">
         <CardTitle className="text-base">
           节点池
-          {isOver && <span className="text-xs text-primary ml-2">(松开以放回)</span>}
+          {canDropBack && <span className="text-xs text-primary ml-2">(松开以放回)</span>}
         </CardTitle>
       </CardHeader>
       <CardContent>

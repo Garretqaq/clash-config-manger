@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useRef, useEffect } from "react"
 import {
   Dialog,
   DialogContent,
@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Copy, Check, Loader2, AlertCircle } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
+import { copyToClipboard } from "@/lib/utils"
 
 interface ShareDialogProps {
   open: boolean
@@ -48,8 +49,27 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
     expiresIn: "never",
     shareType: "dynamic", // 默认动态分享
   })
+  const timersRef = useRef<{ url?: ReturnType<typeof setTimeout>; token?: ReturnType<typeof setTimeout> }>({})
+
+  const clearCopyTimers = () => {
+    if (timersRef.current.url) {
+      clearTimeout(timersRef.current.url)
+      timersRef.current.url = undefined
+    }
+    if (timersRef.current.token) {
+      clearTimeout(timersRef.current.token)
+      timersRef.current.token = undefined
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      clearCopyTimers()
+    }
+  }, [])
 
   const handleCreateShare = async () => {
+    if (loading) return
     setLoading(true)
     try {
       const res = await fetch("/api/share", {
@@ -65,29 +85,47 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
         }),
       })
 
-      const data = await res.json()
+      const text = await res.text()
+      let data: Record<string, unknown> = {}
+      try {
+        data = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+      } catch {
+        data = {}
+      }
 
       if (res.ok) {
-        setResult(data)
+        setResult(data as unknown as ShareResult)
         showToast({ title: "分享链接创建成功", variant: "success" })
       } else {
-        showToast({ title: "创建失败", description: data.error, variant: "destructive" })
+        const message = typeof data.error === "string" && data.error ? data.error : `请求失败 (${res.status})`
+        showToast({ title: "创建失败", description: message, variant: "destructive" })
       }
-    } catch (error) {
+    } catch {
       showToast({ title: "创建失败", description: "网络错误", variant: "destructive" })
     } finally {
       setLoading(false)
     }
   }
 
-  const handleCopy = async (text: string, type: 'url' | 'token') => {
-    await navigator.clipboard.writeText(text)
-    setCopied({ ...copied, [type]: true })
+  const handleCopy = async (text: string, type: "url" | "token") => {
+    const ok = await copyToClipboard(text)
+    if (!ok) {
+      showToast({ title: "复制失败", description: "请手动复制内容", variant: "destructive" })
+      return
+    }
+    setCopied((prev) => ({ ...prev, [type]: true }))
     showToast({ title: "已复制到剪贴板", variant: "success" })
-    setTimeout(() => setCopied({ ...copied, [type]: false }), 2000)
+    if (timersRef.current[type]) {
+      clearTimeout(timersRef.current[type])
+    }
+    timersRef.current[type] = setTimeout(() => {
+      setCopied((prev) => ({ ...prev, [type]: false }))
+    }, 2000)
   }
 
   const handleClose = () => {
+    clearCopyTimers()
+    setCopied({ url: false, token: false })
     setResult(null)
     setFormData({
       title: "",
@@ -98,7 +136,16 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          handleClose()
+        } else {
+          onOpenChange(true)
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>分享配置</DialogTitle>
@@ -171,7 +218,12 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
               <Label>分享链接</Label>
               <div className="flex items-center gap-2">
                 <Input value={result.shareUrl} readOnly className="font-mono text-sm" />
-                <Button size="icon" onClick={() => handleCopy(result.shareUrl, 'url')}>
+                <Button
+                  type="button"
+                  size="icon"
+                  aria-label="复制分享链接"
+                  onClick={() => handleCopy(result.shareUrl, "url")}
+                >
                   {copied.url ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
                 </Button>
               </div>
@@ -182,14 +234,19 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
               <Label>访问令牌</Label>
               <div className="flex items-center gap-2">
                 <Input value={result.token} readOnly className="font-mono text-sm" />
-                <Button size="icon" onClick={() => handleCopy(result.token, 'token')}>
+                <Button
+                  type="button"
+                  size="icon"
+                  aria-label="复制访问令牌"
+                  onClick={() => handleCopy(result.token, "token")}
+                >
                   {copied.token ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
                 </Button>
               </div>
             </div>
 
             <div className="flex items-center gap-2 p-3 bg-muted rounded-lg">
-              <AlertCircle className="h-4 w-4 text-muted-foreground" />
+              <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0" />
               <p className="text-sm text-muted-foreground">
                 请妥善保存链接和令牌，分享时需要同时提供
               </p>
@@ -198,11 +255,11 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={handleClose}>
+          <Button type="button" variant="outline" onClick={handleClose}>
             {result ? "关闭" : "取消"}
           </Button>
           {!result && (
-            <Button onClick={handleCreateShare} disabled={loading}>
+            <Button type="button" onClick={handleCreateShare} disabled={loading}>
               {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               创建分享链接
             </Button>
