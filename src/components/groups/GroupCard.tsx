@@ -134,9 +134,9 @@ export function GroupCard({
           <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
           <h3 className="truncate text-[13px] font-semibold text-foreground">{group.name}</h3>
           <Badge variant="mono">{nodes.length}</Badge>
-          <span className="hidden truncate font-mono text-[11px] text-muted-foreground sm:inline">
+          <Badge variant="mono" className="hidden shrink-0 sm:inline-flex">
             {group.type}
-          </span>
+          </Badge>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
