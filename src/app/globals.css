@@ -35,10 +35,6 @@
     --ring: 226 70% 55.5%;
 
     --radius: 0.75rem;
-
-    /* Fonts */
-    --font-heading: 'Poppins', sans-serif;
-    --font-body: 'Inter', sans-serif;
   }
 
   .dark {
@@ -80,10 +76,10 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: var(--font-body);
+    font-family: var(--font-body, 'Inter', sans-serif);
   }
   h1, h2, h3, h4, h5, h6 {
-    font-family: var(--font-heading);
+    font-family: var(--font-heading, 'Poppins', sans-serif);
   }
 }
 

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
+import { Checkbox } from "@/components/ui/checkbox"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Dialog,
@@ -40,8 +41,9 @@ proxies: []
 proxy-groups:
   - name: 🚀自动选择
     type: url-test
-    proxies:
+    proxies: []
     url: 'http://www.gstatic.com/generate_204'
+    interval: 300
 rule-providers:
   reject:
     type: http
@@ -138,10 +140,23 @@ rules:
   - MATCH,🚀自动选择
 `
 
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json()
+    if (data && typeof data.error === "string" && data.error) {
+      return data.error
+    }
+  } catch {
+    // 忽略非 JSON 错误体
+  }
+  return fallback
+}
+
 export default function TemplatesPage() {
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(true)
   const [isEditorOpen, setIsEditorOpen] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
   const [editingTemplate, setEditingTemplate] = useState<Template | null>(null)
   const [formData, setFormData] = useState({
     name: "",
@@ -153,10 +168,21 @@ export default function TemplatesPage() {
   const fetchData = useCallback(async () => {
     try {
       const res = await fetch("/api/templates")
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "获取模板失败"))
+      }
       const data = await res.json()
+      if (!Array.isArray(data)) {
+        throw new Error("模板列表响应格式无效")
+      }
       setTemplates(data)
     } catch (error) {
       console.error("获取模板失败:", error)
+      showToast({
+        title: "获取模板失败",
+        description: error instanceof Error ? error.message : undefined,
+        variant: "destructive",
+      })
     } finally {
       setLoading(false)
     }
@@ -187,44 +213,76 @@ export default function TemplatesPage() {
     setIsEditorOpen(true)
   }
 
-  const handleSave = async () => {
-    if (!formData.name.trim() || !formData.content.trim()) return
+  const handleEditorOpenChange = (open: boolean) => {
+    setIsEditorOpen(open)
+    if (!open) {
+      setEditingTemplate(null)
+    }
+  }
 
+  const handleSave = async () => {
+    if (isSaving) return
+
+    const trimmedName = formData.name.trim()
+    if (!trimmedName || !formData.content.trim()) {
+      showToast({ title: "请填写模板名称和 YAML 配置", variant: "destructive" })
+      return
+    }
+
+    const payload = {
+      name: trimmedName,
+      description: formData.description.trim(),
+      content: formData.content,
+      isDefault: formData.isDefault,
+    }
+
+    setIsSaving(true)
     try {
       if (editingTemplate) {
-        // 更新
         const res = await fetch("/api/templates", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: editingTemplate.id, ...formData }),
+          body: JSON.stringify({ id: editingTemplate.id, ...payload }),
         })
-        const updated = await res.json()
-        if (res.ok) {
-          setTemplates((prev) =>
-            prev.map((t) => (t.id === editingTemplate.id ? updated : t))
-          )
-        } else {
-          showToast({ title: "保存失败", description: updated.error || "未知错误", variant: "destructive" })
+        if (!res.ok) {
+          const errMsg = await readErrorMessage(res, "保存失败")
+          showToast({ title: "保存失败", description: errMsg, variant: "destructive" })
           return
         }
+
+        const updated: Template = await res.json()
+        setTemplates((prev) =>
+          prev.map((t) => {
+            if (t.id === editingTemplate.id) return updated
+            return updated.isDefault ? { ...t, isDefault: false } : t
+          })
+        )
+        showToast({ title: "保存成功", description: `模板「${updated.name}」已更新`, variant: "success" })
       } else {
-        // 创建
         const res = await fetch("/api/templates", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(formData),
+          body: JSON.stringify(payload),
         })
-        const created = await res.json()
-        if (res.ok) {
-          setTemplates((prev) => [created, ...prev])
-        } else {
-          showToast({ title: "创建失败", description: created.error || "未知错误", variant: "destructive" })
+        if (!res.ok) {
+          const errMsg = await readErrorMessage(res, "创建失败")
+          showToast({ title: "创建失败", description: errMsg, variant: "destructive" })
           return
         }
+
+        const created: Template = await res.json()
+        setTemplates((prev) => [
+          created,
+          ...(created.isDefault ? prev.map((t) => ({ ...t, isDefault: false })) : prev),
+        ])
+        showToast({ title: "创建成功", description: `模板「${created.name}」已创建`, variant: "success" })
       }
-      setIsEditorOpen(false)
+      handleEditorOpenChange(false)
     } catch (error) {
       console.error("保存模板失败:", error)
+      showToast({ title: "保存失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setIsSaving(false)
     }
   }
 
@@ -237,12 +295,21 @@ export default function TemplatesPage() {
     if (!confirmed) return
 
     try {
-      await fetch(`/api/templates?id=${id}`, { method: "DELETE" })
+      const res = await fetch(`/api/templates?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      })
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "删除模板失败"))
+      }
       setTemplates((prev) => prev.filter((t) => t.id !== id))
       showToast({ title: "删除成功", description: "模板已删除", variant: "success" })
     } catch (error) {
       console.error("删除模板失败:", error)
-      showToast({ title: "删除失败", description: "网络错误，请稍后重试", variant: "destructive" })
+      showToast({
+        title: "删除失败",
+        description: error instanceof Error ? error.message : "网络错误，请稍后重试",
+        variant: "destructive",
+      })
     }
   }
 
@@ -260,7 +327,7 @@ export default function TemplatesPage() {
         title="模板管理"
         description="管理 Clash 配置模板，包含规则和分组设置"
       >
-        <Button onClick={() => openEditor()}>
+        <Button type="button" onClick={() => openEditor()}>
           <Plus className="h-4 w-4 mr-2" />
           新建模板
         </Button>
@@ -279,17 +346,25 @@ export default function TemplatesPage() {
           {templates.map((template) => (
             <Card
               key={template.id}
-              className="hover:border-primary/50 transition-colors cursor-pointer"
+              role="button"
+              tabIndex={0}
+              className="hover:border-primary/50 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => openEditor(template)}
+              onKeyDown={(e) => {
+                if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault()
+                  openEditor(template)
+                }
+              }}
             >
               <CardHeader className="pb-3">
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center gap-2">
-                    <FileCode2 className="h-5 w-5 text-primary" />
-                    <CardTitle className="text-lg">{template.name}</CardTitle>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileCode2 className="h-5 w-5 shrink-0 text-primary" />
+                    <CardTitle className="text-lg truncate">{template.name}</CardTitle>
                   </div>
                   {template.isDefault && (
-                    <Badge className="bg-yellow-500/20 text-yellow-400">
+                    <Badge className="bg-yellow-500/20 text-yellow-400 shrink-0">
                       <Star className="h-3 w-3 mr-1" />
                       默认
                     </Badge>
@@ -305,6 +380,7 @@ export default function TemplatesPage() {
                 </pre>
                 <div className="flex gap-2 mt-4">
                   <Button
+                    type="button"
                     variant="outline"
                     size="sm"
                     className="flex-1"
@@ -317,8 +393,10 @@ export default function TemplatesPage() {
                     编辑
                   </Button>
                   <Button
+                    type="button"
                     variant="ghost"
                     size="icon"
+                    aria-label={`删除模板 ${template.name}`}
                     className="text-muted-foreground hover:text-destructive"
                     onClick={(e) => {
                       e.stopPropagation()
@@ -335,8 +413,8 @@ export default function TemplatesPage() {
       )}
 
       {/* 模板编辑器对话框 */}
-      <Dialog open={isEditorOpen} onOpenChange={setIsEditorOpen}>
-        <DialogContent className="max-w-4xl max-h-[90vh]">
+      <Dialog open={isEditorOpen} onOpenChange={handleEditorOpenChange}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {editingTemplate ? "编辑模板" : "新建模板"}
@@ -345,8 +423,9 @@ export default function TemplatesPage() {
           <div className="space-y-4 py-4">
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-2">
-                <label className="text-sm font-medium">模板名称</label>
+                <label htmlFor="template-name" className="text-sm font-medium">模板名称</label>
                 <Input
+                  id="template-name"
                   placeholder="例如: 基础模板"
                   value={formData.name}
                   onChange={(e) =>
@@ -355,8 +434,9 @@ export default function TemplatesPage() {
                 />
               </div>
               <div className="space-y-2">
-                <label className="text-sm font-medium">描述（可选）</label>
+                <label htmlFor="template-desc" className="text-sm font-medium">描述（可选）</label>
                 <Input
+                  id="template-desc"
                   placeholder="模板描述"
                   value={formData.description}
                   onChange={(e) =>
@@ -366,9 +446,10 @@ export default function TemplatesPage() {
               </div>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium">YAML 配置</label>
+              <label htmlFor="template-content" className="text-sm font-medium">YAML 配置</label>
               <ScrollArea className="h-[400px] rounded-lg border">
                 <textarea
+                  id="template-content"
                   className="w-full h-full min-h-[400px] p-4 bg-transparent font-mono text-sm resize-none focus:outline-none"
                   placeholder="输入 YAML 配置..."
                   value={formData.content}
@@ -379,25 +460,25 @@ export default function TemplatesPage() {
               </ScrollArea>
             </div>
             <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
+              <Checkbox
                 id="isDefault"
                 checked={formData.isDefault}
                 onChange={(e) =>
                   setFormData((prev) => ({ ...prev, isDefault: e.target.checked }))
                 }
-                className="rounded"
               />
-              <label htmlFor="isDefault" className="text-sm">
+              <label htmlFor="isDefault" className="text-sm cursor-pointer">
                 设为默认模板
               </label>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsEditorOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => handleEditorOpenChange(false)}>
               取消
             </Button>
-            <Button onClick={handleSave}>保存</Button>
+            <Button type="button" onClick={handleSave} disabled={isSaving}>
+              {isSaving ? "保存中..." : "保存"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

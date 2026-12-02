@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -56,35 +56,55 @@ interface InitStatus {
   success: boolean;
 }
 
+function parseValidPort(rawPort: string): number | null {
+  const trimmed = rawPort.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) return null;
+  return num;
+}
+
 export default function SetupPage() {
   const router = useRouter();
   const [checkingInit, setCheckingInit] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [step, setStep] = useState<Step>(1);
 
   // 数据库类型
   const [databaseType, setDatabaseType] = useState<DatabaseType>("sqlite");
 
-  // 检查系统是否已初始化
-  useEffect(() => {
-    const checkInitStatus = async () => {
-      try {
-        const response = await fetch("/api/setup/status");
-        const data = await response.json();
-        if (data.initialized) {
-          // 已初始化，跳转到首页
-          router.replace("/nodes");
-          return;
-        }
-      } catch (error) {
-        console.error("Failed to check init status:", error);
-      } finally {
-        setCheckingInit(false);
+  const checkInitStatus = useCallback(async () => {
+    setCheckingInit(true);
+    setStatusError(null);
+    try {
+      const response = await fetch("/api/setup/status", { cache: "no-store" });
+      if (!response.ok) {
+        setStatusError("无法检查系统初始化状态，请稍后重试");
+        return;
       }
-    };
-    checkInitStatus();
+      const data = await response.json();
+      if (typeof data?.initialized !== "boolean") {
+        setStatusError("系统状态响应格式无效");
+        return;
+      }
+      if (data.initialized) {
+        router.replace("/nodes");
+        return;
+      }
+    } catch (error) {
+      console.error("Failed to check init status:", error);
+      setStatusError("网络错误，无法检查系统初始化状态");
+    } finally {
+      setCheckingInit(false);
+    }
   }, [router]);
 
-  // Step 1: 数据库配置（拆分为多个字段）
+  // 检查系统是否已初始化
+  useEffect(() => {
+    checkInitStatus();
+  }, [checkInitStatus]);
+
+  // Step 1: 数据库配置
   const [dbHost, setDbHost] = useState("localhost");
   const [dbPort, setDbPort] = useState("3306");
   const [dbUsername, setDbUsername] = useState("root");
@@ -97,6 +117,14 @@ export default function SetupPage() {
     databaseExists: false,
   });
   const [isTestingDb, setIsTestingDb] = useState(false);
+  const dbTestReqIdRef = useRef(0);
+  const dbTestAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dbTestAbortRef.current?.abort();
+    };
+  }, []);
 
   // Step 2: 管理员配置
   const [adminUsername, setAdminUsername] = useState("");
@@ -104,6 +132,7 @@ export default function SetupPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [step2Touched, setStep2Touched] = useState(false);
 
   // Step 3: 初始化状态
   const [initStatus, setInitStatus] = useState<InitStatus>({
@@ -111,6 +140,15 @@ export default function SetupPage() {
     currentStep: "",
     success: false,
   });
+
+  // 重置验证状态并取消进行中的连接测试请求，避免旧响应覆盖新表单
+  const resetDbValidation = () => {
+    dbTestReqIdRef.current += 1;
+    dbTestAbortRef.current?.abort();
+    dbTestAbortRef.current = null;
+    setIsTestingDb(false);
+    setDbValidation({ tested: false, success: false, databaseExists: false });
+  };
 
   // 测试数据库连接
   const testDatabaseConnection = async () => {
@@ -125,7 +163,7 @@ export default function SetupPage() {
       return;
     }
 
-    // MySQL 需要验证
+    // MySQL 参数校验
     if (!dbHost.trim() || !dbUsername.trim() || !dbName.trim()) {
       setDbValidation({
         tested: true,
@@ -135,6 +173,22 @@ export default function SetupPage() {
       });
       return;
     }
+
+    const parsedPort = parseValidPort(dbPort);
+    if (parsedPort === null) {
+      setDbValidation({
+        tested: true,
+        success: false,
+        error: "端口号必须为 1-65535 之间的合法整数",
+        databaseExists: false,
+      });
+      return;
+    }
+
+    dbTestAbortRef.current?.abort();
+    const controller = new AbortController();
+    dbTestAbortRef.current = controller;
+    const reqId = ++dbTestReqIdRef.current;
 
     setIsTestingDb(true);
     setDbValidation({
@@ -147,26 +201,49 @@ export default function SetupPage() {
       const response = await fetch("/api/setup/validate-db", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           databaseType,
-          host: dbHost,
-          port: dbPort,
-          username: dbUsername,
+          host: dbHost.trim(),
+          port: parsedPort,
+          username: dbUsername.trim(),
           password: dbPassword,
-          database: dbName,
+          database: dbName.trim(),
         }),
       });
 
-      const result = await response.json();
+      let result: Record<string, unknown> | null = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (reqId !== dbTestReqIdRef.current) return;
+
+      if (!response.ok) {
+        setDbValidation({
+          tested: true,
+          success: false,
+          error:
+            typeof result?.error === "string" && result.error
+              ? result.error
+              : `连接校验失败 (${response.status})`,
+          databaseExists: false,
+        });
+        return;
+      }
 
       setDbValidation({
         tested: true,
-        success: result.success,
-        error: result.error,
-        version: result.version,
-        databaseExists: result.databaseExists,
+        success: Boolean(result?.success),
+        error: typeof result?.error === "string" ? result.error : undefined,
+        version: typeof result?.version === "string" ? result.version : undefined,
+        databaseExists: Boolean(result?.databaseExists),
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (reqId !== dbTestReqIdRef.current) return;
       setDbValidation({
         tested: true,
         success: false,
@@ -174,14 +251,16 @@ export default function SetupPage() {
         databaseExists: false,
       });
     } finally {
-      setIsTestingDb(false);
+      if (reqId === dbTestReqIdRef.current) {
+        setIsTestingDb(false);
+      }
     }
   };
 
   // 验证 Step 2
   const validateStep2 = (): { valid: boolean; error?: string } => {
-    if (adminUsername.length < 3) {
-      return { valid: false, error: "用户名至少 3 个字符" };
+    if (adminUsername.trim().length < 3) {
+      return { valid: false, error: "用户名至少 3 个字符（不含首尾空格）" };
     }
     if (adminPassword.length < 6) {
       return { valid: false, error: "密码至少 6 个字符" };
@@ -194,6 +273,29 @@ export default function SetupPage() {
 
   // 执行初始化
   const executeInitialize = async () => {
+    if (initStatus.inProgress) return;
+    const validation = validateStep2();
+    if (!validation.valid) {
+      setInitStatus({
+        inProgress: false,
+        currentStep: "",
+        success: false,
+        error: validation.error || "管理员配置无效",
+      });
+      return;
+    }
+
+    const parsedPort = parseValidPort(dbPort);
+    if (databaseType === "mysql" && parsedPort === null) {
+      setInitStatus({
+        inProgress: false,
+        currentStep: "",
+        success: false,
+        error: "数据库端口号无效",
+      });
+      return;
+    }
+
     setInitStatus({
       inProgress: true,
       currentStep: databaseType === "sqlite" ? "正在初始化 SQLite..." : "正在创建数据库...",
@@ -201,28 +303,30 @@ export default function SetupPage() {
     });
 
     try {
-      const body = databaseType === "sqlite"
-        ? {
-            databaseType,
-            admin: {
-              username: adminUsername,
-              password: adminPassword,
-            },
-          }
-        : {
-            databaseType,
-            database: {
-              host: dbHost,
-              port: dbPort,
-              username: dbUsername,
-              password: dbPassword,
-              database: dbName,
-            },
-            admin: {
-              username: adminUsername,
-              password: adminPassword,
-            },
-          };
+      const trimmedAdminUsername = adminUsername.trim();
+      const body =
+        databaseType === "sqlite"
+          ? {
+              databaseType,
+              admin: {
+                username: trimmedAdminUsername,
+                password: adminPassword,
+              },
+            }
+          : {
+              databaseType,
+              database: {
+                host: dbHost.trim(),
+                port: parsedPort,
+                username: dbUsername.trim(),
+                password: dbPassword,
+                database: dbName.trim(),
+              },
+              admin: {
+                username: trimmedAdminUsername,
+                password: adminPassword,
+              },
+            };
 
       const response = await fetch("/api/setup/initialize", {
         method: "POST",
@@ -230,9 +334,14 @@ export default function SetupPage() {
         body: JSON.stringify(body),
       });
 
-      const result = await response.json();
+      let result: Record<string, unknown> | null = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
 
-      if (result.success) {
+      if (response.ok && result?.success) {
         setInitStatus({
           inProgress: false,
           currentStep: "",
@@ -243,7 +352,10 @@ export default function SetupPage() {
           inProgress: false,
           currentStep: "",
           success: false,
-          error: result.error || "初始化失败",
+          error:
+            typeof result?.error === "string" && result.error
+              ? result.error
+              : `初始化失败 (${response.status})`,
         });
       }
     } catch {
@@ -259,11 +371,11 @@ export default function SetupPage() {
   // 进入下一步
   const goToNextStep = () => {
     if (step === 1) {
-      // SQLite 不需要验证连接，MySQL 需要验证通过
-      if (databaseType === "sqlite" || dbValidation.success) {
+      if (databaseType === "sqlite" || (dbValidation.success && parseValidPort(dbPort) !== null)) {
         setStep(2);
       }
     } else if (step === 2) {
+      setStep2Touched(true);
       const validation = validateStep2();
       if (validation.valid) {
         setStep(3);
@@ -271,21 +383,19 @@ export default function SetupPage() {
     }
   };
 
-  // 返回上一步
+  // 返回上一步（清空初始化报错）
   const goToPrevStep = () => {
+    setInitStatus((prev) => ({ ...prev, error: undefined }));
     if (step === 2) setStep(1);
     else if (step === 3) setStep(2);
   };
 
   // 获取数据库名称
   const getDatabaseName = (): string => {
-    return dbName;
+    return dbName.trim();
   };
 
-  // 重置验证状态
-  const resetDbValidation = () => {
-    setDbValidation({ tested: false, success: false, databaseExists: false });
-  };
+  const mysqlPortInvalid = databaseType === "mysql" && parseValidPort(dbPort) === null;
 
   // 渲染步骤指示器
   const renderStepIndicator = () => (
@@ -294,9 +404,7 @@ export default function SetupPage() {
         <div key={s} className="flex items-center">
           <div
             className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-medium transition-colors ${
-              s < step
-                ? "bg-primary text-primary-foreground"
-                : s === step
+              s <= step
                 ? "bg-primary text-primary-foreground"
                 : "bg-muted text-muted-foreground"
             }`}
@@ -320,7 +428,7 @@ export default function SetupPage() {
     <div className="space-y-4">
       {/* 数据库类型选择 */}
       <div className="space-y-2">
-        <Label>数据库类型</Label>
+        <Label htmlFor="databaseType">数据库类型</Label>
         <Select
           value={databaseType}
           onValueChange={(value) => {
@@ -328,22 +436,12 @@ export default function SetupPage() {
             resetDbValidation();
           }}
         >
-          <SelectTrigger className="bg-background/50">
+          <SelectTrigger id="databaseType" className="bg-background/50">
             <SelectValue placeholder="选择数据库类型" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="sqlite">
-              <div className="flex items-center">
-                <Database className="mr-2 h-4 w-4" />
-                SQLite (轻量级，无需配置)
-              </div>
-            </SelectItem>
-            <SelectItem value="mysql">
-              <div className="flex items-center">
-                <Server className="mr-2 h-4 w-4" />
-                MySQL (需要 MySQL 服务器)
-              </div>
-            </SelectItem>
+            <SelectItem value="sqlite">SQLite (轻量级，无需配置)</SelectItem>
+            <SelectItem value="mysql">MySQL (需要 MySQL 服务器)</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -388,6 +486,7 @@ export default function SetupPage() {
               <Label htmlFor="dbPort">端口</Label>
               <Input
                 id="dbPort"
+                inputMode="numeric"
                 placeholder="3306"
                 value={dbPort}
                 onChange={(e) => {
@@ -396,6 +495,9 @@ export default function SetupPage() {
                 }}
                 className="bg-background/50"
               />
+              {mysqlPortInvalid && (
+                <p className="text-xs text-destructive">端口需为 1-65535 整数</p>
+              )}
             </div>
           </div>
 
@@ -435,6 +537,7 @@ export default function SetupPage() {
                 <button
                   type="button"
                   onClick={() => setShowDbPassword(!showDbPassword)}
+                  aria-label={showDbPassword ? "隐藏数据库密码" : "显示数据库密码"}
                   className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
                 >
                   {showDbPassword ? (
@@ -476,7 +579,8 @@ export default function SetupPage() {
         onClick={testDatabaseConnection}
         disabled={
           isTestingDb ||
-          (databaseType === "mysql" && (!dbHost.trim() || !dbUsername.trim() || !dbName.trim()))
+          (databaseType === "mysql" &&
+            (!dbHost.trim() || !dbUsername.trim() || !dbName.trim() || mysqlPortInvalid))
         }
         className="w-full"
       >
@@ -488,20 +592,20 @@ export default function SetupPage() {
         ) : (
           <>
             <Database className="mr-2 h-4 w-4" />
-            {databaseType === "sqlite" ? "确认使用 SQLite" : "测试连接"}
+            {databaseType === "sqlite" ? "检查 SQLite 环境" : "测试连接"}
           </>
         )}
       </Button>
 
-      {dbValidation.tested && (
+      {(dbValidation.tested || dbValidation.error) && (
         <div
           className={`p-4 rounded-lg border ${
-            dbValidation.success
+            dbValidation.success && !dbValidation.error
               ? "bg-green-500/10 border-green-500/20"
               : "bg-destructive/10 border-destructive/20"
           }`}
         >
-          {dbValidation.success ? (
+          {dbValidation.success && !dbValidation.error ? (
             <div className="space-y-2">
               <div className="flex items-center text-green-600 dark:text-green-400">
                 <CheckCircle2 className="w-4 h-4 mr-2" />
@@ -526,7 +630,7 @@ export default function SetupPage() {
           ) : (
             <div className="flex items-start text-destructive">
               <XCircle className="w-4 h-4 mr-2 mt-0.5 flex-shrink-0" />
-              <span className="text-sm">{dbValidation.error}</span>
+              <span className="text-sm">{dbValidation.error || "数据库连接校验失败"}</span>
             </div>
           )}
         </div>
@@ -537,6 +641,13 @@ export default function SetupPage() {
   // 渲染 Step 2: 管理员配置
   const renderStep2 = () => {
     const validation = validateStep2();
+    const showStep2Error =
+      !validation.valid &&
+      validation.error &&
+      (step2Touched ||
+        adminUsername.length > 0 ||
+        adminPassword.length > 0 ||
+        confirmPassword.length > 0);
 
     return (
       <div className="space-y-4">
@@ -549,11 +660,12 @@ export default function SetupPage() {
               placeholder="admin"
               value={adminUsername}
               onChange={(e) => setAdminUsername(e.target.value)}
+              onBlur={() => setStep2Touched(true)}
               className="pl-9 bg-background/50"
               autoComplete="username"
             />
           </div>
-          <p className="text-xs text-muted-foreground">至少 3 个字符</p>
+          <p className="text-xs text-muted-foreground">至少 3 个字符（不含首尾空格）</p>
         </div>
 
         <div className="space-y-2">
@@ -566,12 +678,14 @@ export default function SetupPage() {
               placeholder="至少 6 位字符"
               value={adminPassword}
               onChange={(e) => setAdminPassword(e.target.value)}
+              onBlur={() => setStep2Touched(true)}
               className="pl-9 pr-9 bg-background/50"
               autoComplete="new-password"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
+              aria-label={showPassword ? "隐藏管理员密码" : "显示管理员密码"}
               className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
             >
               {showPassword ? (
@@ -593,12 +707,14 @@ export default function SetupPage() {
               placeholder="再次输入密码"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
+              onBlur={() => setStep2Touched(true)}
               className="pl-9 pr-9 bg-background/50"
               autoComplete="new-password"
             />
             <button
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+              aria-label={showConfirmPassword ? "隐藏确认密码" : "显示确认密码"}
               className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
             >
               {showConfirmPassword ? (
@@ -610,10 +726,10 @@ export default function SetupPage() {
           </div>
         </div>
 
-        {!validation.valid && validation.error && adminUsername && adminPassword && confirmPassword && (
+        {showStep2Error && (
           <div className="flex items-center text-destructive text-sm">
-            <XCircle className="w-4 h-4 mr-2" />
-            {validation.error}
+            <XCircle className="w-4 h-4 mr-2 shrink-0" />
+            <span>{validation.error}</span>
           </div>
         )}
       </div>
@@ -637,7 +753,8 @@ export default function SetupPage() {
             </p>
           </div>
           <Button
-            onClick={() => window.location.href = "/nodes"}
+            type="button"
+            onClick={() => { window.location.href = "/nodes"; }}
             className="w-full"
             size="lg"
           >
@@ -664,15 +781,15 @@ export default function SetupPage() {
               <>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">数据库服务器</span>
-                  <span className="font-mono">{dbHost}:{dbPort}</span>
+                  <span className="font-mono">{dbHost.trim()}:{dbPort.trim()}</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">数据库用户</span>
-                  <span className="font-mono">{dbUsername}</span>
+                  <span className="font-mono">{dbUsername.trim()}</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">数据库名称</span>
-                  <span className="font-mono">{dbName}</span>
+                  <span className="font-mono">{dbName.trim()}</span>
                 </div>
               </>
             ) : (
@@ -683,7 +800,7 @@ export default function SetupPage() {
             )}
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">管理员用户名</span>
-              <span>{adminUsername}</span>
+              <span>{adminUsername.trim()}</span>
             </div>
           </div>
 
@@ -745,6 +862,25 @@ export default function SetupPage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <RefreshCw className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (statusError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-background">
+        <Card className="w-full max-w-md">
+          <CardHeader className="text-center">
+            <CardTitle className="text-lg">状态检查失败</CardTitle>
+            <CardDescription>{statusError}</CardDescription>
+          </CardHeader>
+          <CardFooter className="justify-center">
+            <Button type="button" onClick={checkInitStatus}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              重试
+            </Button>
+          </CardFooter>
+        </Card>
       </div>
     );
   }
@@ -813,7 +949,7 @@ export default function SetupPage() {
                   type="button"
                   onClick={goToNextStep}
                   disabled={
-                    (step === 1 && !dbValidation.success) ||
+                    (step === 1 && databaseType === "mysql" && (!dbValidation.success || mysqlPortInvalid)) ||
                     (step === 2 && !validateStep2().valid)
                   }
                 >

@@ -47,6 +47,12 @@ const NODE_TYPES: { value: ProxyType; label: string }[] = [
   { value: "gost-relay", label: "GostRelay" },
 ]
 
+const VALID_PROXY_TYPES = new Set<string>(NODE_TYPES.map((t) => t.value))
+
+function isValidProxyType(value: unknown): value is ProxyType {
+  return typeof value === "string" && VALID_PROXY_TYPES.has(value)
+}
+
 // 各类型节点的额外配置字段
 const NODE_TYPE_PARAMS: Record<ProxyType, { key: string; label: string; placeholder?: string; type?: string }[]> = {
   ss: [
@@ -156,23 +162,190 @@ interface NewNodeForm {
   params: Record<string, string>
 }
 
+const EMPTY_NODE_FORM: NewNodeForm = {
+  name: "",
+  type: "vmess",
+  server: "",
+  port: "",
+  groupId: "",
+  params: {},
+}
+
+const OBJECT_MARKER = "__is_object__"
+const ARRAY_MARKER = "__is_array__"
+const NUMBER_MARKER = "__is_number__"
+const CORE_KEYS = new Set(["name", "type", "server", "port"])
+const TEST_BATCH_SIZE = 20
+
+function isMetaKey(key: string): boolean {
+  return (
+    key.startsWith(OBJECT_MARKER) ||
+    key.startsWith(ARRAY_MARKER) ||
+    key.startsWith(NUMBER_MARKER)
+  )
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json()
+    if (data && typeof data.error === "string" && data.error) {
+      return data.error
+    }
+  } catch {
+    // 忽略非 JSON 错误体
+  }
+  return fallback
+}
+
+function configObjectToParams(config: Record<string, unknown> | null | undefined): Record<string, string> {
+  const params: Record<string, string> = {}
+  if (!config || typeof config !== "object") return params
+
+  for (const [key, value] of Object.entries(config)) {
+    if (value == null || CORE_KEYS.has(key) || isMetaKey(key)) continue
+    if (Array.isArray(value)) {
+      params[key] = value.join(", ")
+      params[`${ARRAY_MARKER}${key}`] = "true"
+    } else if (typeof value === "object") {
+      params[key] = JSON.stringify(value)
+      params[`${OBJECT_MARKER}${key}`] = "true"
+    } else if (typeof value === "number") {
+      params[key] = String(value)
+      params[`${NUMBER_MARKER}${key}`] = "true"
+    } else {
+      params[key] = String(value)
+    }
+  }
+  return params
+}
+
+function buildConfigFromParams(params: Record<string, string>): Record<string, unknown> {
+  const config: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(params)) {
+    if (isMetaKey(key) || CORE_KEYS.has(key)) continue
+    const strValue = String(value ?? "")
+    if (!strValue.trim()) continue
+
+    if (params[`${ARRAY_MARKER}${key}`] === "true") {
+      const items = strValue
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+      if (items.length > 0) {
+        config[key] = items
+      }
+    } else if (params[`${OBJECT_MARKER}${key}`] === "true") {
+      try {
+        config[key] = JSON.parse(strValue)
+      } catch {
+        config[key] = strValue
+      }
+    } else if (params[`${NUMBER_MARKER}${key}`] === "true" && /^-?\d+(\.\d+)?$/.test(strValue.trim())) {
+      config[key] = Number(strValue.trim())
+    } else if (strValue.toLowerCase() === "true") {
+      config[key] = true
+    } else if (strValue.toLowerCase() === "false") {
+      config[key] = false
+    } else {
+      config[key] = strValue
+    }
+  }
+  return config
+}
+
+function buildYamlFromNodeForm(form: NewNodeForm): string {
+  const cleanConfig = buildConfigFromParams(form.params)
+  const trimmedPort = form.port.trim()
+  const portNum = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : NaN
+  const obj: Record<string, unknown> = {
+    name: form.name || "未命名节点",
+    type: form.type,
+    ...(form.type === "tailscale" && !form.server
+      ? {}
+      : { server: form.server || "xxx.xxx.xxx.xxx" }),
+    ...(form.type === "tailscale" && (!trimmedPort || portNum === 0)
+      ? {}
+      : { port: Number.isNaN(portNum) ? (form.port || 0) : portNum }),
+    ...cleanConfig,
+  }
+
+  return yaml.dump([obj], { indent: 2, lineWidth: -1, noRefs: true, sortKeys: false }).trimEnd()
+}
+
+function validateYamlText(text: string): string | null {
+  if (!text.trim()) return null
+  try {
+    const doc = yaml.load(text)
+    const obj = Array.isArray(doc) ? (doc.length === 1 ? doc[0] : null) : doc
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+      return "YAML 必须是节点映射对象或单项节点数组"
+    }
+    return null
+  } catch (e) {
+    const err = e as { message?: string; mark?: { line?: number } }
+    const line = err.mark?.line != null ? `第 ${err.mark.line + 1} 行：` : ""
+    return `${line}YAML 语法错误 - ${err.message || String(e)}`
+  }
+}
+
+function parseYamlToForm(text: string): Partial<NewNodeForm> | null {
+  let doc: unknown
+  try {
+    doc = yaml.load(text)
+  } catch {
+    return null
+  }
+  const obj = (Array.isArray(doc) ? (doc.length === 1 ? doc[0] : null) : doc) as Record<string, unknown> | null
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
+
+  const result: Partial<NewNodeForm> = { params: {} }
+  result.name = obj.name != null ? String(obj.name) : ""
+  if (obj.type != null) {
+    result.type = String(obj.type) as ProxyType
+  }
+  result.server = obj.server != null ? String(obj.server) : ""
+  result.port = obj.port != null ? String(obj.port) : ""
+  result.params = configObjectToParams(obj)
+  return result
+}
+
+function parseYamlToNode(
+  text: string
+): { name: string; type: ProxyType | ""; server: string; port: string; config: Record<string, unknown> } | null {
+  let doc: unknown
+  try {
+    doc = yaml.load(text)
+  } catch {
+    return null
+  }
+  const obj = (Array.isArray(doc) ? (doc.length === 1 ? doc[0] : null) : doc) as Record<string, unknown> | null
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
+
+  const config: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(obj)) {
+    if (!CORE_KEYS.has(key) && value != null) config[key] = value
+  }
+  return {
+    name: obj.name != null ? String(obj.name) : "",
+    type: obj.type != null ? (String(obj.type) as ProxyType) : "",
+    server: obj.server != null ? String(obj.server) : "",
+    port: obj.port != null ? String(obj.port) : "",
+    config,
+  }
+}
+
 export default function NodesPage() {
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [activeNode, setActiveNode] = useState<ProxyNode | null>(null)
-  const [groupNodeMapping, setGroupNodeMapping] = useState<Record<string, Set<string>>>({})
   const [isAddGroupOpen, setIsAddGroupOpen] = useState(false)
+  const [isAddingGroup, setIsAddingGroup] = useState(false)
   const [isAddNodeOpen, setIsAddNodeOpen] = useState(false)
+  const [isAddingNode, setIsAddingNode] = useState(false)
   const [isEditNodeOpen, setIsEditNodeOpen] = useState(false)
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
   const [editingNode, setEditingNode] = useState<ProxyNode | null>(null)
-  const [editNode, setEditNode] = useState<NewNodeForm>({
-    name: "",
-    type: "vmess",
-    server: "",
-    port: "",
-    groupId: "",
-    params: {},
-  })
+  const [editNode, setEditNode] = useState<NewNodeForm>(EMPTY_NODE_FORM)
   const [showEditAdvanced, setShowEditAdvanced] = useState(false)
   const [showEditPreview, setShowEditPreview] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -182,20 +355,32 @@ export default function NodesPage() {
   const yamlFocused = useRef(false)
   const editYamlFocused = useRef(false)
   const [newGroupName, setNewGroupName] = useState("")
-  const [newNode, setNewNode] = useState<NewNodeForm>({
-    name: "",
-    type: "vmess",
-    server: "",
-    port: "",
-    groupId: "",
-    params: {},
-  })
+  const [newNode, setNewNode] = useState<NewNodeForm>(EMPTY_NODE_FORM)
   const [loading, setLoading] = useState(true)
   const [connections, setConnections] = useState<Record<string, { connected: boolean; port: number }>>({})
-  const [testingNodes, setTestingNodes] = useState<Set<string>>(new Set())
+  const [testingCounts, setTestingCounts] = useState<Map<string, number>>(new Map())
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set())
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
+  const lastSelectedIdRef = useRef<string | null>(null)
   const { confirm } = useConfirmDialog()
+
+  const testingNodes = useMemo(() => new Set(testingCounts.keys()), [testingCounts])
+
+  const { poolNodes, nodesByGroup } = useMemo(() => {
+    const pool: ProxyNode[] = []
+    const byGroup = new Map<string, ProxyNode[]>()
+    for (const node of nodes) {
+      if (!node.groupId) {
+        pool.push(node)
+      } else {
+        const list = byGroup.get(node.groupId)
+        if (list) list.push(node)
+        else byGroup.set(node.groupId, [node])
+      }
+    }
+    return { poolNodes: pool, nodesByGroup: byGroup }
+  }, [nodes])
 
   const fetchData = useCallback(async () => {
     try {
@@ -203,13 +388,32 @@ export default function NodesPage() {
         fetch("/api/nodes"),
         fetch("/api/groups"),
       ])
-      const nodesData = await nodesRes.json()
-      const groupsData = await groupsRes.json()
+
+      if (!nodesRes.ok || !groupsRes.ok) {
+        const errMsg = !nodesRes.ok
+          ? await readErrorMessage(nodesRes, "获取节点列表失败")
+          : await readErrorMessage(groupsRes, "获取分组列表失败")
+        throw new Error(errMsg)
+      }
+
+      const [nodesData, groupsData] = await Promise.all([
+        nodesRes.json(),
+        groupsRes.json(),
+      ])
+
+      if (!Array.isArray(nodesData) || !Array.isArray(groupsData)) {
+        throw new Error("服务端返回数据格式异常")
+      }
 
       setNodes(nodesData)
       setGroups(groupsData)
     } catch (error) {
       console.error("获取数据失败:", error)
+      showToast({
+        title: "加载失败",
+        description: error instanceof Error ? error.message : "无法获取节点和分组数据",
+        variant: "destructive",
+      })
     } finally {
       setLoading(false)
     }
@@ -219,193 +423,28 @@ export default function NodesPage() {
     fetchData()
   }, [fetchData])
 
-  // 初始化 groupNodeMapping,从现有节点的 groupId 构建映射
-  useEffect(() => {
-    const mapping: Record<string, Set<string>> = {}
-    nodes.forEach((node) => {
-      if (node.groupId) {
-        if (!mapping[node.groupId]) {
-          mapping[node.groupId] = new Set()
-        }
-        mapping[node.groupId].add(node.id)
-      }
-    })
-    setGroupNodeMapping(mapping)
-  }, [nodes])
-
-  // 解析 YAML 文本回表单状态
-  // 校验 YAML 语法，返回错误信息（含行号），无错返回 null
-  const validateYaml = (text: string): string | null => {
-    if (!text.trim()) return null
-    try {
-      yaml.load(text)
-      return null
-    } catch (e) {
-      const err = e as { message?: string; mark?: { line?: number } }
-      const line = err.mark?.line != null ? `第 ${err.mark.line + 1} 行：` : ""
-      return `${line}YAML 语法错误 - ${err.message || String(e)}`
-    }
-  }
-
-  const parseYamlToForm = (text: string): Partial<NewNodeForm> => {
-    const result: Partial<NewNodeForm> = { params: {} }
-    let doc: unknown
-    try {
-      doc = yaml.load(text)
-    } catch {
-      return result // 语法错误时返回空，交由 validateYaml 提示
-    }
-    // 兼容 `- name:` 列表项（取首元素）或直接是 mapping
-    const obj = (Array.isArray(doc) ? doc[0] : doc) as Record<string, unknown> | null
-    if (!obj || typeof obj !== "object") return result
-
-    const coreKeys = new Set(["name", "type", "server", "port"])
-    for (const [key, value] of Object.entries(obj)) {
-      if (value == null) continue
-      if (key === "name") result.name = String(value)
-      else if (key === "type") result.type = String(value) as ProxyType
-      else if (key === "server") result.server = String(value)
-      else if (key === "port") result.port = String(value)
-      else if (!coreKeys.has(key)) {
-        if (typeof value === "object") {
-          // 数组 / 嵌套对象：序列化并标记，沿用现有约定
-          if (Array.isArray(value)) {
-            result.params![key] = value.join(", ")
-          } else {
-            result.params![key] = JSON.stringify(value)
-            result.params![`__is_object__${key}`] = "true"
-          }
-        } else {
-          // 多行字符串原样保留；布尔/数字转字符串
-          result.params![key] = String(value)
-        }
-      }
-    }
-    return result
-  }
-
-  // YAML 文本 → 完整节点数据：预览展开时以 YAML 为唯一真相源
-  // 相比 parseYamlToForm，直接保留 js-yaml 的原生类型（数字/数组/嵌套对象/多行字符串），
-  // 且 config 完全重建，因此在 YAML 中删掉的字段会真正消失（尊重删除）
-  const parseYamlToNode = (
-    text: string
-  ): { name: string; type: ProxyType; server: string; port: string; config: Record<string, unknown> } | null => {
-    let doc: unknown
-    try {
-      doc = yaml.load(text)
-    } catch {
-      return null
-    }
-    const obj = (Array.isArray(doc) ? doc[0] : doc) as Record<string, unknown> | null
-    if (!obj || typeof obj !== "object") return null
-
-    const coreKeys = new Set(["name", "type", "server", "port"])
-    const config: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(obj)) {
-      if (!coreKeys.has(key) && value != null) config[key] = value
-    }
-    return {
-      name: obj.name != null ? String(obj.name) : "",
-      type: (obj.type != null ? String(obj.type) : "") as ProxyType,
-      server: obj.server != null ? String(obj.server) : "",
-      port: obj.port != null ? String(obj.port) : "",
-      config,
-    }
-  }
-
   // 生成 YAML 预览
-  const yamlPreview = useMemo(() => {
-    const { name, type, server, port, params } = newNode
-    const config: Record<string, unknown> = {}
-    Object.entries(params).forEach(([key, value]) => {
-      if (key.startsWith("__is_object__")) return
-      const strValue = String(value || "")
-      if (!strValue.trim()) return
-      const isMarkedAsObject = params[`__is_object__${key}`] === "true"
-      if (isMarkedAsObject) {
-        try { config[key] = JSON.parse(strValue) } catch { config[key] = strValue }
-      } else if (strValue.toLowerCase() === "true") config[key] = true
-      else if (strValue.toLowerCase() === "false") config[key] = false
-      else config[key] = strValue
-    })
-
-    const portNum = parseInt(port, 10)
-    const obj = {
-      name: name || "未命名节点",
-      type,
-      server: server || "xxx.xxx.xxx.xxx",
-      port: Number.isNaN(portNum) ? (port || "0") : portNum,
-      ...config,
-    }
-
-    // 用 js-yaml 输出，多行字符串（证书等）自动使用 | 块标量并正确缩进
-    return yaml.dump([obj], { indent: 2, lineWidth: -1, noRefs: true, sortKeys: false }).trimEnd()
-  }, [newNode])
-
-  // 编辑节点的 YAML 预览
-  const editYamlPreview = useMemo(() => {
-    if (!editingNode) return ""
-
-    const { name, type, server, port, params } = editNode
-
-    // 从原始节点获取完整配置
-    const originalConfig = (editingNode.config as unknown as Record<string, unknown>) || {}
-    const previewConfig: Record<string, unknown> = { ...originalConfig }
-
-    // 应用用户的编辑
-    Object.entries(params).forEach(([key, value]) => {
-      const strValue = String(value || "")
-      const originalValue = originalConfig[key]
-      const isOriginalObject = typeof originalValue === 'object' && originalValue !== null && !Array.isArray(originalValue)
-      const isMarkedAsObject = params[`__is_object__${key}`] === 'true'
-
-      if (!strValue.trim()) {
-        delete previewConfig[key]
-      } else if (Array.isArray(originalValue)) {
-        // 保留数组结构
-        previewConfig[key] = strValue.split(',').map(s => s.trim()).filter(s => s)
-      } else if (isOriginalObject || isMarkedAsObject) {
-        // 对于嵌套对象，解析 JSON 字符串还原为对象
-        try {
-          const parsed = JSON.parse(strValue)
-          previewConfig[key] = parsed
-        } catch {
-          previewConfig[key] = strValue
-        }
-      } else if (strValue.toLowerCase() === "true") {
-        previewConfig[key] = true
-      } else if (strValue.toLowerCase() === "false") {
-        previewConfig[key] = false
-      } else {
-        previewConfig[key] = strValue
-      }
-    })
-
-    // 过滤辅助字段，用 js-yaml 输出（多行字符串自动用 | 块标量并正确缩进）
-    const cleanConfig: Record<string, unknown> = {}
-    Object.entries(previewConfig).forEach(([key, value]) => {
-      if (!key.startsWith('__is_object__')) cleanConfig[key] = value
-    })
-
-    const portNum = parseInt(port, 10)
-    const obj = {
-      name: name || "未命名节点",
-      type,
-      server: server || "xxx.xxx.xxx.xxx",
-      port: Number.isNaN(portNum) ? (port || "0") : portNum,
-      ...cleanConfig,
-    }
-
-    return yaml.dump([obj], { indent: 2, lineWidth: -1, noRefs: true, sortKeys: false }).trimEnd()
-  }, [editNode, editingNode])
+  const yamlPreview = useMemo(() => buildYamlFromNodeForm(newNode), [newNode])
+  const editYamlPreview = useMemo(
+    () => (editingNode ? buildYamlFromNodeForm(editNode) : ""),
+    [editNode, editingNode]
+  )
 
   // 表单 → YAML：表单变化时同步 textarea（textarea 聚焦时跳过，避免覆盖用户输入）
-  useEffect(() => { if (showPreview && !yamlFocused.current) setYamlEditText(yamlPreview) }, [yamlPreview, showPreview])
-  useEffect(() => { if (showEditPreview && !editYamlFocused.current) setEditYamlEditText(editYamlPreview) }, [editYamlPreview, showEditPreview])
+  useEffect(() => {
+    if (showPreview && !yamlFocused.current) setYamlEditText(yamlPreview)
+  }, [yamlPreview, showPreview])
+
+  useEffect(() => {
+    if (showEditPreview && !editYamlFocused.current) setEditYamlEditText(editYamlPreview)
+  }, [editYamlPreview, showEditPreview])
 
   // YAML 语法错误（实时校验，仅在对应预览打开时）
-  const yamlError = useMemo(() => (showPreview ? validateYaml(yamlEditText) : null), [showPreview, yamlEditText])
-  const editYamlError = useMemo(() => (showEditPreview ? validateYaml(editYamlEditText) : null), [showEditPreview, editYamlEditText])
+  const yamlError = useMemo(() => (showPreview ? validateYamlText(yamlEditText) : null), [showPreview, yamlEditText])
+  const editYamlError = useMemo(
+    () => (showEditPreview ? validateYamlText(editYamlEditText) : null),
+    [showEditPreview, editYamlEditText]
+  )
 
   const handleDragStart = (event: DragStartEvent) => {
     const { active } = event
@@ -415,13 +454,17 @@ export default function NodesPage() {
     }
   }
 
+  const handleDragCancel = () => {
+    setActiveNode(null)
+  }
+
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event
     setActiveNode(null)
 
     if (!over) return
 
-    const nodeId = active.id as string
+    const nodeId = String(active.id)
     let newGroupId: string | null = null
 
     if (over.id === "node-pool") {
@@ -432,476 +475,504 @@ export default function NodesPage() {
       return
     }
 
-    // 更新前端状态并保存到数据库
-    if (newGroupId === null) {
-      // 拖拽到节点池:从所有组中移除
-      setGroupNodeMapping((prev) => {
-        const updated = { ...prev }
-        Object.keys(updated).forEach((groupId) => {
-          updated[groupId] = new Set(updated[groupId])
-          updated[groupId].delete(nodeId)
-        })
-        return updated
-      })
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === nodeId ? { ...n, groupId: null } : n
-        )
-      )
-      // 调用 API 保存到数据库
-      try {
-        await fetch('/api/nodes', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            nodeIds: [nodeId],
-            groupId: null,
-          }),
-        })
-      } catch (error) {
-        console.error('保存分组更改失败:', error)
-      }
-    } else {
-      // 拖拽到组:添加到组中
-      setGroupNodeMapping((prev) => {
-        const updated = { ...prev }
-        if (!updated[newGroupId]) {
-          updated[newGroupId] = new Set()
-        }
-        updated[newGroupId] = new Set(updated[newGroupId])
-        updated[newGroupId].add(nodeId)
-        return updated
-      })
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === nodeId ? { ...n, groupId: newGroupId } : n
-        )
-      )
-      // 调用 API 保存到数据库
-      try {
-        await fetch('/api/nodes', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            nodeIds: [nodeId],
-            groupId: newGroupId,
-          }),
-        })
-      } catch (error) {
-        console.error('保存分组更改失败:', error)
-      }
-    }
-  }
+    const draggedNode = nodes.find((n) => n.id === nodeId)
+    if (!draggedNode) return
 
-  const handleAddGroup = async () => {
-    if (!newGroupName.trim()) return
+    const previousGroupId = draggedNode.groupId ?? null
+    // 同容器拖放无需请求接口
+    if (newGroupId === previousGroupId) return
 
-    try {
-      const res = await fetch("/api/groups", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newGroupName, type: "select" }),
-      })
-      const group = await res.json()
-      setGroups((prev) => [...prev, group])
-      setNewGroupName("")
-      setIsAddGroupOpen(false)
-      showToast({ title: "创建成功", description: `分组 "${group.name}" 已创建`, variant: "success" })
-    } catch (error) {
-      console.error("创建分组失败:", error)
-      showToast({ title: "创建失败", variant: "destructive" })
-    }
-  }
-
-  const handleAddNode = async () => {
-    let formData: { name: string; type: ProxyType; server: string; port: string; groupId: string }
-    let config: Record<string, unknown>
-
-    // 预览展开：YAML 为唯一真相源（保留原生类型），groupId 仍取表单
-    const yamlNode = showPreview && yamlEditText.trim() ? parseYamlToNode(yamlEditText) : null
-    if (yamlNode) {
-      formData = {
-        name: yamlNode.name,
-        type: yamlNode.type || newNode.type,
-        server: yamlNode.server,
-        port: yamlNode.port,
-        groupId: newNode.groupId,
-      }
-      config = yamlNode.config
-    } else {
-      // 表单模式：从表单字段构建配置对象
-      formData = { ...newNode }
-      config = {}
-      Object.entries(newNode.params).forEach(([key, value]) => {
-        if (key.startsWith("__is_object__")) return
-        const strValue = String(value || "")
-        if (!strValue.trim()) return
-        const isMarkedAsObject = newNode.params[`__is_object__${key}`] === "true"
-        if (isMarkedAsObject) {
-          try { config[key] = JSON.parse(strValue) } catch { config[key] = strValue }
-        } else if (strValue.toLowerCase() === "true") config[key] = true
-        else if (strValue.toLowerCase() === "false") config[key] = false
-        else config[key] = strValue
-      })
-    }
-
-    const isTailscale = formData.type === "tailscale"
-    if (!formData.name.trim() || (!isTailscale && (!formData.server.trim() || !formData.port.trim()))) {
-      showToast({ title: "请填写完整信息", variant: "destructive" })
-      return
-    }
-
-    const port = parseInt(formData.port, 10)
-    if (!isTailscale && (isNaN(port) || port <= 0 || port > 65535)) {
-      showToast({ title: "端口号无效", description: "请输入 1-65535 之间的端口号", variant: "destructive" })
-      return
-    }
-
-    try {
-      const res = await fetch("/api/nodes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: formData.name,
-          type: formData.type,
-          server: formData.server,
-          port: isNaN(port) ? 0 : port,
-          groupId: formData.groupId || null,
-          config,
-        }),
-      })
-
-      if (!res.ok) throw new Error("创建失败")
-
-      const node = await res.json()
-      setNodes((prev) => [node, ...prev])
-      if (formData.groupId) {
-        setGroupNodeMapping((prev) => {
-          const updated = { ...prev }
-          if (!updated[formData.groupId]) {
-            updated[formData.groupId] = new Set()
-          }
-          updated[formData.groupId] = new Set(updated[formData.groupId])
-          updated[formData.groupId].add(node.id)
-          return updated
-        })
-      }
-      setNewNode({ name: "", type: "vmess", server: "", port: "", groupId: "", params: {} })
-      setShowAdvanced(false)
-      setIsAddNodeOpen(false)
-      showToast({ title: "创建成功", description: `节点 "${node.name}" 已添加`, variant: "success" })
-    } catch (error) {
-      console.error("创建节点失败:", error)
-      showToast({ title: "创建失败", variant: "destructive" })
-    }
-  }
-
-  const handleOpenEditNode = (node: ProxyNode) => {
-    setEditingNode(node)
-    // 将原始 config 转换为字符串形式以便在输入框中编辑
-    // 但保留原始 config 以便在提交时合并回去
-    const configForEdit: Record<string, string> = {}
-    if (node.config) {
-      Object.entries(node.config as unknown as Record<string, unknown>).forEach(([key, value]) => {
-        // 将数组转换为逗号分隔的字符串以便编辑
-        if (Array.isArray(value)) {
-          configForEdit[key] = value.join(', ')
-        } else if (typeof value === 'object' && value !== null) {
-          // 对于嵌套对象（如 ws-opts），使用特殊标记保留原始结构
-          // 这样在保存时可以正确还原为对象，而不是 JSON 字符串
-          configForEdit[key] = JSON.stringify(value)
-          configForEdit[`__is_object__${key}`] = 'true'
-        } else {
-          configForEdit[key] = String(value)
-        }
-      })
-    }
-    setEditNode({
-      name: node.name,
-      type: node.type as ProxyType,
-      server: node.server,
-      port: String(node.port),
-      groupId: node.groupId || "",
-      params: configForEdit,
-    })
-    setShowEditAdvanced(false)
-    setShowEditPreview(false)
-    setIsEditNodeOpen(true)
-  }
-
-  const handleEditNode = async () => {
-    if (!editingNode) {
-      showToast({ title: "请填写完整信息", variant: "destructive" })
-      return
-    }
-
-    let formData: { name: string; type: ProxyType; server: string; port: string; groupId: string }
-    let cleanConfig: Record<string, unknown>
-
-    // 预览展开：YAML 为唯一真相源（尊重删除、保留原生类型），groupId 仍取表单
-    const yamlNode = showEditPreview && editYamlEditText.trim() ? parseYamlToNode(editYamlEditText) : null
-    if (yamlNode) {
-      formData = {
-        name: yamlNode.name,
-        type: yamlNode.type || editNode.type,
-        server: yamlNode.server,
-        port: yamlNode.port,
-        groupId: editNode.groupId,
-      }
-      cleanConfig = yamlNode.config
-    } else {
-      // 表单模式：从原始 config 出发叠加表单改动
-      formData = { ...editNode }
-      const originalConfig = (editingNode.config as unknown as Record<string, unknown>) || {}
-      const config: Record<string, unknown> = { ...originalConfig }
-
-      Object.entries(editNode.params).forEach(([key, value]) => {
-        const strValue = String(value || "")
-        const originalValue = originalConfig[key]
-        const isOriginalObject = typeof originalValue === 'object' && originalValue !== null && !Array.isArray(originalValue)
-        const isMarkedAsObject = editNode.params[`__is_object__${key}`] === 'true'
-
-        if (!strValue.trim()) {
-          delete config[key]
-          delete config[`__is_object__${key}`]
-        } else if (Array.isArray(originalValue)) {
-          config[key] = strValue.split(',').map(s => s.trim()).filter(s => s)
-        } else if (isOriginalObject || isMarkedAsObject) {
-          try { config[key] = JSON.parse(strValue) } catch { config[key] = strValue }
-        } else if (strValue.toLowerCase() === "true") {
-          config[key] = true
-        } else if (strValue.toLowerCase() === "false") {
-          config[key] = false
-        } else {
-          config[key] = strValue
-        }
-      })
-
-      cleanConfig = {}
-      Object.entries(config).forEach(([key, value]) => {
-        if (!key.startsWith('__is_object__')) cleanConfig[key] = value
-      })
-    }
-
-    const isTailscale = formData.type === "tailscale"
-    if (!formData.name.trim() || (!isTailscale && (!formData.server.trim() || !formData.port.trim()))) {
-      showToast({ title: "请填写完整信息", variant: "destructive" })
-      return
-    }
-
-    const port = parseInt(formData.port, 10)
-    if (!isTailscale && (isNaN(port) || port <= 0 || port > 65535)) {
-      showToast({ title: "端口号无效", description: "请输入 1-65535 之间的端口号", variant: "destructive" })
-      return
-    }
+    // 乐观更新本地状态，失败时回滚
+    setNodes((prev) =>
+      prev.map((n) => (n.id === nodeId ? { ...n, groupId: newGroupId } : n))
+    )
 
     try {
       const res = await fetch("/api/nodes", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          id: editingNode.id,
+          nodeIds: [nodeId],
+          groupId: newGroupId,
+        }),
+      })
+
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "保存分组更改失败"))
+      }
+    } catch (error) {
+      console.error("保存分组更改失败:", error)
+      setNodes((prev) =>
+        prev.map((n) => (n.id === nodeId ? { ...n, groupId: previousGroupId } : n))
+      )
+      showToast({
+        title: "移动节点失败",
+        description: error instanceof Error ? error.message : "请稍后重试",
+        variant: "destructive",
+      })
+    }
+  }
+
+  const handleAddGroupOpenChange = (open: boolean) => {
+    setIsAddGroupOpen(open)
+    if (!open) {
+      setNewGroupName("")
+    }
+  }
+
+  const handleAddGroup = async () => {
+    const trimmedName = newGroupName.trim()
+    if (!trimmedName || isAddingGroup) return
+
+    setIsAddingGroup(true)
+    try {
+      const res = await fetch("/api/groups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmedName, type: "select" }),
+      })
+
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "创建分组失败"))
+      }
+
+      const group = await res.json()
+      setGroups((prev) => [...prev, group])
+      handleAddGroupOpenChange(false)
+      showToast({ title: "创建成功", description: `分组 "${group.name}" 已创建`, variant: "success" })
+    } catch (error) {
+      console.error("创建分组失败:", error)
+      showToast({
+        title: "创建失败",
+        description: error instanceof Error ? error.message : "创建分组失败",
+        variant: "destructive",
+      })
+    } finally {
+      setIsAddingGroup(false)
+    }
+  }
+
+  const handleAddNodeOpenChange = (open: boolean) => {
+    setIsAddNodeOpen(open)
+    if (!open) {
+      setNewNode(EMPTY_NODE_FORM)
+      setShowAdvanced(false)
+      setShowPreview(false)
+      setYamlEditText("")
+    }
+  }
+
+  const handleAddNode = async () => {
+    if (isAddingNode) return
+
+    let formData: { name: string; type: ProxyType; server: string; port: string; groupId: string }
+    let config: Record<string, unknown>
+
+    if (showPreview && yamlEditText.trim()) {
+      const err = validateYamlText(yamlEditText)
+      if (err) {
+        showToast({ title: "YAML 格式错误", description: err, variant: "destructive" })
+        return
+      }
+      const yamlNode = parseYamlToNode(yamlEditText)
+      if (!yamlNode) {
+        showToast({ title: "YAML 格式错误", variant: "destructive" })
+        return
+      }
+      const resolvedType = isValidProxyType(yamlNode.type) ? yamlNode.type : newNode.type
+      formData = {
+        name: yamlNode.name,
+        type: resolvedType,
+        server: yamlNode.server,
+        port: yamlNode.port,
+        groupId: newNode.groupId,
+      }
+      config = yamlNode.config
+    } else {
+      formData = { ...newNode }
+      config = buildConfigFromParams(newNode.params)
+    }
+
+    const isTailscale = formData.type === "tailscale"
+    if (!formData.name.trim() || (!isTailscale && (!formData.server.trim() || !formData.port.trim()))) {
+      showToast({ title: "请填写完整信息", variant: "destructive" })
+      return
+    }
+
+    const trimmedPort = formData.port.trim()
+    const port = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : NaN
+    if (!isTailscale && (Number.isNaN(port) || port <= 0 || port > 65535)) {
+      showToast({ title: "端口号无效", description: "请输入 1-65535 之间的端口号", variant: "destructive" })
+      return
+    }
+    if (isTailscale && trimmedPort && (Number.isNaN(port) || port < 0 || port > 65535)) {
+      showToast({ title: "端口号无效", description: "请输入 0-65535 之间的端口号", variant: "destructive" })
+      return
+    }
+
+    setIsAddingNode(true)
+    try {
+      const res = await fetch("/api/nodes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
           name: formData.name.trim(),
           type: formData.type,
           server: formData.server.trim(),
-          port: isNaN(port) ? 0 : port,
+          port: Number.isNaN(port) ? 0 : port,
           groupId: formData.groupId || null,
+          config,
+        }),
+      })
+
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "创建失败"))
+      }
+
+      const node = await res.json()
+      setNodes((prev) => [node, ...prev])
+      handleAddNodeOpenChange(false)
+      showToast({ title: "创建成功", description: `节点 "${node.name}" 已添加`, variant: "success" })
+    } catch (error) {
+      console.error("创建节点失败:", error)
+      showToast({
+        title: "创建失败",
+        description: error instanceof Error ? error.message : "创建节点失败",
+        variant: "destructive",
+      })
+    } finally {
+      setIsAddingNode(false)
+    }
+  }
+
+  const handleOpenEditNode = useCallback((node: ProxyNode) => {
+    setEditingNode(node)
+    const configForEdit = configObjectToParams(
+      node.config as unknown as Record<string, unknown> | undefined
+    )
+    setEditNode({
+      name: node.name,
+      type: node.type as ProxyType,
+      server: node.server,
+      port: node.port > 0 ? String(node.port) : "",
+      groupId: node.groupId || "",
+      params: configForEdit,
+    })
+    setShowEditAdvanced(false)
+    setShowEditPreview(false)
+    setEditYamlEditText("")
+    setIsEditNodeOpen(true)
+  }, [])
+
+  const handleEditNodeOpenChange = (open: boolean) => {
+    setIsEditNodeOpen(open)
+    if (!open) {
+      setEditingNode(null)
+      setEditNode(EMPTY_NODE_FORM)
+      setShowEditAdvanced(false)
+      setShowEditPreview(false)
+      setEditYamlEditText("")
+    }
+  }
+
+  const handleEditNode = async () => {
+    if (!editingNode || isSavingEdit) {
+      if (!editingNode) {
+        showToast({ title: "请填写完整信息", variant: "destructive" })
+      }
+      return
+    }
+
+    let formData: { name: string; type: ProxyType; server: string; port: string; groupId: string }
+    let cleanConfig: Record<string, unknown>
+
+    // 预览展开：YAML 为唯一真相源；表单模式：仅由当前 editNode.params 生成配置，避免合并旧协议遗留字段
+    if (showEditPreview && editYamlEditText.trim()) {
+      const err = validateYamlText(editYamlEditText)
+      if (err) {
+        showToast({ title: "YAML 格式错误", description: err, variant: "destructive" })
+        return
+      }
+      const yamlNode = parseYamlToNode(editYamlEditText)
+      if (!yamlNode) {
+        showToast({ title: "YAML 格式错误", variant: "destructive" })
+        return
+      }
+      formData = {
+        name: yamlNode.name,
+        type: isValidProxyType(yamlNode.type) ? yamlNode.type : editNode.type,
+        server: yamlNode.server,
+        port: yamlNode.port,
+        groupId: editNode.groupId,
+      }
+      cleanConfig = yamlNode.config
+    } else {
+      formData = { ...editNode }
+      cleanConfig = buildConfigFromParams(editNode.params)
+    }
+
+    const isTailscale = formData.type === "tailscale"
+    if (!formData.name.trim() || (!isTailscale && (!formData.server.trim() || !formData.port.trim()))) {
+      showToast({ title: "请填写完整信息", variant: "destructive" })
+      return
+    }
+
+    const trimmedPort = formData.port.trim()
+    const port = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : NaN
+    if (!isTailscale && (Number.isNaN(port) || port <= 0 || port > 65535)) {
+      showToast({ title: "端口号无效", description: "请输入 1-65535 之间的端口号", variant: "destructive" })
+      return
+    }
+    if (isTailscale && trimmedPort && (Number.isNaN(port) || port < 0 || port > 65535)) {
+      showToast({ title: "端口号无效", description: "请输入 0-65535 之间的端口号", variant: "destructive" })
+      return
+    }
+
+    const normalizedPort = Number.isNaN(port) ? 0 : port
+    const trimmedName = formData.name.trim()
+    const trimmedServer = formData.server.trim()
+    const normalizedGroupId = formData.groupId || null
+
+    setIsSavingEdit(true)
+    try {
+      const res = await fetch("/api/nodes", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingNode.id,
+          name: trimmedName,
+          type: formData.type,
+          server: trimmedServer,
+          port: normalizedPort,
+          groupId: normalizedGroupId,
           config: cleanConfig,
         }),
       })
 
-      if (!res.ok) throw new Error("更新失败")
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "更新失败"))
+      }
 
+      const updatedNode = await res.json().catch(() => null)
       setNodes((prev) =>
         prev.map((n) =>
           n.id === editingNode.id
-            ? { ...n, name: formData.name, type: formData.type, server: formData.server, port, config: cleanConfig, groupId: formData.groupId || null }
+            ? updatedNode && typeof updatedNode.id === "string"
+              ? updatedNode
+              : {
+                  ...n,
+                  name: trimmedName,
+                  type: formData.type,
+                  server: trimmedServer,
+                  port: normalizedPort,
+                  config: cleanConfig,
+                  groupId: normalizedGroupId,
+                }
             : n
         )
       )
 
-      const oldGroupId = editingNode.groupId
-      const newGroupId = formData.groupId || null
-
-      if (oldGroupId !== newGroupId) {
-        setGroupNodeMapping((prev) => {
-          const updated = { ...prev }
-          if (oldGroupId) {
-            updated[oldGroupId] = new Set(updated[oldGroupId])
-            updated[oldGroupId].delete(editingNode.id)
-          }
-
-          // 添加到新组
-          if (newGroupId) {
-            if (!updated[newGroupId]) {
-              updated[newGroupId] = new Set()
-            }
-            updated[newGroupId] = new Set(updated[newGroupId])
-            updated[newGroupId].add(editingNode.id)
-          }
-
-          return updated
-        })
-      }
-
-      setIsEditNodeOpen(false)
-      setEditingNode(null)
-      showToast({ title: "更新成功", description: `节点 "${formData.name}" 已更新`, variant: "success" })
+      handleEditNodeOpenChange(false)
+      showToast({ title: "更新成功", description: `节点 "${trimmedName}" 已更新`, variant: "success" })
     } catch (error) {
       console.error("更新节点失败:", error)
-      showToast({ title: "更新失败", variant: "destructive" })
-    }
-  }
-
-  const handleDeleteGroup = async (id: string) => {
-    const confirmed = await confirm({
-      title: "删除分组",
-      description: "确定要删除这个分组吗？分组内的节点将移到节点池。",
-      variant: "destructive",
-    })
-    if (!confirmed) return
-
-    try {
-      await fetch(`/api/groups?id=${id}`, { method: "DELETE" })
-      setGroups((prev) => prev.filter((g) => g.id !== id))
-      // 从 groupNodeMapping 中移除该组的记录
-      setGroupNodeMapping((prev) => {
-        const updated = { ...prev }
-        delete updated[id]
-        return updated
+      showToast({
+        title: "更新失败",
+        description: error instanceof Error ? error.message : "更新节点失败",
+        variant: "destructive",
       })
-      showToast({ title: "已删除", variant: "success" })
-    } catch (error) {
-      console.error("删除分组失败:", error)
-      showToast({ title: "删除失败", variant: "destructive" })
+    } finally {
+      setIsSavingEdit(false)
     }
   }
 
-  const handleDeleteNode = async (id: string) => {
-    // 如果在选择模式下且选中了多个节点，执行批量删除
-    if (selectionMode && selectedNodes.size > 1) {
-      const idsToDelete = Array.from(selectedNodes)
+  const handleDeleteGroup = useCallback(
+    async (id: string) => {
       const confirmed = await confirm({
-        title: "批量删除节点",
-        description: `确定要删除选中的 ${idsToDelete.length} 个节点吗？`,
+        title: "删除分组",
+        description: "确定要删除这个分组吗？分组内的节点将移到节点池。",
         variant: "destructive",
       })
       if (!confirmed) return
 
       try {
-        await fetch("/api/nodes", {
+        const res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+        if (!res.ok) {
+          throw new Error(await readErrorMessage(res, "删除分组失败"))
+        }
+
+        setGroups((prev) => prev.filter((g) => g.id !== id))
+        // 同步把该分组节点本地 groupId 置为 null，使其立即回到节点池
+        setNodes((prev) => prev.map((n) => (n.groupId === id ? { ...n, groupId: null } : n)))
+        showToast({ title: "已删除", variant: "success" })
+      } catch (error) {
+        console.error("删除分组失败:", error)
+        showToast({
+          title: "删除失败",
+          description: error instanceof Error ? error.message : "删除分组失败",
+          variant: "destructive",
+        })
+      }
+    },
+    [confirm]
+  )
+
+  const handleBatchDeleteNodes = useCallback(
+    async (idsToDelete: string[]) => {
+      if (idsToDelete.length === 0) return
+
+      const confirmed = await confirm({
+        title: idsToDelete.length > 1 ? "批量删除节点" : "删除节点",
+        description:
+          idsToDelete.length > 1
+            ? `确定要删除选中的 ${idsToDelete.length} 个节点吗？`
+            : "确定要删除这个节点吗？",
+        variant: "destructive",
+      })
+      if (!confirmed) return
+
+      try {
+        const res = await fetch(`/api/nodes?ids=${encodeURIComponent(idsToDelete.join(","))}`, {
           method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ids: idsToDelete }),
         })
-        setNodes((prev) => prev.filter((n) => !selectedNodes.has(n.id)))
-        // 从 groupNodeMapping 中移除所有相关记录
-        setGroupNodeMapping((prev) => {
-          const updated = { ...prev }
-          Object.keys(updated).forEach((groupId) => {
-            updated[groupId] = new Set(updated[groupId])
-            idsToDelete.forEach((nodeId) => {
-              updated[groupId].delete(nodeId)
-            })
-          })
-          return updated
+        if (!res.ok) {
+          throw new Error(await readErrorMessage(res, "删除节点失败"))
+        }
+
+        const deleteSet = new Set(idsToDelete)
+        setNodes((prev) => prev.filter((n) => !deleteSet.has(n.id)))
+        setSelectedNodes((prev) => {
+          const next = new Set(prev)
+          idsToDelete.forEach((id) => next.delete(id))
+          return next
         })
-        setSelectedNodes(new Set())
-        showToast({ title: "已删除", description: `成功删除 ${idsToDelete.length} 个节点`, variant: "success" })
+        if (lastSelectedIdRef.current && deleteSet.has(lastSelectedIdRef.current)) {
+          lastSelectedIdRef.current = null
+          setLastSelectedId(null)
+        }
+        showToast({
+          title: "已删除",
+          description:
+            idsToDelete.length > 1 ? `成功删除 ${idsToDelete.length} 个节点` : undefined,
+          variant: "success",
+        })
       } catch (error) {
         console.error("批量删除节点失败:", error)
-        showToast({ title: "删除失败", variant: "destructive" })
-      }
-      return
-    }
-
-    // 单个删除
-    const confirmed = await confirm({
-      title: "删除节点",
-      description: "确定要删除这个节点吗？",
-      variant: "destructive",
-    })
-    if (!confirmed) return
-
-    try {
-      await fetch(`/api/nodes?ids=${id}`, { method: "DELETE" })
-      setNodes((prev) => prev.filter((n) => n.id !== id))
-      // 从 groupNodeMapping 中移除该节点的所有记录
-      setGroupNodeMapping((prev) => {
-        const updated = { ...prev }
-        Object.keys(updated).forEach((groupId) => {
-          updated[groupId] = new Set(updated[groupId])
-          updated[groupId].delete(id)
+        showToast({
+          title: "删除失败",
+          description: error instanceof Error ? error.message : "删除节点失败",
+          variant: "destructive",
         })
-        return updated
-      })
-      setSelectedNodes((prev) => {
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
-      showToast({ title: "已删除", variant: "success" })
-    } catch (error) {
-      console.error("删除节点失败:", error)
-      showToast({ title: "删除失败", variant: "destructive" })
-    }
-  }
+      }
+    },
+    [confirm]
+  )
 
-  const handleSelectionChange = (selected: Set<string>, _lastSelected: string | null) => {
-    setSelectedNodes(selected)
-  }
+  const handleDeleteNode = useCallback(
+    async (id: string) => {
+      await handleBatchDeleteNodes([id])
+    },
+    [handleBatchDeleteNodes]
+  )
+
+  const handleSelectionChange = useCallback(
+    (selected: Set<string>, nextLastSelected: string | null) => {
+      lastSelectedIdRef.current = nextLastSelected
+      setLastSelectedId(nextLastSelected)
+      setSelectedNodes(selected)
+    },
+    []
+  )
 
   const toggleSelectionMode = () => {
-    setSelectionMode(!selectionMode)
+    setSelectionMode((prev) => !prev)
     setSelectedNodes(new Set())
+    lastSelectedIdRef.current = null
+    setLastSelectedId(null)
   }
 
   const handleTestNodes = useCallback(async (nodeIds: string[]) => {
-    setTestingNodes((prev) => new Set(Array.from(prev).concat(nodeIds)))
+    if (nodeIds.length === 0) return
+
+    const uniqueIds = Array.from(new Set(nodeIds))
+    const remainingIds = new Set(uniqueIds)
+
+    const adjustTestingCounts = (ids: string[], delta: number) => {
+      setTestingCounts((prev) => {
+        const next = new Map(prev)
+        for (const id of ids) {
+          const updated = (next.get(id) || 0) + delta
+          if (updated <= 0) next.delete(id)
+          else next.set(id, updated)
+        }
+        return next
+      })
+    }
+
+    adjustTestingCounts(uniqueIds, 1)
+
+    let totalSuccess = 0
+    let totalTested = 0
 
     try {
-      const res = await fetch("/api/nodes/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          nodeIds,
-          options: { concurrency: 5, timeout: 3000 },
-        }),
-      })
+      for (let i = 0; i < uniqueIds.length; i += TEST_BATCH_SIZE) {
+        const batchIds = uniqueIds.slice(i, i + TEST_BATCH_SIZE)
+        try {
+          const res = await fetch("/api/nodes/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              nodeIds: batchIds,
+              options: { concurrency: 5, timeout: 3000 },
+            }),
+          })
 
-      if (!res.ok) throw new Error("测试失败")
-
-      const data = await res.json()
-
-      // 更新连通性数据
-      setConnections((prev) => {
-        const updated = { ...prev }
-        data.results.forEach((result: { nodeId: string; connected: boolean; port: number }) => {
-          updated[result.nodeId] = {
-            connected: result.connected,
-            port: result.port,
+          if (!res.ok) {
+            throw new Error(await readErrorMessage(res, "测试失败"))
           }
-        })
-        return updated
-      })
 
-      // 统计结果
-      const successCount = data.results.filter((r: { connected: boolean }) => r.connected).length
-      const totalCount = data.results.length
+          const data = await res.json()
+          const results: Array<{ nodeId: string; connected: boolean; port: number }> = Array.isArray(data?.results)
+            ? data.results
+            : []
+
+          setConnections((prev) => {
+            const updated = { ...prev }
+            for (const result of results) {
+              if (result && typeof result.nodeId === "string") {
+                updated[result.nodeId] = {
+                  connected: Boolean(result.connected),
+                  port: typeof result.port === "number" ? result.port : 0,
+                }
+              }
+            }
+            return updated
+          })
+
+          totalSuccess += results.filter((r) => r.connected).length
+          totalTested += results.length
+        } finally {
+          batchIds.forEach((id) => remainingIds.delete(id))
+          adjustTestingCounts(batchIds, -1)
+        }
+      }
+
       showToast({
         title: "测试完成",
-        description: `${successCount}/${totalCount} 个节点连通`,
-        variant: successCount === totalCount ? "success" : "default",
+        description: `${totalSuccess}/${totalTested} 个节点连通`,
+        variant: totalTested > 0 && totalSuccess === totalTested ? "success" : "default",
       })
     } catch (error) {
       console.error("测试失败:", error)
-      showToast({ title: "测试失败", variant: "destructive" })
-    } finally {
-      setTestingNodes((prev) => {
-        const next = new Set(prev)
-        nodeIds.forEach((id) => next.delete(id))
-        return next
+      showToast({
+        title: "测试失败",
+        description: error instanceof Error ? error.message : "请稍后重试",
+        variant: "destructive",
       })
+    } finally {
+      if (remainingIds.size > 0) {
+        adjustTestingCounts(Array.from(remainingIds), -1)
+      }
     }
   }, [])
 
@@ -919,12 +990,6 @@ export default function NodesPage() {
     }))
   }
 
-  // 节点池只显示未分组的节点
-  const poolNodes = nodes.filter((n) => !n.groupId)
-  // 组显示通过 groupNodeMapping 记录的节点
-  const getGroupNodes = (groupId: string) =>
-    nodes.filter((n) => groupNodeMapping[groupId]?.has(n.id))
-
   const advancedParams = NODE_TYPE_PARAMS[newNode.type] || []
   const editAdvancedParams = NODE_TYPE_PARAMS[editNode.type] || []
 
@@ -937,29 +1002,30 @@ export default function NodesPage() {
   }
 
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
       <PageHeader
         title="节点管理"
         description={selectionMode ? "选择节点进行批量操作" : "管理代理节点，拖拽节点到分组中"}
       >
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {selectionMode ? (
-            <Button variant="outline" onClick={toggleSelectionMode}>
+            <Button type="button" variant="outline" onClick={toggleSelectionMode}>
               <Square className="h-4 w-4 mr-2" />
               取消选择
             </Button>
           ) : (
             <>
-              <Button onClick={() => setIsAddNodeOpen(true)}>
+              <Button type="button" onClick={() => setIsAddNodeOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />
                 添加节点
               </Button>
-              <Button variant="outline" onClick={() => setIsAddGroupOpen(true)}>
+              <Button type="button" variant="outline" onClick={() => setIsAddGroupOpen(true)}>
                 <FolderPlus className="h-4 w-4 mr-2" />
                 新建分组
               </Button>
               {nodes.length > 0 && (
                 <Button
+                  type="button"
                   variant="secondary"
                   onClick={() => handleTestNodes(nodes.map((n) => n.id))}
                   disabled={testingNodes.size > 0}
@@ -973,7 +1039,7 @@ export default function NodesPage() {
                 </Button>
               )}
               {nodes.length > 0 && (
-                <Button variant="outline" onClick={toggleSelectionMode}>
+                <Button type="button" variant="outline" onClick={toggleSelectionMode}>
                   <CheckSquare className="h-4 w-4 mr-2" />
                   选择
                 </Button>
@@ -987,12 +1053,14 @@ export default function NodesPage() {
         <NodePool
           nodes={poolNodes}
           onDeleteNode={handleDeleteNode}
+          onBatchDelete={handleBatchDeleteNodes}
           onEditNode={handleOpenEditNode}
           onTestNodes={handleTestNodes}
           connections={connections}
           testingNodes={testingNodes}
           selectionMode={selectionMode}
           selectedNodes={selectedNodes}
+          lastSelectedId={lastSelectedId}
           onSelectionChange={handleSelectionChange}
         />
 
@@ -1001,15 +1069,17 @@ export default function NodesPage() {
             <GroupCard
               key={group.id}
               group={group}
-              nodes={getGroupNodes(group.id)}
+              nodes={nodesByGroup.get(group.id) || []}
               onDeleteGroup={handleDeleteGroup}
               onDeleteNode={handleDeleteNode}
+              onBatchDelete={handleBatchDeleteNodes}
               onEditNode={handleOpenEditNode}
               onTestNodes={handleTestNodes}
               connections={connections}
               testingNodes={testingNodes}
               selectionMode={selectionMode}
               selectedNodes={selectedNodes}
+              lastSelectedId={lastSelectedId}
               onSelectionChange={handleSelectionChange}
             />
           ))}
@@ -1021,7 +1091,7 @@ export default function NodesPage() {
       </DragOverlay>
 
       {/* 新建分组对话框 */}
-      <Dialog open={isAddGroupOpen} onOpenChange={setIsAddGroupOpen}>
+      <Dialog open={isAddGroupOpen} onOpenChange={handleAddGroupOpenChange}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>新建分组</DialogTitle>
@@ -1031,27 +1101,27 @@ export default function NodesPage() {
               placeholder="分组名称"
               value={newGroupName}
               onChange={(e) => setNewGroupName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleAddGroup()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  handleAddGroup()
+                }
+              }}
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsAddGroupOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => handleAddGroupOpenChange(false)}>
               取消
             </Button>
-            <Button onClick={handleAddGroup}>创建</Button>
+            <Button type="button" onClick={handleAddGroup} disabled={isAddingGroup || !newGroupName.trim()}>
+              {isAddingGroup ? "创建中..." : "创建"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* 添加节点对话框 */}
-      <Dialog open={isAddNodeOpen} onOpenChange={(open) => {
-        setIsAddNodeOpen(open)
-        if (!open) {
-          setNewNode({ name: "", type: "vmess", server: "", port: "", groupId: "", params: {} })
-          setShowAdvanced(false)
-          setShowPreview(false)
-        }
-      }}>
+      <Dialog open={isAddNodeOpen} onOpenChange={handleAddNodeOpenChange}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>添加节点</DialogTitle>
@@ -1075,7 +1145,15 @@ export default function NodesPage() {
                   <Label htmlFor="node-type">类型</Label>
                   <Select
                     value={newNode.type}
-                    onValueChange={(value) => setNewNode((prev) => ({ ...prev, type: value as ProxyType, params: {} }))}
+                    onValueChange={(value) => {
+                      const nextType = value as ProxyType
+                      setNewNode((prev) => ({
+                        ...prev,
+                        type: nextType,
+                        params: nextType === prev.type ? prev.params : {},
+                        ...(nextType === "tailscale" && prev.type !== "tailscale" ? { server: "", port: "" } : {}),
+                      }))
+                    }}
                   >
                     <SelectTrigger id="node-type">
                       <SelectValue placeholder="选择类型" />
@@ -1136,6 +1214,7 @@ export default function NodesPage() {
             {/* 高级配置 */}
             <div className="border-t pt-4">
               <Button
+                type="button"
                 variant="ghost"
                 className="w-full justify-between h-auto py-2"
                 onClick={() => setShowAdvanced(!showAdvanced)}
@@ -1174,6 +1253,7 @@ export default function NodesPage() {
             {/* 预览 */}
             <div className="border-t pt-4">
               <Button
+                type="button"
                 variant="ghost"
                 className="w-full justify-between h-auto py-2"
                 onClick={() => {
@@ -1193,19 +1273,26 @@ export default function NodesPage() {
                   className="mt-3 w-full p-4 bg-zinc-950 rounded-lg text-xs text-zinc-300 font-mono whitespace-pre resize-none outline-none border border-zinc-800 focus:border-zinc-600"
                   rows={Math.max(6, yamlEditText.split("\n").length + 1)}
                   value={yamlEditText}
-                  onFocus={() => { yamlFocused.current = true }}
-                  onBlur={() => { yamlFocused.current = false }}
+                  onFocus={() => {
+                    yamlFocused.current = true
+                  }}
+                  onBlur={() => {
+                    yamlFocused.current = false
+                  }}
                   onChange={(e) => {
-                    setYamlEditText(e.target.value)
-                    const parsed = parseYamlToForm(e.target.value)
-                    setNewNode((prev) => ({
-                      ...prev,
-                      ...(parsed.name !== undefined && { name: parsed.name }),
-                      ...(parsed.type !== undefined && { type: parsed.type }),
-                      ...(parsed.server !== undefined && { server: parsed.server }),
-                      ...(parsed.port !== undefined && { port: parsed.port }),
-                      ...(parsed.params && { params: { ...prev.params, ...parsed.params } }),
-                    }))
+                    const text = e.target.value
+                    setYamlEditText(text)
+                    const parsed = parseYamlToForm(text)
+                    if (parsed) {
+                      setNewNode((prev) => ({
+                        ...prev,
+                        name: parsed.name ?? "",
+                        type: isValidProxyType(parsed.type) ? parsed.type : prev.type,
+                        server: parsed.server ?? "",
+                        port: parsed.port ?? "",
+                        params: parsed.params ?? {},
+                      }))
+                    }
                   }}
                   spellCheck={false}
                 />
@@ -1217,21 +1304,18 @@ export default function NodesPage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsAddNodeOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => handleAddNodeOpenChange(false)}>
               取消
             </Button>
-            <Button onClick={handleAddNode} disabled={!!yamlError}>添加</Button>
+            <Button type="button" onClick={handleAddNode} disabled={isAddingNode || !!yamlError}>
+              {isAddingNode ? "添加中..." : "添加"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* 编辑节点对话框 */}
-      <Dialog open={isEditNodeOpen} onOpenChange={(open) => {
-        setIsEditNodeOpen(open)
-        if (!open) {
-          setEditingNode(null)
-        }
-      }}>
+      <Dialog open={isEditNodeOpen} onOpenChange={handleEditNodeOpenChange}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>编辑节点</DialogTitle>
@@ -1255,7 +1339,16 @@ export default function NodesPage() {
                   <Label htmlFor="edit-node-type">类型</Label>
                   <Select
                     value={editNode.type}
-                    onValueChange={(value) => setEditNode((prev) => ({ ...prev, type: value as ProxyType, params: {} }))}
+                    onValueChange={(value) => {
+                      const nextType = value as ProxyType
+                      setEditNode((prev) => ({
+                        ...prev,
+                        type: nextType,
+                        // 切换协议时清空原协议专有字段
+                        params: nextType === prev.type ? prev.params : {},
+                        ...(nextType === "tailscale" && prev.type !== "tailscale" ? { server: "", port: "" } : {}),
+                      }))
+                    }}
                   >
                     <SelectTrigger id="edit-node-type">
                       <SelectValue placeholder="选择类型" />
@@ -1316,6 +1409,7 @@ export default function NodesPage() {
             {/* 高级配置 */}
             <div className="border-t pt-4">
               <Button
+                type="button"
                 variant="ghost"
                 className="w-full justify-between h-auto py-2"
                 onClick={() => setShowEditAdvanced(!showEditAdvanced)}
@@ -1354,6 +1448,7 @@ export default function NodesPage() {
             {/* 预览 */}
             <div className="border-t pt-4">
               <Button
+                type="button"
                 variant="ghost"
                 className="w-full justify-between h-auto py-2"
                 onClick={() => {
@@ -1373,19 +1468,26 @@ export default function NodesPage() {
                   className="mt-3 w-full p-4 bg-zinc-950 rounded-lg text-xs text-zinc-300 font-mono whitespace-pre resize-none outline-none border border-zinc-800 focus:border-zinc-600"
                   rows={Math.max(6, editYamlEditText.split("\n").length + 1)}
                   value={editYamlEditText}
-                  onFocus={() => { editYamlFocused.current = true }}
-                  onBlur={() => { editYamlFocused.current = false }}
+                  onFocus={() => {
+                    editYamlFocused.current = true
+                  }}
+                  onBlur={() => {
+                    editYamlFocused.current = false
+                  }}
                   onChange={(e) => {
-                    setEditYamlEditText(e.target.value)
-                    const parsed = parseYamlToForm(e.target.value)
-                    setEditNode((prev) => ({
-                      ...prev,
-                      ...(parsed.name !== undefined && { name: parsed.name }),
-                      ...(parsed.type !== undefined && { type: parsed.type }),
-                      ...(parsed.server !== undefined && { server: parsed.server }),
-                      ...(parsed.port !== undefined && { port: parsed.port }),
-                      ...(parsed.params && { params: { ...prev.params, ...parsed.params } }),
-                    }))
+                    const text = e.target.value
+                    setEditYamlEditText(text)
+                    const parsed = parseYamlToForm(text)
+                    if (parsed) {
+                      setEditNode((prev) => ({
+                        ...prev,
+                        name: parsed.name ?? "",
+                        type: isValidProxyType(parsed.type) ? parsed.type : prev.type,
+                        server: parsed.server ?? "",
+                        port: parsed.port ?? "",
+                        params: parsed.params ?? {},
+                      }))
+                    }
                   }}
                   spellCheck={false}
                 />
@@ -1397,10 +1499,12 @@ export default function NodesPage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsEditNodeOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => handleEditNodeOpenChange(false)}>
               取消
             </Button>
-            <Button onClick={handleEditNode} disabled={!!editYamlError}>保存</Button>
+            <Button type="button" onClick={handleEditNode} disabled={isSavingEdit || !!editYamlError}>
+              {isSavingEdit ? "保存中..." : "保存"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

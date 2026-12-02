@@ -1,7 +1,7 @@
 "use client"
 
 import { useDroppable } from "@dnd-kit/core"
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,24 +13,28 @@ import { NodeCard } from "./NodeCard"
 interface NodePoolProps {
   nodes: ProxyNode[]
   onDeleteNode?: (id: string) => void
+  onBatchDelete?: (ids: string[]) => void
   onEditNode?: (node: ProxyNode) => void
-  onTestNodes?: (ids: string[]) => void
+  onTestNodes?: (ids: string[]) => Promise<void> | void
   connections?: Record<string, { connected: boolean; port: number }>
   testingNodes?: Set<string>
   selectionMode?: boolean
   selectedNodes?: Set<string>
+  lastSelectedId?: string | null
   onSelectionChange?: (selected: Set<string>, lastSelected: string | null) => void
 }
 
 export function NodePool({
   nodes,
   onDeleteNode,
+  onBatchDelete,
   onEditNode,
   onTestNodes,
   connections = {},
   testingNodes = new Set(),
   selectionMode = false,
   selectedNodes = new Set(),
+  lastSelectedId = null,
   onSelectionChange,
 }: NodePoolProps) {
   const { setNodeRef, isOver } = useDroppable({
@@ -39,6 +43,11 @@ export function NodePool({
   })
 
   const [isBatchTesting, setIsBatchTesting] = useState(false)
+
+  const isContainerTesting = useMemo(
+    () => isBatchTesting || nodes.some((n) => testingNodes.has(n.id)),
+    [isBatchTesting, nodes, testingNodes]
+  )
 
   const handleBatchTest = useCallback(async () => {
     if (!onTestNodes || nodes.length === 0) return
@@ -51,59 +60,70 @@ export function NodePool({
     }
   }, [nodes, onTestNodes])
 
-  // 只统计本容器内被选中的节点，避免显示全局选择数
-  const selectedCount = nodes.reduce((c, n) => c + (selectedNodes.has(n.id) ? 1 : 0), 0)
+  // 只统计属于节点池的已选节点
+  const selectedIdsInPool = useMemo(
+    () => nodes.filter((n) => selectedNodes.has(n.id)).map((n) => n.id),
+    [nodes, selectedNodes]
+  )
+  const selectedCount = selectedIdsInPool.length
 
   const handleSelectAll = (checked: boolean) => {
     if (!onSelectionChange) return
-    // 全选/取消只增删本容器的节点，不影响其他容器已选中的
     const next = new Set(selectedNodes)
     if (checked) nodes.forEach((n) => next.add(n.id))
     else nodes.forEach((n) => next.delete(n.id))
     onSelectionChange(next, null)
   }
 
-  const handleSelect = useCallback((nodeId: string, shiftKey: boolean) => {
-    if (!onSelectionChange) return
+  const handleSelect = useCallback(
+    (nodeId: string, shiftKey: boolean) => {
+      if (!onSelectionChange) return
 
-    if (shiftKey && selectedNodes.size > 0) {
-      // Shift 多选：选择范围内的所有节点
-      const nodeIds = nodes.map((n) => n.id)
-      const lastSelected = Array.from(selectedNodes).pop()
-      const currentIndex = nodeIds.indexOf(nodeId)
-      const lastIndex = lastSelected ? nodeIds.indexOf(lastSelected) : -1
+      if (shiftKey && lastSelectedId) {
+        const nodeIds = nodes.map((n) => n.id)
+        const currentIndex = nodeIds.indexOf(nodeId)
+        const lastIndex = nodeIds.indexOf(lastSelectedId)
 
-      if (lastIndex >= 0 && currentIndex >= 0) {
-        const start = Math.min(lastIndex, currentIndex)
-        const end = Math.max(lastIndex, currentIndex)
-        const newSelected = new Set(selectedNodes)
-        for (let i = start; i <= end; i++) {
-          newSelected.add(nodeIds[i])
+        if (lastIndex >= 0 && currentIndex >= 0) {
+          const start = Math.min(lastIndex, currentIndex)
+          const end = Math.max(lastIndex, currentIndex)
+          const newSelected = new Set(selectedNodes)
+          for (let i = start; i <= end; i++) {
+            newSelected.add(nodeIds[i])
+          }
+          onSelectionChange(newSelected, nodeId)
+          return
         }
-        onSelectionChange(newSelected, nodeId)
-        return
       }
+
+      const newSelected = new Set(selectedNodes)
+      if (newSelected.has(nodeId)) {
+        newSelected.delete(nodeId)
+      } else {
+        newSelected.add(nodeId)
+      }
+      onSelectionChange(newSelected, nodeId)
+    },
+    [nodes, selectedNodes, lastSelectedId, onSelectionChange]
+  )
+
+  const handleBatchDelete = () => {
+    if (selectedIdsInPool.length === 0) return
+    if (onBatchDelete) {
+      onBatchDelete(selectedIdsInPool)
+      return
     }
-
-    // 普通选择
-    const newSelected = new Set(selectedNodes)
-    if (newSelected.has(nodeId)) {
-      newSelected.delete(nodeId)
-    } else {
-      newSelected.add(nodeId)
-    }
-    onSelectionChange(newSelected, nodeId)
-  }, [nodes, selectedNodes, onSelectionChange])
-
-  const handleBatchDelete = async () => {
-    if (!onDeleteNode || selectedNodes.size === 0) return
-
-    // 使用最后一个选中的节点来触发确认
-    const lastSelected = Array.from(selectedNodes).pop()
-    if (lastSelected) {
-      onDeleteNode(lastSelected)
+    if (onDeleteNode && selectedIdsInPool.length === 1) {
+      onDeleteNode(selectedIdsInPool[0])
     }
   }
+
+  const handleSingleTest = useCallback(
+    (id: string) => {
+      onTestNodes?.([id])
+    },
+    [onTestNodes]
+  )
 
   return (
     <div
@@ -127,6 +147,7 @@ export function NodePool({
             <div className="flex items-center gap-2">
               <Checkbox
                 checked={selectedCount === nodes.length && nodes.length > 0}
+                aria-label="全选节点池节点"
                 onChange={(e) => handleSelectAll(e.target.checked)}
               />
               <span className="text-sm text-muted-foreground">
@@ -134,6 +155,7 @@ export function NodePool({
               </span>
               {selectedCount > 0 && (
                 <Button
+                  type="button"
                   variant="destructive"
                   size="sm"
                   onClick={handleBatchDelete}
@@ -148,12 +170,13 @@ export function NodePool({
               <Badge variant="outline">{nodes.length} 节点</Badge>
               {onTestNodes && nodes.length > 0 && (
                 <Button
+                  type="button"
                   variant="outline"
                   size="sm"
                   onClick={handleBatchTest}
-                  disabled={isBatchTesting || testingNodes.size > 0}
+                  disabled={isContainerTesting}
                 >
-                  {isBatchTesting || testingNodes.size > 0 ? (
+                  {isContainerTesting ? (
                     <Loader2 className="h-4 w-4 mr-1 animate-spin" />
                   ) : (
                     <Wifi className="h-4 w-4 mr-1" />
@@ -185,7 +208,7 @@ export function NodePool({
                 connected={connections[node.id]?.connected}
                 testPort={connections[node.id]?.port}
                 isTesting={testingNodes.has(node.id)}
-                onTest={selectionMode ? undefined : onTestNodes ? (id) => onTestNodes([id]) : undefined}
+                onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
                 selectable={selectionMode}
                 selected={selectedNodes.has(node.id)}
                 onSelect={handleSelect}

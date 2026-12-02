@@ -1,5 +1,6 @@
 "use client"
 
+import { memo, useRef } from "react"
 import { useDraggable } from "@dnd-kit/core"
 import { CSS } from "@dnd-kit/utilities"
 import { cn } from "@/lib/utils"
@@ -36,9 +37,12 @@ interface NodeCardProps {
 
 const typeColors: Record<string, string> = {
   ss: "bg-blue-500/20 text-blue-400",
+  ssr: "bg-violet-500/20 text-violet-400",
   vmess: "bg-green-500/20 text-green-400",
   vless: "bg-emerald-500/20 text-emerald-400",
   trojan: "bg-purple-500/20 text-purple-400",
+  socks5: "bg-pink-500/20 text-pink-400",
+  http: "bg-slate-500/20 text-slate-400",
   hysteria: "bg-orange-500/20 text-orange-400",
   hysteria2: "bg-amber-500/20 text-amber-400",
   anytls: "bg-cyan-500/20 text-cyan-400",
@@ -48,7 +52,7 @@ const typeColors: Record<string, string> = {
   "gost-relay": "bg-rose-500/20 text-rose-400",
 }
 
-export function NodeCard({
+export const NodeCard = memo(function NodeCard({
   node,
   onDelete,
   onEdit,
@@ -64,24 +68,42 @@ export function NodeCard({
     id: node.id,
     data: { node },
   })
+  const shiftKeyRef = useRef(false)
 
   const style = {
     transform: CSS.Translate.toString(transform),
   }
 
   // 确定显示状态
-  let status: 'connected' | 'disconnected' | 'testing' = 'testing'
+  let status: "connected" | "disconnected" | "testing" = "testing"
   if (isTesting) {
-    status = 'testing'
+    status = "testing"
   } else if (connected !== undefined && connected !== null) {
-    status = connected ? 'connected' : 'disconnected'
+    status = connected ? "connected" : "disconnected"
   }
 
   const statusColor = CONNECTION_STATUS_COLORS[status]
   const statusBgColor = CONNECTION_STATUS_BG_COLORS[status]
 
-  // 显示的端口号
+  // 显示的端口号与节点地址（兼容 Tailscale 无 host/port 场景）
   const displayPort = testPort || node.port
+  const tailscaleHostname =
+    typeof node.config?.hostname === "string" && node.config.hostname.trim()
+      ? node.config.hostname.trim()
+      : ""
+  const displayEndpoint = node.server
+    ? displayPort > 0
+      ? `${node.server}:${displayPort}`
+      : node.server
+    : node.type === "tailscale"
+      ? tailscaleHostname
+        ? `Tailscale (${tailscaleHostname})`
+        : "Tailscale 节点"
+      : displayPort > 0
+        ? `:${displayPort}`
+        : "-"
+
+  const showStatusBadge = isTesting || (connected !== undefined && connected !== null)
 
   return (
     <div
@@ -94,21 +116,29 @@ export function NodeCard({
       )}
     >
       {selectable && onSelect ? (
-        <div
-          className="relative"
+        <Checkbox
+          checked={selected}
+          aria-label={`选择节点 ${node.name}`}
           onMouseDown={(e) => {
             e.stopPropagation()
-            onSelect(node.id, e.shiftKey)
+            shiftKeyRef.current = e.shiftKey
           }}
-        >
-          <Checkbox
-            checked={selected}
-            readOnly
-            className="h-4 w-4 pointer-events-none"
-          />
-        </div>
+          onKeyDown={(e) => {
+            shiftKeyRef.current = e.shiftKey
+          }}
+          onClick={(e) => {
+            e.stopPropagation()
+          }}
+          onChange={() => {
+            const isShift = shiftKeyRef.current
+            shiftKeyRef.current = false
+            onSelect(node.id, isShift)
+          }}
+        />
       ) : (
         <button
+          type="button"
+          aria-label={`拖拽节点 ${node.name}`}
           {...attributes}
           {...listeners}
           className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground"
@@ -117,17 +147,17 @@ export function NodeCard({
         </button>
       )}
 
-      <Server className="h-4 w-4 text-muted-foreground" />
+      <Server className="h-4 w-4 shrink-0 text-muted-foreground" />
 
       <div className="flex-1 min-w-0">
         <p className="font-medium truncate text-sm">{node.name}</p>
         <p className="text-xs text-muted-foreground truncate">
-          {node.server}:{displayPort}
+          {displayEndpoint}
         </p>
       </div>
 
       {/* 连通性状态显示 */}
-      {connected !== undefined && (
+      {showStatusBadge && (
         <div
           className={cn(
             "flex items-center gap-1 px-2 py-1 rounded-md text-xs font-mono min-w-[70px] justify-center",
@@ -142,13 +172,13 @@ export function NodeCard({
           ) : (
             <WifiOff className="h-3 w-3" />
           )}
-          <span>{connected ? '正常' : '失败'}</span>
+          <span>{isTesting ? "测试中" : connected ? "正常" : "失败"}</span>
         </div>
       )}
 
       <Badge
         variant="secondary"
-        className={cn("text-xs", typeColors[node.type] || "bg-gray-500/20 text-gray-400")}
+        className={cn("text-xs shrink-0", typeColors[node.type] || "bg-gray-500/20 text-gray-400")}
       >
         {node.type.toUpperCase()}
       </Badge>
@@ -156,8 +186,10 @@ export function NodeCard({
       {/* 测试按钮 */}
       {onTest && (
         <Button
+          type="button"
           variant="ghost"
           size="icon"
+          aria-label={`测试节点 ${node.name}`}
           className="h-8 w-8 text-muted-foreground hover:text-primary"
           onClick={(e) => {
             e.stopPropagation()
@@ -175,8 +207,10 @@ export function NodeCard({
 
       {onEdit && (
         <Button
+          type="button"
           variant="ghost"
           size="icon"
+          aria-label={`编辑节点 ${node.name}`}
           className="h-8 w-8 text-muted-foreground hover:text-primary"
           onClick={(e) => {
             e.stopPropagation()
@@ -189,8 +223,10 @@ export function NodeCard({
 
       {onDelete && (
         <Button
+          type="button"
           variant="ghost"
           size="icon"
+          aria-label={`删除节点 ${node.name}`}
           className="h-8 w-8 text-muted-foreground hover:text-destructive"
           onClick={(e) => {
             e.stopPropagation()
@@ -202,4 +238,4 @@ export function NodeCard({
       )}
     </div>
   )
-}
+})

@@ -4,6 +4,7 @@ import "./globals.css"
 import { ToastProvider } from "@/components/layout/ToastProvider"
 import { ConfirmProvider } from "@/components/layout/ConfirmProvider"
 import { AuthProvider } from "@/contexts/AuthContext"
+import { ThemeSync } from "@/hooks/use-theme"
 
 // Modern Professional font pairing
 const poppins = Poppins({ 
@@ -47,12 +48,17 @@ export default function RootLayout({
                     var parsed = JSON.parse(stored);
                     theme = parsed.state?.theme || 'system';
                   }
+                  if (theme !== 'light' && theme !== 'dark' && theme !== 'system') {
+                    theme = 'system';
+                  }
                   if (theme === 'system') {
                     theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
                   }
+                  document.documentElement.classList.remove('light', 'dark');
                   document.documentElement.classList.add(theme);
                 } catch (e) {
                   var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+                  document.documentElement.classList.remove('light', 'dark');
                   document.documentElement.classList.add(prefersDark ? 'dark' : 'light');
                 }
               })();
@@ -62,6 +68,7 @@ export default function RootLayout({
       </head>
       <body className={`${inter.className} min-h-screen bg-background`}>
         <AuthProvider>
+          <ThemeSync />
           <div className="fixed inset-0 z-[-1] bg-dot-pattern opacity-50 pointer-events-none" />
           {children}
           <ToastProvider />

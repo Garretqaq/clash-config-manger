@@ -11,12 +11,18 @@ interface ToastProps {
 }
 
 function Toast({ title, description, variant = "default", onClose }: ToastProps) {
+  const onCloseRef = React.useRef(onClose)
+
+  React.useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+
   React.useEffect(() => {
     const timer = setTimeout(() => {
-      onClose?.()
+      onCloseRef.current?.()
     }, 3000)
     return () => clearTimeout(timer)
-  }, [onClose])
+  }, [])
 
   const variants = {
     default: "bg-background text-foreground border",
@@ -26,8 +32,10 @@ function Toast({ title, description, variant = "default", onClose }: ToastProps)
 
   return (
     <div
+      role={variant === "destructive" ? "alert" : "status"}
+      aria-live={variant === "destructive" ? "assertive" : "polite"}
       className={cn(
-        "fixed bottom-6 right-6 z-50 w-80 rounded-lg p-4 shadow-lg animate-in slide-in-from-bottom-4 fade-in duration-300",
+        "pointer-events-auto w-80 max-w-full rounded-lg p-4 shadow-lg animate-in duration-300",
         variants[variant]
       )}
     >
@@ -38,9 +46,10 @@ function Toast({ title, description, variant = "default", onClose }: ToastProps)
 }
 
 // Toast 管理器
+let nextToastId = 0
 let toastCallback: ((props: ToastProps) => void) | null = null
 
-export function setToastCallback(callback: (props: ToastProps) => void) {
+export function setToastCallback(callback: ((props: ToastProps) => void) | null) {
   toastCallback = callback
 }
 
@@ -52,25 +61,35 @@ export function ToastContainer() {
   const [toasts, setToasts] = React.useState<Array<ToastProps & { id: number }>>([])
 
   React.useEffect(() => {
-    setToastCallback((props) => {
-      const id = Date.now()
+    const handler = (props: ToastProps) => {
+      const id = ++nextToastId
       setToasts((prev) => [...prev, { ...props, id }])
-    })
+    }
+    setToastCallback(handler)
+    return () => {
+      if (toastCallback === handler) {
+        toastCallback = null
+      }
+    }
   }, [])
 
-  const removeToast = (id: number) => {
+  const removeToast = React.useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id))
-  }
+  }, [])
+
+  if (toasts.length === 0) return null
 
   return (
-    <>
+    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-[70] flex flex-col gap-2 pointer-events-none max-w-[calc(100vw-2rem)]">
       {toasts.map((toast) => (
         <Toast
           key={toast.id}
-          {...toast}
+          title={toast.title}
+          description={toast.description}
+          variant={toast.variant}
           onClose={() => removeToast(toast.id)}
         />
       ))}
-    </>
+    </div>
   )
 }
