@@ -52,8 +52,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-# 安装运行时所需 OpenSSL 与兼容库（移除编译期 openssl-dev）
-RUN apk add --no-cache openssl libc6-compat
+# 安装运行时所需 OpenSSL、兼容库与 su-exec（entrypoint 降权用）
+RUN apk add --no-cache openssl libc6-compat su-exec
 
 # 创建非 root 运行用户与用户组
 RUN addgroup -g 1001 -S nodejs && \
@@ -72,7 +72,7 @@ COPY --from=prisma /app/prisma ./prisma
 COPY --from=prisma /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=prisma /app/node_modules/@prisma ./node_modules/@prisma
 
-# 启动脚本：先按运行期配置同步数据库表结构，再启动应用
+# 启动脚本：修正挂载目录属主、降权到 nextjs，再按运行期配置同步表结构并启动应用
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 # Prisma CLI 在执行 generate / db push 前会校验自身安装目录与引擎目录是否可写，
 # 不可写时直接报 "Can't write to /app/node_modules/prisma" 退出；
@@ -81,8 +81,8 @@ RUN chmod +x ./docker-entrypoint.sh && \
     mkdir -p /app/data /home/nextjs && \
     chown -R nextjs:nodejs /app/data /app/prisma /home/nextjs /app/node_modules/prisma /app/node_modules/.prisma /app/node_modules/@prisma
 
-# 切换到非 root 用户
-USER nextjs
+# 不在此处切换用户：entrypoint 需要以 root 修正绑定挂载的 /app/data 属主，
+# 随后通过 su-exec 降权到 nextjs 运行应用（构建镜像仍用 Dockerfile 默认 root 即可）
 
 # 暴露端口
 EXPOSE 3000

@@ -1,6 +1,20 @@
 #!/bin/sh
 set -e
 
+# 以 root 启动时（默认）：绑定挂载会覆盖镜像内 /app/data 的属主设置，
+# 这里先修正属主，再降权到 nextjs 重新执行本脚本，避免 SQLite 报
+# "attempt to write a readonly database"。
+# 若容器被指定了非 root 用户（例如 compose 里的 user:），则直接走下面的流程。
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p /app/data
+  if ! chown -R nextjs:nodejs /app/data; then
+    echo "[entrypoint] 警告：无法修改 /app/data 属主，数据库可能写入失败" >&2
+  fi
+  # su-exec 不会重置环境变量，HOME 保持为 /root 会让 Prisma 缓存目录不可写
+  export HOME=/home/nextjs
+  exec su-exec nextjs:nodejs "$0" "$@"
+fi
+
 # 容器启动时自动同步数据库表结构（prisma db push 只增列/建表，不动存量数据）
 # config.json 由 /setup 初始化向导生成；未初始化时跳过迁移直接启动
 if [ -f /app/data/config.json ]; then

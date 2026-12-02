@@ -96,7 +96,9 @@ docker restart clash-config-manage    # 重启
 docker rm -f clash-config-manage      # 删除容器（数据目录保留）
 ```
 
-容器以 root 运行并写入 `/app/data`，若宿主机目录报权限错误：`chmod 777 ./clash-data`。
+容器以 root 启动，entrypoint 会先把 `./clash-data` 的属主修正为容器内运行用户（uid/gid 1001），再降权到非 root 用户 `nextjs` 运行应用；因此宿主机目录原本由谁创建都不影响写入。若仍报权限错误，检查该目录是否被挂载为只读（`ro`）。
+
+容器内 `nextjs` 用户的 uid/gid 均为 `1001`，如需在宿主机上手动授权：`sudo chown -R 1001:1001 ./clash-data`。
 
 > `-v ./clash-data:...` 这种相对路径写法需要 Docker 23+。老版本请写绝对路径，例如 `-v /root/app/clash-data:/app/data`。
 
