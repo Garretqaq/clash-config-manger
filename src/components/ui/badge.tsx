@@ -2,18 +2,23 @@ import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
+/*
+ * 徽标只承担"分类"和"状态"两种语义：
+ * - 分类用 mono / outline（协议名、分组数），靠字距而不是靠颜色区分；
+ * - 状态用 success / warning / destructive 的柔和底色，一眼能扫。
+ */
 const badgeVariants = cva(
-  "inline-flex items-center rounded-md border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2",
+  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap",
   {
     variants: {
       variant: {
-        default:
-          "border-transparent bg-primary text-primary-foreground shadow hover:bg-primary/80",
-        secondary:
-          "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        destructive:
-          "border-transparent bg-destructive text-destructive-foreground shadow hover:bg-destructive/80",
-        outline: "text-foreground",
+        default: "border-transparent bg-primary/10 text-primary",
+        secondary: "border-transparent bg-muted text-muted-foreground",
+        outline: "border-border bg-card text-muted-foreground",
+        mono: "border-border bg-muted/60 font-mono uppercase tracking-[0.04em] text-muted-foreground",
+        success: "border-transparent bg-success-soft",
+        warning: "border-transparent bg-warning-soft",
+        destructive: "border-transparent bg-destructive-soft",
       },
     },
     defaultVariants: {
@@ -23,12 +28,12 @@ const badgeVariants = cva(
 )
 
 export interface BadgeProps
-  extends React.HTMLAttributes<HTMLDivElement>,
+  extends React.HTMLAttributes<HTMLSpanElement>,
     VariantProps<typeof badgeVariants> {}
 
 function Badge({ className, variant, ...props }: BadgeProps) {
   return (
-    <div className={cn(badgeVariants({ variant }), className)} {...props} />
+    <span className={cn(badgeVariants({ variant }), className)} {...props} />
   )
 }
 

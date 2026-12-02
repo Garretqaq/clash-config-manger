@@ -4,11 +4,19 @@ import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { EmptyState, ErrorState, PageLoading } from "@/components/ui/states"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
@@ -24,7 +32,7 @@ import {
   Share2,
   Plus,
   Loader2,
-  AlertCircle,
+  MoreHorizontal,
 } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
@@ -201,34 +209,19 @@ export default function GeneratedConfigsPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-[50vh]">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
+    return <PageLoading />
   }
 
   if (loadError) {
     return (
       <>
         <PageHeader title="配置管理" description="管理所有已生成的配置文件">
-          <Button type="button" onClick={() => router.push("/configs")}>
-            <Plus className="h-4 w-4 mr-2" />
+          <Button size="sm" onClick={() => router.push("/configs")}>
+            <Plus />
             新建配置
           </Button>
         </PageHeader>
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center h-64 text-center space-y-4">
-            <AlertCircle className="h-10 w-10 text-destructive" />
-            <div>
-              <p className="font-medium">加载失败</p>
-              <p className="text-sm text-muted-foreground mt-1">{loadError}</p>
-            </div>
-            <Button type="button" onClick={handleRetry}>
-              重试
-            </Button>
-          </CardContent>
-        </Card>
+        <ErrorState title="加载失败" description={loadError} onRetry={handleRetry} />
       </>
     )
   }
@@ -236,139 +229,127 @@ export default function GeneratedConfigsPage() {
   return (
     <>
       <PageHeader title="配置管理" description="管理所有已生成的配置文件">
-        <Button type="button" onClick={() => router.push("/configs")}>
-          <Plus className="h-4 w-4 mr-2" />
+        <Button size="sm" onClick={() => router.push("/configs")}>
+          <Plus />
           新建配置
         </Button>
       </PageHeader>
 
       {configs.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center h-64 text-muted-foreground">
-            <FileCode2 className="h-12 w-12 mb-4 opacity-50" />
-            <p>暂无已保存的配置</p>
-            <p className="text-sm mt-1">点击下方按钮前往配置生成页面创建配置</p>
-            <Button type="button" className="mt-4" onClick={() => router.push("/configs")}>
-              <Plus className="h-4 w-4 mr-2" />
+        <EmptyState
+          icon={FileCode2}
+          title="暂无已保存的配置"
+          description="前往「配置生成」选择模板、拖入节点，即可生成第一份配置文件"
+          action={
+            <Button size="sm" onClick={() => router.push("/configs")}>
+              <Plus />
               新建配置
             </Button>
-          </CardContent>
-        </Card>
+          }
+        />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {configs.map((config) => (
-            <Card key={config.id} className="hover:border-primary/50 transition-colors">
-              <CardHeader className="pb-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FileCode2 className="h-5 w-5 text-primary shrink-0" />
-                    <CardTitle className="text-lg truncate">{config.name}</CardTitle>
-                  </div>
-                  <span className="text-xs text-muted-foreground shrink-0">
-                    {formatDate(config.createdAt) || "-"}
-                  </span>
+            <div key={config.id} className="flex flex-col rounded-lg border bg-card shadow-soft">
+              <div className="flex items-start justify-between gap-2 p-5 pb-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <FileCode2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <h3 className="truncate text-[13px] font-semibold text-foreground">{config.name}</h3>
                 </div>
-                <CardDescription>
-                  节点映射: {Object.keys(config.nodeMapping || {}).length} 个分组
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <pre className="text-xs text-muted-foreground bg-muted/50 p-3 rounded-lg overflow-hidden max-h-24 mb-4">
-                  {config.content.slice(0, 150)}...
-                </pre>
-                <div className="flex flex-wrap gap-2">
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                  {formatDate(config.createdAt) || "—"}
+                </span>
+              </div>
+
+              <p className="px-5 pb-2.5 text-[12px] text-muted-foreground">
+                {Object.keys(config.nodeMapping || {}).length} 个分组
+              </p>
+
+              <pre className="mx-5 mb-4 max-h-24 flex-1 overflow-hidden rounded-md border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                {config.content.slice(0, 150)}
+              </pre>
+
+              <div className="flex items-center gap-1 border-t px-2.5 py-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    if (previewCopyTimerRef.current) clearTimeout(previewCopyTimerRef.current)
+                    setPreviewCopied(false)
+                    setPreviewConfig(config)
+                  }}
+                >
+                  <Eye />
+                  预览
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => router.push(`/configs/edit/${encodeURIComponent(config.id)}`)}
+                >
+                  <Pencil />
+                  编辑
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleExport(config.content, config.name)}
+                >
+                  <Download />
+                  导出
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShareConfig({ id: config.id, name: config.name, content: config.content })}
+                >
+                  <Share2 />
+                  分享
+                </Button>
+
+                <div className="ml-auto flex items-center gap-0.5">
                   <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => {
-                      if (previewCopyTimerRef.current) clearTimeout(previewCopyTimerRef.current)
-                      setPreviewCopied(false)
-                      setPreviewConfig(config)
-                    }}
-                  >
-                    <Eye className="h-3 w-3 mr-1" />
-                    预览
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => router.push(`/configs/edit/${encodeURIComponent(config.id)}`)}
-                  >
-                    <Pencil className="h-3 w-3 mr-1" />
-                    编辑
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => handleExport(config.content, config.name)}
-                  >
-                    <Download className="h-3 w-3 mr-1" />
-                    导出
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => setShareConfig({ id: config.id, name: config.name, content: config.content })}
-                  >
-                    <Share2 className="h-3 w-3 mr-1" />
-                    分享
-                  </Button>
-                  <Button
-                    type="button"
                     variant="ghost"
-                    size="icon"
+                    size="icon-sm"
                     onClick={() => handleCopy(config.content, config.id)}
                     title="复制配置内容"
                     aria-label="复制配置内容"
                   >
                     {copiedId === config.id ? (
-                      <Check className="h-3 w-3 text-green-500" />
+                      <Check className="h-3.5 w-3.5 text-[hsl(var(--success))]" />
                     ) : (
-                      <Copy className="h-3 w-3" />
+                      <Copy />
                     )}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    disabled={duplicatingId === config.id}
-                    onClick={() => handleDuplicate(config.id)}
-                    title="复制为新配置"
-                    aria-label="复制为新配置"
-                  >
-                    {duplicatingId === config.id ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <CopyPlus className="h-3 w-3" />
-                    )}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    disabled={deletingId === config.id}
-                    className="text-muted-foreground hover:text-destructive"
-                    onClick={() => handleDelete(config.id)}
-                    title="删除配置"
-                    aria-label="删除配置"
-                  >
-                    {deletingId === config.id ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3 w-3" />
-                    )}
-                  </Button>
+
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon-sm" aria-label={`${config.name} 的更多操作`}>
+                        <MoreHorizontal />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-40">
+                      <DropdownMenuItem
+                        disabled={duplicatingId === config.id}
+                        onSelect={() => handleDuplicate(config.id)}
+                      >
+                        <CopyPlus className="h-3.5 w-3.5" />
+                        复制为新配置
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        disabled={deletingId === config.id}
+                        className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                        onSelect={() => handleDelete(config.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除配置
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
-              </CardContent>
-            </Card>
+              </div>
+            </div>
           ))}
         </div>
       )}
@@ -384,30 +365,31 @@ export default function GeneratedConfigsPage() {
           }
         }}
       >
-        <DialogContent className="max-w-4xl max-h-[80vh]">
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <div className="flex items-center justify-between pr-8">
-              <DialogTitle>{previewConfig?.name}</DialogTitle>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handlePreviewCopy}
-              >
-                {previewCopied ? (
-                  <Check className="h-4 w-4 mr-1 text-green-500" />
-                ) : (
-                  <Copy className="h-4 w-4 mr-1" />
-                )}
-                复制
-              </Button>
-            </div>
+            <DialogTitle className="pr-24">{previewConfig?.name}</DialogTitle>
+            <DialogDescription>生成的 YAML 配置内容</DialogDescription>
           </DialogHeader>
-          <ScrollArea className="h-[60vh] rounded-lg border">
-            <pre className="p-4 text-sm font-mono whitespace-pre-wrap">
-              {previewConfig?.content}
-            </pre>
-          </ScrollArea>
+          <div className="relative">
+            <Button
+              variant="outline"
+              size="sm"
+              className="absolute right-2 top-2 z-10 bg-card"
+              onClick={handlePreviewCopy}
+            >
+              {previewCopied ? (
+                <Check className="h-3.5 w-3.5 text-[hsl(var(--success))]" />
+              ) : (
+                <Copy />
+              )}
+              复制
+            </Button>
+            <ScrollArea className="h-[60vh] rounded-md border bg-muted/30">
+              <pre className="p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap">
+                {previewConfig?.content}
+              </pre>
+            </ScrollArea>
+          </div>
         </DialogContent>
       </Dialog>
 

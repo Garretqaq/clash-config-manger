@@ -46,10 +46,12 @@ export default async function SharePage({ params, searchParams }: PageProps) {
   // 未找到或 token 校验失败统一展示模糊错误卡片，避免泄漏分享是否存在
   if (!shareLink || !isValidToken) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/50 px-4">
-        <div className="text-center p-8 max-w-md rounded-lg border bg-card shadow-sm">
-          <h1 className="text-2xl font-bold text-destructive mb-2">无法访问此分享配置</h1>
-          <p className="text-muted-foreground">链接不存在或访问令牌无效</p>
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="w-full max-w-[380px] rounded-lg border bg-card p-6 text-center shadow-elevated">
+          <h1 className="text-[15px] font-semibold text-foreground">无法访问此分享</h1>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+            链接不存在，或访问令牌无效
+          </p>
         </div>
       </div>
     )
@@ -57,10 +59,12 @@ export default async function SharePage({ params, searchParams }: PageProps) {
 
   if (shareLink.expiresAt && new Date() > shareLink.expiresAt) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/50 px-4">
-        <div className="text-center p-8 max-w-md rounded-lg border bg-card shadow-sm">
-          <h1 className="text-2xl font-bold text-destructive mb-2">链接已过期</h1>
-          <p className="text-muted-foreground">此分享链接已过期，无法继续访问</p>
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="w-full max-w-[380px] rounded-lg border bg-card p-6 text-center shadow-elevated">
+          <h1 className="text-[15px] font-semibold text-foreground">链接已过期</h1>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+            此分享链接已过期，无法继续访问
+          </p>
         </div>
       </div>
     )

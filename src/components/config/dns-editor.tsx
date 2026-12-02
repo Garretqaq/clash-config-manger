@@ -140,31 +140,39 @@ export function DnsEditor({
 
   return (
     <Card>
-      <CardHeader className="pb-3 cursor-pointer select-none" onClick={() => setExpanded((v) => !v)}>
-        <CardTitle className="text-base flex items-center gap-2">
-          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          <Globe className="h-4 w-4 text-primary" />
-          DNS 配置
-          <Badge variant="secondary" className="ml-1">
-            {!configured ? "未配置" : serialized.enable === true ? "已启用" : "未启用"}
-          </Badge>
-        </CardTitle>
-      </CardHeader>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex w-full items-center gap-2 px-4 py-3 text-left"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        )}
+        <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="text-[13px] font-semibold text-foreground">DNS</span>
+        <Badge variant={!configured ? "secondary" : serialized.enable === true ? "success" : "outline"}>
+          {!configured ? "未配置" : serialized.enable === true ? "已启用" : "未启用"}
+        </Badge>
+        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">增强模式、Fake-IP 与回退策略</span>
+      </button>
       {expanded && (
-        <CardContent className="space-y-3">
+        <CardContent className="space-y-3 px-4 pb-4">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-              <Checkbox checked={dns.enable === true} onChange={(e) => set("enable", e.target.checked)} />
+            <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+              <Checkbox checked={dns.enable === true} onCheckedChange={(checked) => set("enable", checked === true)} />
               enable
             </label>
-            <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-              <Checkbox checked={dns.ipv6 === true} onChange={(e) => set("ipv6", e.target.checked)} />
+            <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+              <Checkbox checked={dns.ipv6 === true} onCheckedChange={(checked) => set("ipv6", checked === true)} />
               ipv6
             </label>
-            <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+            <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
               <Checkbox
                 checked={dns["use-hosts"] === true}
-                onChange={(e) => set("use-hosts", e.target.checked)}
+                onCheckedChange={(checked) => set("use-hosts", checked === true)}
               />
               use-hosts
             </label>
@@ -172,9 +180,9 @@ export function DnsEditor({
 
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">enhanced-mode</Label>
+              <Label className="font-mono text-[11px] text-muted-foreground">enhanced-mode</Label>
               <select
-                className="flex h-9 w-full rounded-md border border-input bg-background text-foreground px-2 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+                className="flex h-8 w-full rounded-md border border-input bg-card px-2 font-mono text-[11px] text-foreground shadow-sm transition-colors hover:border-foreground/20 focus:border-primary/60 focus:outline-none focus:ring-2 focus:ring-ring/25"
                 value={enhancedMode}
                 onChange={(e) => set("enhanced-mode", e.target.value)}
               >
@@ -188,7 +196,7 @@ export function DnsEditor({
                 ))}
               </select>
               {isUnknownEnhancedMode && (
-                <p className="text-xs text-destructive flex items-start gap-1">
+                <p className="flex items-start gap-1 text-[11px] leading-relaxed text-destructive">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span>
                     当前值「{enhancedMode}」不在后端校验白名单（{ENHANCED_MODES.join(" / ")}）内，保存时将被拦截，请改选支持的值或清空。
@@ -197,7 +205,7 @@ export function DnsEditor({
               )}
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">fake-ip-range</Label>
+              <Label className="font-mono text-[11px] text-muted-foreground">fake-ip-range</Label>
               <Input
                 className="font-mono text-xs"
                 value={typeof dns["fake-ip-range"] === "string" ? dns["fake-ip-range"] : ""}
@@ -209,7 +217,7 @@ export function DnsEditor({
 
           <div className="grid gap-2 md:grid-cols-3">
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">default-nameserver</Label>
+              <Label className="font-mono text-[11px] text-muted-foreground">default-nameserver</Label>
               <DnsListTextarea
                 key={`default-nameserver-${resetEpoch}`}
                 value={dns["default-nameserver"]}
@@ -218,7 +226,7 @@ export function DnsEditor({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">nameserver</Label>
+              <Label className="font-mono text-[11px] text-muted-foreground">nameserver</Label>
               <DnsListTextarea
                 key={`nameserver-${resetEpoch}`}
                 value={dns.nameserver}
@@ -227,7 +235,7 @@ export function DnsEditor({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">fallback</Label>
+              <Label className="font-mono text-[11px] text-muted-foreground">fallback</Label>
               <DnsListTextarea
                 key={`fallback-${resetEpoch}`}
                 value={dns.fallback}
@@ -240,16 +248,16 @@ export function DnsEditor({
           <div className="rounded-lg border p-2 space-y-2">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <span className="text-xs font-medium text-muted-foreground">fallback-filter</span>
-              <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+              <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
                 <Checkbox
                   checked={fallbackFilter.geoip === true}
-                  onChange={(e) => setFallbackFilter({ geoip: e.target.checked })}
+                  onCheckedChange={(checked) => setFallbackFilter({ geoip: checked === true })}
                 />
                 geoip
               </label>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">ipcidr（每行一条）</Label>
+              <Label className="font-mono text-[11px] text-muted-foreground">ipcidr（每行一条）</Label>
               <DnsListTextarea
                 key={`ipcidr-${resetEpoch}`}
                 value={fallbackFilter.ipcidr}
@@ -275,7 +283,7 @@ export function DnsEditor({
                 onChange(applyPreset(dns))
               }}
             >
-              <Wand2 className="h-4 w-4 mr-2" />
+              <Wand2 className="h-3.5 w-3.5" />
               填入推荐配置
             </Button>
             <Button
@@ -289,7 +297,7 @@ export function DnsEditor({
               }}
               disabled={!configured}
             >
-              <X className="h-4 w-4 mr-2" />
+              <X className="h-3.5 w-3.5" />
               清空
             </Button>
           </div>

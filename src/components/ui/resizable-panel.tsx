@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
-import { GripHorizontal } from "lucide-react"
 
 interface ResizablePanelProps {
   width: number
@@ -95,11 +94,11 @@ export function ResizablePanel({
         aria-valuenow={width}
         tabIndex={0}
         className={cn(
-          "absolute right-0 top-0 bottom-0 w-4 -mr-2 cursor-col-resize z-10",
-          "flex items-center justify-center select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md",
-          "transition-colors duration-200",
-          isHovered && !isResizing && "bg-primary/10",
-          isResizing && "bg-primary/20"
+          "absolute -mr-2 bottom-0 right-0 top-0 z-10 w-4 cursor-col-resize",
+          "flex select-none items-center justify-center rounded-md transition-colors duration-200",
+          "focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/35",
+          isHovered && !isResizing && "bg-accent",
+          isResizing && "bg-primary/10"
         )}
         onMouseDown={handleMouseDown}
         onKeyDown={handleKeyDown}
@@ -109,14 +108,10 @@ export function ResizablePanel({
         {/* 拖拽指示器 - 始终显示但悬停时更明显 */}
         <div
           className={cn(
-            "flex flex-col gap-0.5 transition-all duration-200",
-            isHovered || isResizing ? "opacity-100 scale-110" : "opacity-40"
+            "h-8 w-1 rounded-full bg-border transition-colors duration-200",
+            (isHovered || isResizing) && "bg-primary/50"
           )}
-        >
-          <GripHorizontal className="h-3 w-4 text-muted-foreground" />
-          <GripHorizontal className="h-3 w-4 text-muted-foreground" />
-          <GripHorizontal className="h-3 w-4 text-muted-foreground" />
-        </div>
+        />
       </div>
 
       {/* 子内容 */}

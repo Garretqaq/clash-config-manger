@@ -3,14 +3,15 @@
 import { useState, useEffect, useCallback } from "react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
-import { ScrollArea } from "@/components/ui/scroll-area"
+import { Label } from "@/components/ui/label"
+import { EmptyState, PageLoading } from "@/components/ui/states"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -314,41 +315,38 @@ export default function TemplatesPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-[50vh]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    )
+    return <PageLoading />
   }
 
   return (
     <>
-      <PageHeader
-        title="模板管理"
-        description="管理 Clash 配置模板，包含规则和分组设置"
-      >
-        <Button type="button" onClick={() => openEditor()}>
-          <Plus className="h-4 w-4 mr-2" />
+      <PageHeader title="模板管理" description="管理 Clash 配置模板，包含规则和分组设置">
+        <Button size="sm" onClick={() => openEditor()}>
+          <Plus />
           新建模板
         </Button>
       </PageHeader>
 
       {templates.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center h-64 text-muted-foreground">
-            <FileCode2 className="h-12 w-12 mb-4 opacity-50" />
-            <p>暂无模板</p>
-            <p className="text-sm">点击上方按钮创建模板</p>
-          </CardContent>
-        </Card>
+        <EmptyState
+          icon={FileCode2}
+          title="暂无模板"
+          description="模板决定生成的配置文件里包含哪些规则、分组与 DNS 设置"
+          action={
+            <Button size="sm" onClick={() => openEditor()}>
+              <Plus />
+              新建模板
+            </Button>
+          }
+        />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {templates.map((template) => (
-            <Card
+            <div
               key={template.id}
               role="button"
               tabIndex={0}
-              className="hover:border-primary/50 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="group/tpl flex cursor-pointer flex-col rounded-lg border bg-card p-5 shadow-soft transition-[border-color,box-shadow] hover:border-foreground/15 hover:shadow-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
               onClick={() => openEditor(template)}
               onKeyDown={(e) => {
                 if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -357,127 +355,125 @@ export default function TemplatesPage() {
                 }
               }}
             >
-              <CardHeader className="pb-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FileCode2 className="h-5 w-5 shrink-0 text-primary" />
-                    <CardTitle className="text-lg truncate">{template.name}</CardTitle>
-                  </div>
-                  {template.isDefault && (
-                    <Badge className="bg-yellow-500/20 text-yellow-400 shrink-0">
-                      <Star className="h-3 w-3 mr-1" />
-                      默认
-                    </Badge>
-                  )}
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <FileCode2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <h3 className="truncate text-[13px] font-semibold text-foreground">{template.name}</h3>
                 </div>
-                {template.description && (
-                  <CardDescription>{template.description}</CardDescription>
+                {template.isDefault && (
+                  <Badge variant="default" className="shrink-0">
+                    <Star className="h-2.5 w-2.5" />
+                    默认
+                  </Badge>
                 )}
-              </CardHeader>
-              <CardContent>
-                <pre className="text-xs text-muted-foreground bg-muted/50 p-3 rounded-lg overflow-hidden max-h-32">
-                  {template.content.slice(0, 200)}...
-                </pre>
-                <div className="flex gap-2 mt-4">
+              </div>
+
+              {template.description && (
+                <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-muted-foreground">
+                  {template.description}
+                </p>
+              )}
+
+              <pre className="mt-4 max-h-28 flex-1 overflow-hidden rounded-md border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                {template.content.slice(0, 200)}
+              </pre>
+
+              <div className="mt-4 flex items-center justify-between border-t pt-3">
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {template.content.split("\n").length} 行
+                </span>
+                <div className="flex items-center gap-1">
                   <Button
-                    type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    className="flex-1"
                     onClick={(e) => {
                       e.stopPropagation()
                       openEditor(template)
                     }}
                   >
-                    <Edit className="h-4 w-4 mr-2" />
+                    <Edit />
                     编辑
                   </Button>
                   <Button
-                    type="button"
                     variant="ghost"
-                    size="icon"
+                    size="icon-sm"
                     aria-label={`删除模板 ${template.name}`}
-                    className="text-muted-foreground hover:text-destructive"
+                    title="删除模板"
+                    className="hover:bg-destructive/10 hover:text-destructive"
                     onClick={(e) => {
                       e.stopPropagation()
                       handleDelete(template.id)
                     }}
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 />
                   </Button>
                 </div>
-              </CardContent>
-            </Card>
+              </div>
+            </div>
           ))}
         </div>
       )}
 
       {/* 模板编辑器对话框 */}
       <Dialog open={isEditorOpen} onOpenChange={handleEditorOpenChange}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <DialogTitle>
-              {editingTemplate ? "编辑模板" : "新建模板"}
-            </DialogTitle>
+            <DialogTitle>{editingTemplate ? "编辑模板" : "新建模板"}</DialogTitle>
+            <DialogDescription>
+              模板内容为完整 Clash YAML，节点与分组在「配置生成」页注入
+            </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <label htmlFor="template-name" className="text-sm font-medium">模板名称</label>
+          <div className="space-y-3 py-1">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="template-name">模板名称</Label>
                 <Input
                   id="template-name"
                   placeholder="例如: 基础模板"
                   value={formData.name}
-                  onChange={(e) =>
-                    setFormData((prev) => ({ ...prev, name: e.target.value }))
-                  }
+                  onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
                 />
               </div>
-              <div className="space-y-2">
-                <label htmlFor="template-desc" className="text-sm font-medium">描述（可选）</label>
+              <div className="space-y-1.5">
+                <Label htmlFor="template-desc">描述（可选）</Label>
                 <Input
                   id="template-desc"
                   placeholder="模板描述"
                   value={formData.description}
-                  onChange={(e) =>
-                    setFormData((prev) => ({ ...prev, description: e.target.value }))
-                  }
+                  onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
                 />
               </div>
             </div>
-            <div className="space-y-2">
-              <label htmlFor="template-content" className="text-sm font-medium">YAML 配置</label>
-              <ScrollArea className="h-[400px] rounded-lg border">
-                <textarea
-                  id="template-content"
-                  className="w-full h-full min-h-[400px] p-4 bg-transparent font-mono text-sm resize-none focus:outline-none"
-                  placeholder="输入 YAML 配置..."
-                  value={formData.content}
-                  onChange={(e) =>
-                    setFormData((prev) => ({ ...prev, content: e.target.value }))
-                  }
-                />
-              </ScrollArea>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="template-content">YAML 配置</Label>
+              <textarea
+                id="template-content"
+                className="h-[380px] w-full resize-none whitespace-pre rounded-md border bg-muted/30 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-ring/25"
+                placeholder="输入 YAML 配置…"
+                value={formData.content}
+                onChange={(e) => setFormData((prev) => ({ ...prev, content: e.target.value }))}
+                spellCheck={false}
+              />
             </div>
-            <div className="flex items-center gap-2">
+
+            <label htmlFor="isDefault" className="flex cursor-pointer items-center gap-2">
               <Checkbox
                 id="isDefault"
                 checked={formData.isDefault}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, isDefault: e.target.checked }))
+                onCheckedChange={(checked) =>
+                  setFormData((prev) => ({ ...prev, isDefault: checked === true }))
                 }
               />
-              <label htmlFor="isDefault" className="text-sm cursor-pointer">
-                设为默认模板
-              </label>
-            </div>
+              <span className="text-[13px] text-foreground">设为默认模板</span>
+            </label>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => handleEditorOpenChange(false)}>
+            <Button variant="outline" onClick={() => handleEditorOpenChange(false)}>
               取消
             </Button>
-            <Button type="button" onClick={handleSave} disabled={isSaving}>
-              {isSaving ? "保存中..." : "保存"}
+            <Button onClick={handleSave} disabled={isSaving}>
+              {isSaving ? "保存中…" : editingTemplate ? "保存更改" : "创建模板"}
             </Button>
           </DialogFooter>
         </DialogContent>

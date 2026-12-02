@@ -28,7 +28,7 @@ import {
   arrayMove,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -138,7 +138,7 @@ function SortableRuleProviderRow({
           onChange={(e) => onUpdate(index, { type: e.target.value })}
         >
           {TYPES.map((t) => (
-            <option key={t} value={t} className="bg-background text-foreground">
+            <option key={t} value={t} >
               {t}
             </option>
           ))}
@@ -149,7 +149,7 @@ function SortableRuleProviderRow({
           onChange={(e) => onUpdate(index, { behavior: e.target.value })}
         >
           {BEHAVIORS.map((b) => (
-            <option key={b} value={b} className="bg-background text-foreground">
+            <option key={b} value={b} >
               {b}
             </option>
           ))}
@@ -187,7 +187,7 @@ function SortableRuleProviderRow({
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
-      {dup && <p className="text-xs text-destructive">名称重复</p>}
+      {dup && <p className="text-[11px] text-destructive">名称重复</p>}
       <Input
         className={cn("h-8 font-mono text-xs", isMissingUrl && "border-amber-500/70")}
         value={provider.url}
@@ -210,7 +210,7 @@ function SortableRuleProviderRow({
         />
       </div>
       {isInvalidInterval && (
-        <p className="text-xs text-destructive">interval 非空时必须为正整数（如 86400）</p>
+        <p className="text-[11px] text-destructive">interval 非空时必须为正整数（如 86400）</p>
       )}
     </div>
   )
@@ -317,16 +317,24 @@ export function RuleProvidersEditor({
 
   return (
     <Card>
-      <CardHeader className="pb-3 cursor-pointer select-none" onClick={() => setExpanded((v) => !v)}>
-        <CardTitle className="text-base flex items-center gap-2">
-          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          <Server className="h-4 w-4 text-primary" />
-          规则集（rule-providers）
-          <Badge variant="secondary" className="ml-1">{providers.length}</Badge>
-        </CardTitle>
-      </CardHeader>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex w-full items-center gap-2 px-4 py-3 text-left"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        )}
+        <Server className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="text-[13px] font-semibold text-foreground">规则集</span>
+        <Badge variant="mono">{providers.length}</Badge>
+        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">rule-providers 定义</span>
+      </button>
       {expanded && (
-        <CardContent className="space-y-2">
+        <CardContent className="space-y-2 px-4 pb-4">
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -359,7 +367,7 @@ export function RuleProvidersEditor({
             </SortableContext>
           </DndContext>
           <Button type="button" variant="outline" size="sm" className="w-full" onClick={add}>
-            <Plus className="h-4 w-4 mr-2" />
+            <Plus className="h-3.5 w-3.5" />
             添加 provider
           </Button>
         </CardContent>

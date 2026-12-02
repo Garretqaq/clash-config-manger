@@ -3,7 +3,6 @@
 import { useState, useEffect, useCallback, useRef } from "react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -14,17 +13,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Trash2, Copy, Search, Loader2, Pencil } from "lucide-react"
+import { Trash2, Copy, Search, Loader2, Pencil, Share2 as Share2Icon } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
+import { EmptyState, PageLoading } from "@/components/ui/states"
 import type { ShareLink } from "@/lib/types"
 import { formatDate, copyToClipboard } from "@/lib/utils"
 
@@ -261,163 +262,159 @@ export default function SharesPage() {
     <div>
       <PageHeader title="分享管理" description="管理已分享的配置文件链接">
         {selectedIds.size > 0 && (
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={handleBatchDelete}
-            disabled={batchDeleting}
-          >
-            {batchDeleting ? (
-              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-            ) : (
-              <Trash2 className="h-4 w-4 mr-2" />
-            )}
-            删除选中 ({selectedIds.size})
+          <Button variant="destructive" size="sm" onClick={handleBatchDelete} disabled={batchDeleting}>
+            {batchDeleting ? <Loader2 className="animate-spin" /> : <Trash2 />}
+            删除选中 {selectedIds.size}
           </Button>
         )}
       </PageHeader>
 
-      {/* Filters */}
-      <Card className="mb-4">
-        <CardContent className="p-4">
-          <div className="flex gap-4">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="搜索标题或配置名称..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-9"
-              />
-            </div>
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-40">
-                <SelectValue placeholder="状态" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部</SelectItem>
-                <SelectItem value="active">有效</SelectItem>
-                <SelectItem value="expired">已过期</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Share List */}
-      {loading ? (
-        <div className="flex items-center justify-center h-64">
-          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      <div className="flex flex-wrap items-center gap-2 pb-3">
+        <div className="relative w-full max-w-xs">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            placeholder="搜索标题或配置名称…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-8"
+          />
         </div>
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger className="w-36">
+            <SelectValue placeholder="状态" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            <SelectItem value="active">有效</SelectItem>
+            <SelectItem value="expired">已过期</SelectItem>
+          </SelectContent>
+        </Select>
+        <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+          {shareLinks.length} 条
+        </span>
+      </div>
+
+      {loading ? (
+        <PageLoading />
       ) : shareLinks.length === 0 ? (
-        <Card>
-          <CardContent className="py-12 text-center text-muted-foreground">
-            {search || statusFilter !== "all"
-              ? "没有找到匹配的分享链接"
-              : "暂无分享链接"}
-          </CardContent>
-        </Card>
+        <EmptyState
+          icon={Share2Icon}
+          title={search || statusFilter !== "all" ? "没有匹配的分享链接" : "暂无分享链接"}
+          description={
+            search || statusFilter !== "all"
+              ? "换个关键词，或把状态筛选切回「全部状态」"
+              : "在「配置管理」里对任一配置点击分享，即可生成带令牌的访问链接"
+          }
+        />
       ) : (
-        <Card>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b bg-muted/50">
-                    <th className="p-4 text-left">
+        <div className="overflow-hidden rounded-lg border bg-card">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b bg-muted/40">
+                  <th className="w-10 px-3 py-2">
+                    <Checkbox
+                      aria-label="全选"
+                      checked={allSelected}
+                      onCheckedChange={(checked) => handleSelectAll(checked === true)}
+                    />
+                  </th>
+                  <th className="px-3 py-2 text-label">标题</th>
+                  <th className="px-3 py-2 text-label">配置名称</th>
+                  <th className="px-3 py-2 text-label">类型</th>
+                  <th className="px-3 py-2 text-label">有效期</th>
+                  <th className="px-3 py-2 text-label text-right">浏览</th>
+                  <th className="px-3 py-2 text-label">状态</th>
+                  <th className="px-3 py-2 text-label">创建时间</th>
+                  <th className="px-3 py-2 text-label text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shareLinks.map((link) => (
+                  <tr
+                    key={link.shareId}
+                    className="border-b transition-colors last:border-0 hover:bg-accent/40"
+                  >
+                    <td className="px-3 py-2">
                       <Checkbox
-                        aria-label="全选"
-                        checked={allSelected}
-                        onChange={(e) => handleSelectAll(e.target.checked)}
+                        aria-label={`选择 ${link.title || link.configName || link.shareId}`}
+                        checked={selectedIds.has(link.shareId)}
+                        onCheckedChange={(checked) => handleSelectOne(link.shareId, checked === true)}
                       />
-                    </th>
-                    <th className="p-4 text-left font-medium">标题</th>
-                    <th className="p-4 text-left font-medium">配置名称</th>
-                    <th className="p-4 text-left font-medium">类型</th>
-                    <th className="p-4 text-left font-medium">有效期</th>
-                    <th className="p-4 text-left font-medium">浏览</th>
-                    <th className="p-4 text-left font-medium">状态</th>
-                    <th className="p-4 text-left font-medium">创建时间</th>
-                    <th className="p-4 text-right font-medium">操作</th>
+                    </td>
+                    <td className="max-w-[220px] truncate px-3 py-2 text-[13px] font-medium text-foreground">
+                      {link.title || <span className="text-muted-foreground">—</span>}
+                    </td>
+                    <td className="max-w-[220px] truncate px-3 py-2 text-[13px] text-muted-foreground">
+                      {link.configName || "—"}
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge variant={link.isDynamic ? "default" : "outline"}>
+                        {link.isDynamic ? "动态" : "静态"}
+                      </Badge>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-[12px] text-muted-foreground">
+                      {formatExpiryDate(link.expiresAt)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-[12px] tabular-nums text-muted-foreground">
+                      {link.views}
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge variant={link.status === "active" ? "success" : "secondary"}>
+                        {link.status === "active" ? "有效" : "已过期"}
+                      </Badge>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {formatDate(link.createdAt) || "—"}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center justify-end gap-0.5">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => handleCopyLink(link)}
+                          title="复制链接"
+                          aria-label="复制链接"
+                        >
+                          <Copy />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => handleOpenEdit(link)}
+                          title="编辑标题"
+                          aria-label="编辑标题"
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => handleDelete(link.shareId)}
+                          title="删除"
+                          aria-label="删除"
+                          className="hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {shareLinks.map((link) => (
-                    <tr key={link.shareId} className="border-b hover:bg-muted/25">
-                      <td className="p-4">
-                        <Checkbox
-                          aria-label={`选择 ${link.title || link.configName || link.shareId}`}
-                          checked={selectedIds.has(link.shareId)}
-                          onChange={(e) => handleSelectOne(link.shareId, e.target.checked)}
-                        />
-                      </td>
-                      <td className="p-4 font-medium">{link.title || "-"}</td>
-                      <td className="p-4">{link.configName || "-"}</td>
-                      <td className="p-4">
-                        <Badge variant={link.isDynamic ? "default" : "outline"}>
-                          {link.isDynamic ? "动态" : "静态"}
-                        </Badge>
-                      </td>
-                      <td className="p-4 text-sm">{formatExpiryDate(link.expiresAt)}</td>
-                      <td className="p-4 text-sm">{link.views}</td>
-                      <td className="p-4">
-                        <Badge variant={link.status === "active" ? "default" : "secondary"}>
-                          {link.status === "active" ? "有效" : "已过期"}
-                        </Badge>
-                      </td>
-                      <td className="p-4 text-sm text-muted-foreground">
-                        {formatDate(link.createdAt) || "-"}
-                      </td>
-                      <td className="p-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleCopyLink(link)}
-                            title="复制链接"
-                            aria-label="复制链接"
-                          >
-                            <Copy className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleOpenEdit(link)}
-                            title="编辑标题"
-                            aria-label="编辑标题"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleDelete(link.shareId)}
-                            title="删除"
-                            aria-label="删除"
-                          >
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
-      {/* Edit Title Dialog */}
+      {/* 编辑标题对话框 */}
       <Dialog open={!!editingLink} onOpenChange={(open) => !open && setEditingLink(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>编辑标题</DialogTitle>
+            <DialogDescription>标题只用于自己辨认，不会出现在分享页</DialogDescription>
           </DialogHeader>
-          <div className="space-y-2 py-4">
+          <div className="space-y-1.5 py-1">
             <Label htmlFor="edit-title">标题（可选）</Label>
             <Input
               id="edit-title"
@@ -428,12 +425,11 @@ export default function SharesPage() {
             />
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setEditingLink(null)}>
+            <Button variant="outline" onClick={() => setEditingLink(null)}>
               取消
             </Button>
-            <Button type="button" onClick={handleSaveTitle} disabled={editSaving}>
-              {editSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              保存
+            <Button onClick={handleSaveTitle} disabled={editSaving}>
+              {editSaving ? "保存中…" : "保存"}
             </Button>
           </DialogFooter>
         </DialogContent>

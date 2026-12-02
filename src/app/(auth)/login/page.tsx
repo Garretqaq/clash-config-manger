@@ -5,8 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth, LoginError } from "@/contexts/AuthContext";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Lock, User, RefreshCw, LayoutDashboard, ArrowRight, ShieldCheck } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
+import { Lock, User, RefreshCw, ArrowRight, ShieldCheck } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 
@@ -202,77 +201,89 @@ function LoginForm() {
 
   if (isLoading || checkingInit) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <RefreshCw className="h-8 w-8 animate-spin text-primary" />
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden bg-background">
-      {/* Theme Toggle */}
-      <div className="absolute top-4 right-4 z-20">
+    <div className="relative flex min-h-screen flex-col bg-background">
+      {/* 极淡的网格底：只用来给纯白留白一点结构，不参与视觉 */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 opacity-[0.35] dark:opacity-[0.12]"
+        style={{
+          backgroundImage:
+            "linear-gradient(to right, hsl(var(--border)) 1px, transparent 1px), linear-gradient(to bottom, hsl(var(--border)) 1px, transparent 1px)",
+          backgroundSize: "56px 56px",
+          maskImage: "radial-gradient(ellipse 60% 55% at 50% 45%, black, transparent)",
+          WebkitMaskImage: "radial-gradient(ellipse 60% 55% at 50% 45%, black, transparent)",
+        }}
+      />
+
+      <div className="absolute right-4 top-4 z-20">
         <ThemeToggle />
       </div>
 
-      {/* Background Pattern */}
-      <div className="absolute inset-0 z-0 bg-dot-pattern opacity-50 pointer-events-none" />
-
-      {/* Login Card */}
-      <div className="relative z-10 w-full max-w-md">
-        <div className="absolute -top-12 left-1/2 -translate-x-1/2 flex flex-col items-center">
-          <div className="bg-primary/10 p-3 rounded-2xl mb-4">
-            <LayoutDashboard className="w-8 h-8 text-primary" />
-          </div>
-        </div>
-
-        <Card className="glass-strong border-muted/50 shadow-2xl">
-          <CardHeader className="text-center pt-10 pb-6">
-            <CardTitle className="text-2xl font-bold tracking-tight">
+      <main className="relative z-10 flex flex-1 items-center justify-center px-4 py-12">
+        <div className="w-full max-w-[380px]">
+          {/* 品牌区：单一字母标 + 产品名，不加副标题口号 */}
+          <div className="mb-7 flex flex-col items-center text-center">
+            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-foreground text-sm font-semibold text-background shadow-sm">
+              C
+            </span>
+            <h1 className="mt-4 text-[19px] font-semibold tracking-[-0.02em] text-foreground">
               Clash Config Manager
-            </CardTitle>
-            <CardDescription className="text-muted-foreground mt-2">
-              登录以管理您的节点和订阅配置
-            </CardDescription>
-          </CardHeader>
+            </h1>
+            <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
+              管理订阅与节点，生成并分享 Clash 配置
+            </p>
+          </div>
 
-          <CardContent>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {error && (
-                <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-sm text-destructive flex items-center justify-center">
-                  <ShieldCheck className="w-4 h-4 mr-2 shrink-0" />
-                  <span>{error}</span>
-                </div>
-              )}
+          <form
+            onSubmit={handleSubmit}
+            className="rounded-lg border bg-card p-5 shadow-elevated"
+          >
+            {error && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive-soft px-3 py-2 text-[13px] leading-relaxed"
+              >
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
 
-              <div className="space-y-2">
+            <div className="space-y-3.5">
+              <div className="space-y-1.5">
                 <Label htmlFor="username">用户名</Label>
                 <div className="relative">
-                  <User className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <User className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     id="username"
                     placeholder="请输入用户名"
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    className="pl-9 bg-background/50"
+                    className="pl-8"
                     required
                     autoComplete="username"
                   />
                 </div>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="password">密码</Label>
                 <div className="relative">
-                  <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <Lock className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     id="password"
                     placeholder="请输入密码"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="pl-9 bg-background/50"
+                    className="pl-8"
                     required
                     autoComplete="current-password"
                   />
@@ -280,7 +291,7 @@ function LoginForm() {
               </div>
 
               {requireCaptcha && (
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <Label htmlFor="captcha">验证码</Label>
                   <div className="flex gap-2">
                     <Input
@@ -288,7 +299,7 @@ function LoginForm() {
                       placeholder="验证码"
                       value={captchaCode}
                       onChange={(e) => setCaptchaCode(e.target.value.toUpperCase())}
-                      className="bg-background/50 uppercase tracking-widest"
+                      className="font-mono uppercase tracking-[0.3em]"
                       maxLength={4}
                       required
                     />
@@ -298,54 +309,49 @@ function LoginForm() {
                       disabled={isLoadingCaptcha}
                       title="点击刷新验证码"
                       aria-label="刷新验证码"
-                      className="h-10 rounded-md overflow-hidden border bg-background/50 cursor-pointer min-w-[110px] px-1 flex items-center justify-center relative group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                      className="group relative flex h-9 min-w-[104px] cursor-pointer items-center justify-center overflow-hidden rounded-md border bg-muted/40 px-1 transition-colors hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:opacity-60"
                     >
                       {captchaSvg && !isLoadingCaptcha ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={`data:image/svg+xml;base64,${captchaSvg}`}
                           alt="验证码"
-                          className="h-full w-auto object-contain select-none"
+                          className="h-full w-auto select-none object-contain"
                         />
                       ) : (
-                        <RefreshCw className={`h-4 w-4 text-muted-foreground ${isLoadingCaptcha ? "animate-spin" : ""}`} />
+                        <RefreshCw
+                          className={`h-4 w-4 text-muted-foreground ${isLoadingCaptcha ? "animate-spin" : ""}`}
+                        />
                       )}
-                      <span className="absolute inset-0 bg-black/5 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
-                        <RefreshCw className="h-3 w-3 text-foreground/50" />
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-foreground/5 opacity-0 transition-opacity group-hover:opacity-100">
+                        <RefreshCw className="h-3 w-3 text-foreground/60" />
                       </span>
                     </button>
                   </div>
                 </div>
               )}
+            </div>
 
-              <Button
-                type="submit"
-                className="w-full mt-6"
-                size="lg"
-                disabled={isSubmitting}
-              >
-                {isSubmitting ? (
-                  <span className="flex items-center">
-                    <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-                    登录中...
-                  </span>
-                ) : (
-                  <span className="flex items-center">
-                    登录系统
-                    <ArrowRight className="ml-2 h-4 w-4" />
-                  </span>
-                )}
-              </Button>
-            </form>
-          </CardContent>
+            <Button type="submit" size="lg" className="mt-5 w-full" disabled={isSubmitting}>
+              {isSubmitting ? (
+                <>
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  登录中…
+                </>
+              ) : (
+                <>
+                  登录
+                  <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </Button>
+          </form>
 
-          <CardFooter className="flex justify-center border-t border-muted/50 pt-6">
-            <p className="text-xs text-muted-foreground">
-              Clash Config Manager &copy; {new Date().getFullYear()}
-            </p>
-          </CardFooter>
-        </Card>
-      </div>
+          <p className="mt-6 text-center text-[11px] text-muted-foreground">
+            Clash Config Manager · {new Date().getFullYear()}
+          </p>
+        </div>
+      </main>
     </div>
   );
 }

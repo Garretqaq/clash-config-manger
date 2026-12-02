@@ -13,6 +13,7 @@ import {
   useSensors,
 } from "@dnd-kit/core"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { ErrorState, PageLoading } from "@/components/ui/states"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -118,7 +119,7 @@ export default function EditConfigPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [isAddGroupOpen, setIsAddGroupOpen] = useState(false)
   const [newGroupName, setNewGroupName] = useState("")
-  const [nodePoolWidth, setNodePoolWidth] = useState(320)
+  const [nodePoolWidth, setNodePoolWidth] = useState(360)
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -541,40 +542,25 @@ export default function EditConfigPage() {
   )
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-[50vh] flex-col gap-4">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        <p className="text-muted-foreground">正在加载配置数据...</p>
-      </div>
-    )
+    return <PageLoading />
   }
 
   if (loadError || !configData) {
     return (
-      <div className="flex items-center justify-center h-[50vh] px-4">
-        <Card className="max-w-md w-full text-center">
-          <CardContent className="pt-6 space-y-4">
-            <AlertCircle className="h-12 w-12 text-destructive mx-auto" />
-            <div>
-              <h2 className="text-lg font-semibold">无法加载配置</h2>
-              <p className="text-sm text-muted-foreground mt-1">
-                {loadError?.message || "未能获取配置数据"}
-              </p>
-            </div>
-            <div className="flex items-center justify-center gap-2">
-              <Button type="button" variant="outline" onClick={() => router.push("/generated-configs")}>
-                <ArrowLeft className="h-4 w-4 mr-2" />
-                返回配置管理
-              </Button>
-              {!loadError?.isNotFound && (
-                <Button type="button" onClick={handleRetry}>
-                  重试
-                </Button>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <>
+        <PageHeader title="编辑配置" description="调整分组、规则与 DNS 后保存" />
+        <ErrorState
+          title="无法加载配置"
+          description={loadError?.message || "未能获取配置数据"}
+          onRetry={loadError?.isNotFound ? undefined : handleRetry}
+        />
+        <div className="mt-3 flex justify-center">
+          <Button variant="outline" size="sm" onClick={() => router.push("/generated-configs")}>
+            <ArrowLeft />
+            返回配置管理
+          </Button>
+        </div>
+      </>
     )
   }
 
@@ -591,56 +577,52 @@ export default function EditConfigPage() {
       onDragCancel={handleDragCancel}
     >
       <PageHeader
-        title="编辑配置"
-        description={`配置名称: ${configName || configData.name}${isDirty ? "（有未保存更改）" : ""}`}
+        title={configName || configData.name}
+        description={isDirty ? "有未保存的更改" : "编辑配置的分组、规则与 DNS"}
       >
-        <div className="flex gap-2">
-          <Button type="button" variant="outline" onClick={handleCancel}>
-            <ArrowLeft className="h-4 w-4 mr-2" />
+        <div className="flex items-center gap-2">
+          {isDirty && <Badge variant="warning">未保存</Badge>}
+          <Button variant="outline" size="sm" onClick={handleCancel}>
+            <ArrowLeft />
             取消
           </Button>
-          <Button type="button" onClick={() => setIsSaveOpen(true)} disabled={isSaving}>
-            <Save className="h-4 w-4 mr-2" />
+          <Button size="sm" onClick={() => setIsSaveOpen(true)} disabled={isSaving}>
+            <Save />
             保存
           </Button>
         </div>
       </PageHeader>
 
-      <div className="flex gap-6">
+      <div className="flex gap-5">
         {/* 左侧：节点池（支持拖回，可调整宽度） */}
         <ResizablePanel
           width={nodePoolWidth}
           minWidth={200}
-          maxWidth={500}
+          maxWidth={560}
           onWidthChange={setNodePoolWidth}
         >
           <DroppableNodePool poolGroupList={poolGroupList} />
         </ResizablePanel>
 
         {/* 右侧：分组配置 + 预览 */}
-        <div className="flex-1 space-y-4 min-w-0">
+        <div className="min-w-0 flex-1 space-y-4">
           {/* 模板信息（只读） */}
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">使用模板</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center gap-2">
-                <Badge variant="outline" className="text-sm">
-                  {selectedTemplate?.name || "模板已删除（已分叉独立配置）"}
-                </Badge>
-                {selectedTemplate?.isDefault && <Badge variant="secondary">默认</Badge>}
-              </div>
-            </CardContent>
-          </Card>
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-5 py-3.5 shadow-soft">
+            <span className="text-[13px] font-semibold text-foreground">使用模板</span>
+            <Badge variant="mono">
+              {selectedTemplate?.name || "模板已删除（已分叉）"}
+            </Badge>
+            {selectedTemplate?.isDefault && <Badge variant="secondary">默认</Badge>}
+          </div>
 
           {/* 分组区域：不再受 selectedTemplate 存在与否门控，保证已分叉配置独立可编辑 */}
           <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">分组配置</CardTitle>
+            <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
+              <CardTitle className="text-[13px]">分组配置</CardTitle>
+              <Badge variant="mono">{Object.keys(nodeMapping).length}</Badge>
             </CardHeader>
-            <CardContent>
-              <div className="grid gap-4 md:grid-cols-2">
+            <CardContent className="pt-3">
+              <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                 {Object.keys(nodeMapping).map((groupName) => {
                   const items = nodeMapping[groupName] || []
                   const { nestedGroups, nodes: groupNodes } = separateNestedGroupsAndNodes(
@@ -663,14 +645,8 @@ export default function EditConfigPage() {
                   )
                 })}
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="mt-4 w-full"
-                onClick={() => setIsAddGroupOpen(true)}
-              >
-                <Plus className="h-4 w-4 mr-2" />
+              <Button variant="outline" size="sm" className="mt-3 w-full" onClick={() => setIsAddGroupOpen(true)}>
+                <Plus />
                 添加分组
               </Button>
             </CardContent>
@@ -696,18 +672,21 @@ export default function EditConfigPage() {
 
           {/* 配置预览 */}
           <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">配置预览</CardTitle>
+            <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
+              <CardTitle className="text-[13px]">配置预览</CardTitle>
+              <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+                {previewContent ? `${previewContent.split("\n").length} 行` : "—"}
+              </span>
             </CardHeader>
-            <CardContent>
+            <CardContent className="pt-3">
               {previewError ? (
-                <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive-soft px-3 py-2 text-[12px] leading-relaxed">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>预览生成失败：{previewError}</span>
                 </div>
               ) : (
-                <ScrollArea className="h-[300px] rounded-lg border">
-                  <pre className="p-4 text-xs font-mono whitespace-pre-wrap">
+                <ScrollArea className="h-[300px] rounded-md border bg-muted/30">
+                  <pre className="p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
                     {previewContent || "暂无预览内容"}
                   </pre>
                 </ScrollArea>
@@ -720,15 +699,15 @@ export default function EditConfigPage() {
       {/* 拖拽预览 */}
       <DragOverlay>
         {activeNode && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-md border bg-card shadow-lg">
-            <Server className="h-3 w-3 text-primary" />
-            <span className="text-sm">{activeNode.name}</span>
+          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
+            <Server className="h-3 w-3 text-muted-foreground" />
+            <span className="text-[12px] text-foreground">{activeNode.name}</span>
           </div>
         )}
         {activeGroupName && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-md border bg-card shadow-lg">
-            <Folder className="h-3.5 w-3.5 text-primary" />
-            <span className="text-sm font-medium">{activeGroupName}</span>
+          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
+            <Folder className="h-3.5 w-3.5 text-muted-foreground" />
+            <span className="text-[12px] font-medium text-foreground">{activeGroupName}</span>
           </div>
         )}
       </DragOverlay>
@@ -739,10 +718,11 @@ export default function EditConfigPage() {
           <DialogHeader>
             <DialogTitle>保存配置</DialogTitle>
           </DialogHeader>
-          <div className="py-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">配置名称</label>
+          <div className="space-y-1.5 py-1">
+            <div className="space-y-1.5">
+              <label className="text-[13px] font-medium" htmlFor="edit-config-name">配置名称</label>
               <Input
+                id="edit-config-name"
                 placeholder="例如: 我的配置"
                 value={configName}
                 disabled={isSaving}
@@ -756,17 +736,12 @@ export default function EditConfigPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsSaveOpen(false)}
-              disabled={isSaving}
-            >
+            <Button variant="outline" onClick={() => setIsSaveOpen(false)} disabled={isSaving}>
               取消
             </Button>
-            <Button type="button" onClick={handleSaveConfig} disabled={isSaving}>
-              {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              保存
+            <Button onClick={handleSaveConfig} disabled={isSaving}>
+              {isSaving && <Loader2 className="animate-spin" />}
+              保存更改
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -784,10 +759,11 @@ export default function EditConfigPage() {
           <DialogHeader>
             <DialogTitle>添加分组</DialogTitle>
           </DialogHeader>
-          <div className="py-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">分组名称</label>
+          <div className="space-y-1.5 py-1">
+            <div className="space-y-1.5">
+              <label className="text-[13px] font-medium" htmlFor="edit-new-group">分组名称</label>
               <Input
+                id="edit-new-group"
                 placeholder="例如: 香港节点"
                 value={newGroupName}
                 onChange={(e) => setNewGroupName(e.target.value)}
@@ -801,7 +777,6 @@ export default function EditConfigPage() {
           </div>
           <DialogFooter>
             <Button
-              type="button"
               variant="outline"
               onClick={() => {
                 setIsAddGroupOpen(false)
@@ -810,7 +785,7 @@ export default function EditConfigPage() {
             >
               取消
             </Button>
-            <Button type="button" onClick={handleAddGroup}>添加</Button>
+            <Button onClick={handleAddGroup}>添加分组</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -4,7 +4,6 @@ import { useDroppable } from "@dnd-kit/core"
 import { useCallback, useMemo, useState } from "react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Inbox, Wifi, Loader2, Trash2 } from "lucide-react"
 import type { ProxyNode } from "@/lib/types"
@@ -129,76 +128,70 @@ export function NodePool({
     <div
       ref={setNodeRef}
       className={cn(
-        "rounded-lg border bg-card transition-all",
-        isOver && "ring-2 ring-primary border-primary"
+        "rounded-lg border bg-card transition-colors",
+        isOver && "border-primary/50 bg-primary/[0.03]"
       )}
     >
-      {/* Pool Header */}
-      <div className="flex items-center justify-between p-4 border-b">
-        <div className="flex items-center gap-3">
-          <Inbox className="h-5 w-5 text-muted-foreground" />
-          <div>
-            <h3 className="font-semibold">节点池</h3>
-            <p className="text-xs text-muted-foreground">未分组的节点</p>
-          </div>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
         <div className="flex items-center gap-2">
+          <Inbox className="h-4 w-4 text-muted-foreground" />
+          <h3 className="text-[13px] font-semibold text-foreground">节点池</h3>
+          <Badge variant="mono">{nodes.length}</Badge>
+          <span className="text-[11px] text-muted-foreground">未分组的节点</span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
           {selectionMode ? (
-            <div className="flex items-center gap-2">
+            <>
               <Checkbox
                 checked={selectedCount === nodes.length && nodes.length > 0}
                 aria-label="全选节点池节点"
-                onChange={(e) => handleSelectAll(e.target.checked)}
+                onCheckedChange={(checked) => handleSelectAll(checked === true)}
               />
-              <span className="text-sm text-muted-foreground">
+              <span className="mr-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {selectedCount}/{nodes.length}
               </span>
               {selectedCount > 0 && (
-                <Button
+                <button
                   type="button"
-                  variant="destructive"
-                  size="sm"
                   onClick={handleBatchDelete}
+                  className="flex h-7 items-center gap-1 rounded-md bg-destructive px-2 text-[12px] font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
                 >
-                  <Trash2 className="h-4 w-4 mr-1" />
-                  删除 ({selectedCount})
-                </Button>
-              )}
-            </div>
-          ) : (
-            <>
-              <Badge variant="outline">{nodes.length} 节点</Badge>
-              {onTestNodes && nodes.length > 0 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleBatchTest}
-                  disabled={isContainerTesting}
-                >
-                  {isContainerTesting ? (
-                    <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-                  ) : (
-                    <Wifi className="h-4 w-4 mr-1" />
-                  )}
-                  测试连通
-                </Button>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除 {selectedCount}
+                </button>
               )}
             </>
+          ) : (
+            onTestNodes &&
+            nodes.length > 0 && (
+              <button
+                type="button"
+                onClick={handleBatchTest}
+                disabled={isContainerTesting}
+                className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent disabled:opacity-50"
+              >
+                {isContainerTesting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wifi className="h-3.5 w-3.5" />
+                )}
+                测试连通
+              </button>
+            )
           )}
         </div>
       </div>
 
-      {/* Nodes Grid */}
-      <div className="p-4 min-h-[200px]">
+      <div className="min-h-[120px] p-4">
         {nodes.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
-            <Inbox className="h-12 w-12 mb-2 opacity-50" />
-            <p className="text-sm">暂无节点</p>
-            <p className="text-xs">添加订阅或手动添加节点</p>
+          <div className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-md border border-dashed text-center">
+            <Inbox className="h-4 w-4 text-muted-foreground/60" />
+            <p className="text-[13px] text-muted-foreground">暂无节点</p>
+            <p className="text-[11px] text-muted-foreground/70">添加订阅或手动添加节点后这里会显示</p>
           </div>
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {nodes.map((node) => (
               <NodeCard
                 key={node.id}

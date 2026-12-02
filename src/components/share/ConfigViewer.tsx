@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useState, useRef, type FormEvent } from "react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -161,110 +160,121 @@ export function ConfigViewer({ shareId, initialConfigName, initialToken = "" }: 
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/50">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
       </div>
     )
   }
 
   if (error) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/50 px-4">
-        <Card className="max-w-md w-full text-center">
-          <CardContent className="pt-6">
-            <AlertCircle className="h-12 w-12 text-destructive mx-auto mb-4" />
-            <h1 className="text-xl font-bold mb-2">
-              {error === "分享链接不存在" ? "无法访问此分享配置" : error}
-            </h1>
-            <p className="text-muted-foreground">
-              {error === "分享链接不存在"
-                ? "链接不存在或已被删除"
-                : error === "分享链接已过期"
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="w-full max-w-[380px] rounded-lg border bg-card p-6 text-center shadow-elevated">
+          <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-md bg-destructive-soft">
+            <AlertCircle className="h-4 w-4" />
+          </span>
+          <h1 className="mt-3 text-[15px] font-semibold text-foreground">
+            {error === "分享链接不存在" ? "无法访问此分享" : error}
+          </h1>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+            {error === "分享链接不存在"
+              ? "链接不存在或已被删除"
+              : error === "分享链接已过期"
                 ? "此分享链接已过期，无法继续访问"
                 : "无法访问此分享配置"}
-            </p>
-          </CardContent>
-        </Card>
+          </p>
+        </div>
       </div>
     )
   }
 
   if (!activeToken || !data) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-muted/50 px-4">
-        <Card className="max-w-md w-full">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lg">
-              <KeyRound className="h-5 w-5 text-primary" />
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="w-full max-w-[380px]">
+          <div className="mb-6 text-center">
+            <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-lg bg-foreground text-sm font-semibold text-background">
+              C
+            </span>
+            <h1 className="mt-3 text-[17px] font-semibold tracking-[-0.02em] text-foreground">
               需要访问令牌
-            </CardTitle>
-            <CardDescription>
+            </h1>
+            <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
               请输入分享链接对应的访问令牌以查看并下载配置
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleTokenSubmit} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="share-access-token">访问令牌</Label>
-                <Input
-                  id="share-access-token"
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="请输入访问令牌"
-                  value={tokenInput}
-                  onChange={(e) => {
-                    setTokenInput(e.target.value)
-                    if (tokenError) setTokenError(null)
-                  }}
-                />
-                {tokenError && (
-                  <p className="text-xs text-destructive">{tokenError}</p>
-                )}
-              </div>
-              <Button type="submit" className="w-full" disabled={!tokenInput.trim()}>
-                查看配置
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+            </p>
+          </div>
+
+          <form onSubmit={handleTokenSubmit} className="rounded-lg border bg-card p-5 shadow-elevated">
+            <div className="space-y-1.5">
+              <Label htmlFor="share-access-token">访问令牌</Label>
+              <Input
+                id="share-access-token"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="请输入访问令牌"
+                className="font-mono text-[12px]"
+                value={tokenInput}
+                onChange={(e) => {
+                  setTokenInput(e.target.value)
+                  if (tokenError) setTokenError(null)
+                }}
+              />
+              {tokenError && <p className="text-[11px] text-destructive">{tokenError}</p>}
+            </div>
+            <Button type="submit" className="mt-4 w-full" size="lg" disabled={!tokenInput.trim()}>
+              <KeyRound />
+              查看配置
+            </Button>
+          </form>
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-muted/50">
-      <div className="container mx-auto py-8 px-4">
-        <Card className="max-w-4xl mx-auto">
-          <CardHeader>
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <CardTitle className="text-xl">{data.configName}</CardTitle>
-              </div>
-              <div className="flex gap-2 shrink-0">
-                <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
-                  {copied ? (
-                    <Check className="h-4 w-4 mr-1 text-green-500" />
-                  ) : (
-                    <Copy className="h-4 w-4 mr-1" />
-                  )}
-                  复制
-                </Button>
-                <Button type="button" variant="outline" size="sm" onClick={handleDownload}>
-                  <Download className="h-4 w-4 mr-1" />
-                  下载
-                </Button>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <ScrollArea className="h-[60vh] rounded-lg border">
-              <pre className="p-4 text-sm font-mono whitespace-pre-wrap">
-                {data.content}
-              </pre>
-            </ScrollArea>
-          </CardContent>
-        </Card>
+    <div className="min-h-screen bg-background">
+      <div className="mx-auto w-full max-w-4xl px-4 py-8">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-label">共享配置</p>
+            <h1 className="mt-0.5 truncate text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+              {data.configName}
+            </h1>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="outline" size="sm" onClick={handleCopy}>
+              {copied ? (
+                <Check className="text-[hsl(var(--success))]" />
+              ) : (
+                <Copy />
+              )}
+              {copied ? "已复制" : "复制"}
+            </Button>
+            <Button size="sm" onClick={handleDownload}>
+              <Download />
+              下载
+            </Button>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-lg border bg-card shadow-soft">
+          <div className="flex items-center gap-2 border-b px-3 py-2">
+            <span className="font-mono text-[11px] text-muted-foreground">YAML</span>
+            <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+              {data.content.split("\n").length} 行
+            </span>
+          </div>
+          <ScrollArea className="h-[calc(100vh-16rem)] min-h-[320px]">
+            <pre className="p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap">
+              {data.content}
+            </pre>
+          </ScrollArea>
+        </div>
+
+        <p className="mt-4 text-center text-[11px] text-muted-foreground">
+          由 Clash Config Manager 提供
+        </p>
       </div>
     </div>
   )

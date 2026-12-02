@@ -9,48 +9,35 @@ import {
   Rss,
   FileCode2,
   Settings2,
-  LayoutDashboard,
   FileText,
   Share2,
   LogOut,
-  User,
   Menu,
   X,
 } from "lucide-react"
 import { ThemeToggle } from "./ThemeToggle"
 import { useAuth } from "@/contexts/AuthContext"
-import { Button } from "@/components/ui/button"
 
-const menuItems = [
+/*
+ * 导航分两组：数据来源（订阅 / 节点）与产出（模板 / 生成 / 配置 / 分享），
+ * 顺序即工作流顺序。图标只做辅助，靠文字和选中条定位。
+ */
+const navGroups = [
   {
-    title: "订阅管理",
-    href: "/subscriptions",
-    icon: Rss,
+    label: "数据",
+    items: [
+      { title: "订阅管理", href: "/subscriptions", icon: Rss },
+      { title: "节点管理", href: "/nodes", icon: Network },
+    ],
   },
   {
-    title: "节点管理",
-    href: "/nodes",
-    icon: Network,
-  },
-  {
-    title: "模板管理",
-    href: "/templates",
-    icon: FileCode2,
-  },
-  {
-    title: "配置生成",
-    href: "/configs",
-    icon: Settings2,
-  },
-  {
-    title: "配置管理",
-    href: "/generated-configs",
-    icon: FileText,
-  },
-  {
-    title: "分享管理",
-    href: "/shares",
-    icon: Share2,
+    label: "产出",
+    items: [
+      { title: "模板管理", href: "/templates", icon: FileCode2 },
+      { title: "配置生成", href: "/configs", icon: Settings2 },
+      { title: "配置管理", href: "/generated-configs", icon: FileText },
+      { title: "分享管理", href: "/shares", icon: Share2 },
+    ],
   },
 ]
 
@@ -58,6 +45,7 @@ export function AppSidebar() {
   const pathname = usePathname()
   const router = useRouter()
   const { user, isLoading, logout } = useAuth()
+  // 用当前路径记住抽屉是否打开，路由变化后自动关闭，避免 useEffect 里 setState
   const [openedPathname, setOpenedPathname] = useState<string | null>(null)
   const mobileOpen = openedPathname === pathname
 
@@ -77,30 +65,82 @@ export function AppSidebar() {
     router.replace("/login")
   }
 
+  const isActive = (href: string) =>
+    pathname === href || pathname.startsWith(href + "/")
+
+  const navList = (
+    <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
+      {navGroups.map((group) => (
+        <div key={group.label} className="space-y-0.5">
+          <p className="px-2.5 pb-1.5 text-[11px] font-medium uppercase tracking-[0.09em] text-muted-foreground/70">
+            {group.label}
+          </p>
+          {group.items.map((item) => {
+            const active = isActive(item.href)
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={() => setOpenedPathname(null)}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "group relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors duration-150",
+                  active
+                    ? "bg-card text-foreground shadow-sm ring-1 ring-border"
+                    : "text-muted-foreground hover:bg-accent/70 hover:text-foreground"
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary transition-opacity",
+                    active ? "opacity-100" : "opacity-0"
+                  )}
+                />
+                <item.icon
+                  className={cn(
+                    "h-4 w-4 shrink-0 transition-colors",
+                    active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
+                  )}
+                />
+                {item.title}
+              </Link>
+            )
+          })}
+        </div>
+      ))}
+    </nav>
+  )
+
+  const brand = (
+    <Link
+      href="/nodes"
+      className="flex items-center gap-2.5 rounded-md px-1 py-1 transition-opacity hover:opacity-80"
+    >
+      <span className="flex h-7 w-7 items-center justify-center rounded-md bg-foreground text-[13px] font-semibold text-background">
+        C
+      </span>
+      <span className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+        Clash Manager
+      </span>
+    </Link>
+  )
+
   return (
     <>
-      {/* 移动端顶部导航栏 */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-card/80 px-4 backdrop-blur-xl md:hidden">
-        <div className="flex items-center gap-3">
-          <Button
+      {/* 移动端顶部栏 */}
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-card/85 px-4 backdrop-blur-md md:hidden">
+        <div className="flex items-center gap-2">
+          <button
             type="button"
-            variant="ghost"
-            size="icon"
-            className="h-9 w-9"
+            className="-ml-1.5 flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             onClick={() => setOpenedPathname(pathname)}
             aria-label="打开导航菜单"
             aria-expanded={mobileOpen}
           >
             <Menu className="h-5 w-5" />
-          </Button>
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <LayoutDashboard className="h-4 w-4" />
-            </div>
-            <span className="font-heading text-base font-semibold tracking-tight text-foreground">
-              Clash Manager
-            </span>
-          </div>
+          </button>
+          {brand}
         </div>
         <ThemeToggle />
       </header>
@@ -108,110 +148,54 @@ export function AppSidebar() {
       {/* 移动端抽屉遮罩 */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm md:hidden"
+          className="fixed inset-0 z-40 animate-overlay-in bg-foreground/25 backdrop-blur-[2px] dark:bg-black/60 md:hidden"
           onClick={() => setOpenedPathname(null)}
           aria-hidden="true"
         />
       )}
 
-      {/* 侧边栏（桌面固定，移动端可收起抽屉） */}
       <aside
         className={cn(
-          "fixed left-0 top-0 z-50 md:z-40 h-screen w-64 border-r bg-card/95 md:bg-card/80 backdrop-blur-xl transition-transform duration-200 ease-in-out",
-          mobileOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
+          "fixed left-0 top-0 z-50 flex h-screen w-60 flex-col border-r bg-[hsl(var(--sidebar))] transition-transform duration-200 ease-out md:z-30 md:translate-x-0",
+          mobileOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        <div className="flex h-full flex-col">
-          {/* Logo Section */}
-          <div className="flex h-16 items-center justify-between border-b px-6">
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <LayoutDashboard className="h-5 w-5" />
-              </div>
-              <span className="font-heading text-lg font-semibold tracking-tight text-foreground">
-                Clash Manager
-              </span>
+        <div className="flex h-14 shrink-0 items-center justify-between border-b px-3">
+          {brand}
+          <button
+            type="button"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+            onClick={() => setOpenedPathname(null)}
+            aria-label="关闭导航菜单"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {navList}
+
+        {/* 底部：账号与主题，同一行控制条 */}
+        <div className="shrink-0 border-t p-3">
+          <div className="flex items-center gap-2 rounded-md px-1 py-1">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold uppercase text-muted-foreground">
+              {(user?.username || "A").slice(0, 1)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-medium leading-tight text-foreground">
+                {isLoading ? "加载中…" : user?.username || "管理员"}
+              </p>
+              <p className="truncate text-[11px] leading-tight text-muted-foreground">已登录</p>
             </div>
-            <Button
+            <ThemeToggle />
+            <button
               type="button"
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 md:hidden"
-              onClick={() => setOpenedPathname(null)}
-              aria-label="关闭导航菜单"
+              onClick={handleLogout}
+              title="退出登录"
+              aria-label="退出登录"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-
-          {/* Navigation */}
-          <nav className="flex-1 space-y-1 p-4 overflow-y-auto">
-            <div className="px-2 py-2">
-              <h4 className="mb-2 px-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground/70">
-                Platform
-              </h4>
-              <div className="space-y-1">
-                {menuItems.map((item) => {
-                  const isActive = pathname === item.href || pathname.startsWith(item.href + "/")
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setOpenedPathname(null)}
-                      className={cn(
-                        "group flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-200 ease-in-out",
-                        isActive
-                          ? "bg-primary/10 text-primary"
-                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                      )}
-                    >
-                      <div className="flex items-center gap-3">
-                        <item.icon className={cn("h-4 w-4 transition-colors", isActive ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
-                        {item.title}
-                      </div>
-                      {isActive && (
-                        <div className="h-1.5 w-1.5 rounded-full bg-primary" />
-                      )}
-                    </Link>
-                  )
-                })}
-              </div>
-            </div>
-          </nav>
-
-          {/* User Footer */}
-          <div className="border-t p-4">
-            <div className="flex items-center justify-between gap-2 rounded-xl border bg-background/50 p-2 shadow-sm">
-              <div className="flex items-center gap-3 overflow-hidden">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-                  <User className="h-4 w-4 text-primary" />
-                </div>
-                <div className="flex flex-col overflow-hidden">
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {isLoading ? "加载中..." : (user?.username || "管理员")}
-                  </span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    Online
-                  </span>
-                </div>
-              </div>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 hover:bg-muted"
-                onClick={handleLogout}
-                title="退出登录"
-                aria-label="退出登录"
-              >
-                <LogOut className="h-4 w-4 text-muted-foreground" />
-              </Button>
-            </div>
-
-            <div className="mt-4 flex items-center justify-end px-2">
-              <ThemeToggle />
-            </div>
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </aside>

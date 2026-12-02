@@ -20,10 +20,11 @@ export default async function DashboardLayout({
   }
 
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
+    <div className="min-h-screen bg-background">
       <AppSidebar />
-      <main className="flex-1 min-w-0 md:ml-64 p-4 md:p-8">
-        {children}
+      {/* 内边距与页头对齐：桌面 32px，窄屏 16px；内容宽度交给各页的 .page-container */}
+      <main className="min-w-0 px-4 py-6 md:ml-60 md:px-8 md:py-8 xl:px-10">
+        <div className="w-full">{children}</div>
       </main>
     </div>
   )

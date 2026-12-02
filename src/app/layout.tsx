@@ -1,22 +1,21 @@
 import type { Metadata } from "next"
-import { Poppins, Inter } from "next/font/google"
+import { Inter, JetBrains_Mono } from "next/font/google"
 import "./globals.css"
 import { ToastProvider } from "@/components/layout/ToastProvider"
 import { ConfirmProvider } from "@/components/layout/ConfirmProvider"
 import { AuthProvider } from "@/contexts/AuthContext"
 import { ThemeSync } from "@/hooks/use-theme"
 
-// Modern Professional font pairing
-const poppins = Poppins({ 
-  weight: ['400', '500', '600', '700'],
+// 正文用 Inter（中文回落到 PingFang SC），端点/端口/YAML 用等宽，保证控制台里数字对齐
+const inter = Inter({
   subsets: ['latin'],
-  variable: '--font-heading',
+  variable: '--font-body',
   display: 'swap',
 })
 
-const inter = Inter({ 
+const jetbrainsMono = JetBrains_Mono({
   subsets: ['latin'],
-  variable: '--font-body',
+  variable: '--font-mono',
   display: 'swap',
 })
 
@@ -35,7 +34,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="zh-CN" suppressHydrationWarning className={`${poppins.variable} ${inter.variable}`}>
+    <html lang="zh-CN" suppressHydrationWarning className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <head>
         <script
           dangerouslySetInnerHTML={{
@@ -66,10 +65,9 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body className={`${inter.className} min-h-screen bg-background`}>
+      <body className="min-h-screen bg-background font-sans">
         <AuthProvider>
           <ThemeSync />
-          <div className="fixed inset-0 z-[-1] bg-dot-pattern opacity-50 pointer-events-none" />
           {children}
           <ToastProvider />
           <ConfirmProvider />

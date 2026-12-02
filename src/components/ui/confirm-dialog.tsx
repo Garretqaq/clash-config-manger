@@ -66,7 +66,7 @@ function ConfirmDialogInner({
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/50 backdrop-blur-sm"
+        className="fixed inset-0 animate-overlay-in bg-foreground/25 backdrop-blur-[2px] dark:bg-black/60"
         onClick={onCancel}
       />
 
@@ -78,34 +78,33 @@ function ConfirmDialogInner({
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         tabIndex={-1}
-        className="relative z-10 w-full max-w-sm rounded-lg bg-background border shadow-lg animate-in focus:outline-none"
+        className="relative z-10 w-full max-w-sm animate-dialog-in rounded-lg border bg-card shadow-overlay focus:outline-none"
       >
-        <div className="flex flex-col space-y-1.5 p-6">
+        <div className="flex flex-col gap-1.5 p-5">
           <div className="flex items-start justify-between gap-2">
-            <h3 id={titleId} className="text-lg font-semibold">
+            <h3 id={titleId} className="text-[15px] font-semibold leading-snug tracking-[-0.01em]">
               {title}
             </h3>
             <button
               type="button"
               onClick={onCancel}
               aria-label="关闭"
-              className="rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+              className="-mr-1 -mt-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          <p id={descriptionId} className="text-sm text-muted-foreground">
+          <p id={descriptionId} className="text-[13px] leading-relaxed text-muted-foreground">
             {description}
           </p>
         </div>
-        <div className="flex items-center justify-end space-x-2 p-4 pt-0">
+        <div className="flex items-center justify-end gap-2 px-5 pb-5">
           <button
             type="button"
             onClick={onCancel}
             className={cn(
-              "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors",
-              "h-9 px-4 py-2",
-              "bg-secondary text-secondary-foreground hover:bg-secondary/80"
+              "inline-flex h-9 items-center justify-center rounded-md border border-input bg-card px-3.5 text-sm font-medium text-foreground shadow-sm transition-colors",
+              "hover:border-foreground/20 hover:bg-accent active:translate-y-px"
             )}
           >
             {cancelText}
@@ -114,8 +113,7 @@ function ConfirmDialogInner({
             type="button"
             onClick={onConfirm}
             className={cn(
-              "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors",
-              "h-9 px-4 py-2",
+              "inline-flex h-9 items-center justify-center rounded-md px-3.5 text-sm font-medium shadow-sm transition-colors active:translate-y-px",
               variant === "destructive"
                 ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 : "bg-primary text-primary-foreground hover:bg-primary/90"

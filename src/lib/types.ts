@@ -1,15 +1,15 @@
 export type ProxyType = 'ss' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria' | 'hysteria2' | 'anytls' | 'trusttunnel' | 'openvpn' | 'tailscale' | 'gost-relay'
 
 export const CONNECTION_STATUS_COLORS: Record<'connected' | 'disconnected' | 'testing', string> = {
-  connected: 'text-green-500',
-  disconnected: 'text-red-500',
-  testing: 'text-yellow-500',
+  connected: 'text-[hsl(var(--success))]',
+  disconnected: 'text-destructive',
+  testing: 'text-[hsl(var(--warning))]',
 }
 
 export const CONNECTION_STATUS_BG_COLORS: Record<'connected' | 'disconnected' | 'testing', string> = {
-  connected: 'bg-green-500/20',
-  disconnected: 'bg-red-500/20',
-  testing: 'bg-yellow-500/20',
+  connected: 'bg-success-soft',
+  disconnected: 'bg-destructive-soft',
+  testing: 'bg-warning-soft',
 }
 
 export interface ProxyNode {

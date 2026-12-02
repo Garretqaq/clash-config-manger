@@ -3,13 +3,12 @@
 import { useState, useEffect, useCallback } from "react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
-import { Separator } from "@/components/ui/separator"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -18,6 +17,8 @@ import { showToast } from "@/components/ui/toast"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { Label } from "@/components/ui/label"
+import { EmptyState, PageLoading } from "@/components/ui/states"
 import {
   Plus,
   Rss,
@@ -249,142 +250,127 @@ export default function SubscriptionsPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-[50vh]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    )
+    return <PageLoading />
   }
 
   return (
     <>
-      <PageHeader
-        title="订阅管理"
-        description="管理 Clash 订阅链接，同步获取节点"
-      >
-        <Button type="button" onClick={() => setIsAddOpen(true)}>
-          <Plus className="h-4 w-4 mr-2" />
+      <PageHeader title="订阅管理" description="管理 Clash 订阅链接，同步获取节点">
+        <Button size="sm" onClick={() => setIsAddOpen(true)}>
+          <Plus />
           添加订阅
         </Button>
       </PageHeader>
 
       {subscriptions.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center h-64 text-muted-foreground">
-            <Rss className="h-12 w-12 mb-4 opacity-50" />
-            <p>暂无订阅</p>
-            <p className="text-sm">点击上方按钮添加订阅链接</p>
-          </CardContent>
-        </Card>
+        <EmptyState
+          icon={Rss}
+          title="暂无订阅"
+          description="添加一个订阅链接，或在 YAML 标签页里直接粘贴 Clash 配置内容"
+          action={
+            <Button size="sm" onClick={() => setIsAddOpen(true)}>
+              <Plus />
+              添加订阅
+            </Button>
+          }
+        />
       ) : (
-        <div className="space-y-4">
+        <div className="divide-y rounded-lg border bg-card">
           {subscriptions.map((sub) => {
             const isSyncing = syncingIds.has(sub.id)
             const isExpanded = expandedSubs.has(sub.id)
             const hasUrl = Boolean(sub.url && sub.url.trim())
             const groupsCount = sub.groups?.length || 0
+            const nodeCount = sub._count?.nodes || 0
 
             return (
-              <Card key={sub.id} className="hover:border-primary/50 transition-colors">
-                <CardHeader className="pb-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Rss className="h-5 w-5 shrink-0 text-primary" />
-                      <CardTitle className="text-lg truncate">{sub.name}</CardTitle>
-                      <Badge variant={sub.enabled ? "default" : "secondary"} className="ml-2 shrink-0">
+              <div key={sub.id} className="p-4">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
+                    <Rss className="h-3.5 w-3.5 text-muted-foreground" />
+                  </span>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-[13px] font-medium text-foreground">{sub.name}</p>
+                      <Badge variant={sub.enabled ? "success" : "secondary"}>
                         {sub.enabled ? "启用" : "禁用"}
                       </Badge>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-sm text-muted-foreground">
-                        {sub._count?.nodes || 0} 节点
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {nodeCount} 节点
                       </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => toggleExpand(sub.id)}
-                        className="h-8 w-8"
-                        aria-label={isExpanded ? `收起 ${sub.name} 分组` : `展开 ${sub.name} 分组`}
-                        aria-expanded={isExpanded}
-                      >
-                        {isExpanded ? (
-                          <ChevronDown className="h-4 w-4" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4" />
-                        )}
-                      </Button>
                     </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="text-sm text-muted-foreground truncate">
-                    {hasUrl ? sub.url : "本地 YAML 导入（无远程订阅链接）"}
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                      {hasUrl ? sub.url : "本地 YAML 导入（无远程订阅链接）"}
+                    </p>
                   </div>
 
-                  {sub.lastSyncAt && (
-                    <div className="text-xs text-muted-foreground">
-                      上次同步: {formatDate(sub.lastSyncAt)}
-                    </div>
-                  )}
-
-                  {/* 展开显示分组信息（空分组也给出明确提示） */}
-                  {isExpanded && (
-                    <div className="space-y-2 pt-2">
-                      <Separator />
-                      <div className="text-sm font-medium">分组列表</div>
-                      {groupsCount > 0 ? (
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {sub.groups!.map((group) => (
-                            <div
-                              key={group.id}
-                              className="flex items-center gap-2 px-3 py-2 rounded-md bg-muted/50"
-                            >
-                              <Folder className="h-4 w-4 shrink-0 text-primary" />
-                              <span className="text-sm flex-1 truncate">{group.name}</span>
-                              <Badge variant="outline" className="text-xs shrink-0">
-                                {group._count?.nodes || 0}
-                              </Badge>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-xs text-muted-foreground py-1">
-                          暂无关联分组，同步订阅后将自动生成默认分组
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex gap-2 pt-2">
+                  <div className="flex shrink-0 items-center gap-1">
+                    {sub.lastSyncAt && (
+                      <span className="mr-1 hidden text-[11px] text-muted-foreground lg:inline">
+                        {formatDate(sub.lastSyncAt)}
+                      </span>
+                    )}
                     <Button
-                      type="button"
                       variant="outline"
                       size="sm"
-                      className="flex-1"
                       onClick={() => handleSync(sub.id)}
                       disabled={isSyncing}
                     >
-                      {isSyncing ? (
-                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-4 w-4 mr-2" />
-                      )}
-                      {hasUrl ? "同步" : "重新解析 YAML"}
+                      {isSyncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                      {hasUrl ? "同步" : "重新解析"}
                     </Button>
                     <Button
-                      type="button"
                       variant="ghost"
-                      size="icon"
+                      size="icon-sm"
+                      onClick={() => toggleExpand(sub.id)}
+                      aria-label={isExpanded ? `收起 ${sub.name} 分组` : `展开 ${sub.name} 分组`}
+                      aria-expanded={isExpanded}
+                    >
+                      {isExpanded ? <ChevronDown /> : <ChevronRight />}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
                       aria-label={`删除订阅 ${sub.name}`}
-                      className="text-muted-foreground hover:text-destructive"
+                      title="删除订阅"
+                      className="hover:bg-destructive/10 hover:text-destructive"
                       onClick={() => handleDelete(sub.id, sub.name)}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 />
                     </Button>
                   </div>
-                </CardContent>
-              </Card>
+                </div>
+
+                {/* 展开显示分组信息（空分组也给出明确提示） */}
+                {isExpanded && (
+                  <div className="mt-4 pl-12">
+                    <p className="text-label">分组列表</p>
+                    {groupsCount > 0 ? (
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {sub.groups!.map((group) => (
+                          <div
+                            key={group.id}
+                            className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5"
+                          >
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                            <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">
+                              {group.name}
+                            </span>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                              {group._count?.nodes || 0}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-1.5 text-[12px] text-muted-foreground">
+                        暂无关联分组，同步订阅后将自动生成默认分组
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             )
           })}
         </div>
@@ -392,13 +378,14 @@ export default function SubscriptionsPage() {
 
       {/* 添加订阅对话框 */}
       <Dialog open={isAddOpen} onOpenChange={handleAddOpenChange}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>添加订阅</DialogTitle>
+            <DialogDescription>远程链接会定时解析节点；YAML 导入直接解析粘贴的内容</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <label htmlFor="sub-name" className="text-sm font-medium">订阅名称</label>
+          <div className="space-y-3 py-1">
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-name">订阅名称</Label>
               <Input
                 id="sub-name"
                 placeholder="例如: 我的订阅"
@@ -409,51 +396,45 @@ export default function SubscriptionsPage() {
 
             <Tabs value={addTab} onValueChange={setAddTab}>
               <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="url" className="flex items-center gap-2">
-                  <Rss className="h-4 w-4" />
+                <TabsTrigger value="url">
+                  <Rss className="h-3.5 w-3.5" />
                   远程订阅
                 </TabsTrigger>
-                <TabsTrigger value="yaml" className="flex items-center gap-2">
-                  <FileText className="h-4 w-4" />
+                <TabsTrigger value="yaml">
+                  <FileText className="h-3.5 w-3.5" />
                   YAML 导入
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="url" className="space-y-4 mt-4">
-                <div className="space-y-2">
-                  <label htmlFor="sub-url" className="text-sm font-medium">订阅链接</label>
-                  <Input
-                    id="sub-url"
-                    placeholder="https://..."
-                    value={newSub.url}
-                    onChange={(e) => setNewSub((prev) => ({ ...prev, url: e.target.value }))}
-                  />
-                </div>
+              <TabsContent value="url" className="space-y-1.5">
+                <Label htmlFor="sub-url">订阅链接</Label>
+                <Input
+                  id="sub-url"
+                  placeholder="https://…"
+                  value={newSub.url}
+                  onChange={(e) => setNewSub((prev) => ({ ...prev, url: e.target.value }))}
+                />
               </TabsContent>
 
-              <TabsContent value="yaml" className="space-y-4 mt-4">
-                <div className="space-y-2">
-                  <label htmlFor="sub-yaml" className="text-sm font-medium">YAML 内容</label>
-                  <Textarea
-                    id="sub-yaml"
-                    placeholder="mixed-port: 7890&#10;proxies:&#10;  - name: 节点1&#10;    type: trojan&#10;    ..."
-                    value={yamlContent}
-                    onChange={(e) => setYamlContent(e.target.value)}
-                    className="font-mono text-xs min-h-[200px]"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    直接粘贴 Clash 配置文件或节点 URL 列表
-                  </p>
-                </div>
+              <TabsContent value="yaml" className="space-y-1.5">
+                <Label htmlFor="sub-yaml">YAML 内容</Label>
+                <Textarea
+                  id="sub-yaml"
+                  placeholder={"mixed-port: 7890\nproxies:\n  - name: 节点1\n    type: trojan\n    …"}
+                  value={yamlContent}
+                  onChange={(e) => setYamlContent(e.target.value)}
+                  className="min-h-[200px] font-mono text-[12px] leading-relaxed"
+                />
+                <p className="text-[11px] text-muted-foreground">直接粘贴 Clash 配置文件或节点 URL 列表</p>
               </TabsContent>
             </Tabs>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => handleAddOpenChange(false)}>
+            <Button variant="outline" onClick={() => handleAddOpenChange(false)}>
               取消
             </Button>
-            <Button type="button" onClick={handleAdd} disabled={isAdding}>
-              {isAdding ? "提交中..." : addTab === "yaml" ? "导入" : "添加"}
+            <Button onClick={handleAdd} disabled={isAdding}>
+              {isAdding ? "提交中…" : addTab === "yaml" ? "导入" : "添加订阅"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -4,7 +4,6 @@ import { useDroppable } from "@dnd-kit/core"
 import { useCallback, useMemo } from "react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Folder, Trash2, Wifi, Loader2 } from "lucide-react"
 import type { Group, ProxyNode } from "@/lib/types"
@@ -126,82 +125,78 @@ export function GroupCard({
     <div
       ref={setNodeRef}
       className={cn(
-        "rounded-lg border bg-card transition-all",
-        isOver && "ring-2 ring-primary border-primary"
+        "rounded-lg border bg-card transition-colors",
+        isOver && "border-primary/50 bg-primary/[0.03]"
       )}
     >
-      {/* Group Header */}
-      <div className="flex items-center justify-between p-4 border-b">
-        <div className="flex items-center gap-3 min-w-0">
-          <Folder className="h-5 w-5 shrink-0 text-primary" />
-          <div className="min-w-0">
-            <h3 className="font-semibold truncate">{group.name}</h3>
-            <p className="text-xs text-muted-foreground">{group.type}</p>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <h3 className="truncate text-[13px] font-semibold text-foreground">{group.name}</h3>
+          <Badge variant="mono">{nodes.length}</Badge>
+          <span className="hidden truncate font-mono text-[11px] text-muted-foreground sm:inline">
+            {group.type}
+          </span>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+
+        <div className="flex shrink-0 items-center gap-1.5">
           {selectionMode ? (
-            <div className="flex items-center gap-2">
+            <>
               <Checkbox
                 checked={selectedCount === nodes.length && nodes.length > 0}
                 aria-label={`全选分组 ${group.name} 的节点`}
-                onChange={(e) => handleSelectAll(e.target.checked)}
+                onCheckedChange={(checked) => handleSelectAll(checked === true)}
               />
-              <span className="text-sm text-muted-foreground">
+              <span className="mr-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {selectedCount}/{nodes.length}
               </span>
               {selectedCount > 0 && (
-                <Button
+                <button
                   type="button"
-                  variant="destructive"
-                  size="sm"
                   onClick={handleBatchDelete}
+                  className="flex h-7 items-center gap-1 rounded-md bg-destructive px-2 text-[12px] font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
                 >
-                  <Trash2 className="h-4 w-4 mr-1" />
-                  删除 ({selectedCount})
-                </Button>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除 {selectedCount}
+                </button>
               )}
-            </div>
+            </>
           ) : (
             <>
-              <Badge variant="outline">{nodes.length} 节点</Badge>
               {onTestNodes && nodes.length > 0 && (
-                <Button
+                <button
                   type="button"
-                  variant="ghost"
-                  size="sm"
                   onClick={handleGroupTest}
                   disabled={isGroupTesting}
+                  className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent disabled:opacity-50"
                 >
                   {isGroupTesting ? (
-                    <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Wifi className="h-4 w-4 mr-1" />
+                    <Wifi className="h-3.5 w-3.5" />
                   )}
                   测试
-                </Button>
+                </button>
               )}
               {onDeleteGroup && (
-                <Button
+                <button
                   type="button"
-                  variant="ghost"
-                  size="icon"
                   aria-label={`删除分组 ${group.name}`}
-                  className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                  title="删除分组"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                   onClick={() => onDeleteGroup(group.id)}
                 >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               )}
             </>
           )}
         </div>
       </div>
 
-      {/* Nodes List */}
-      <div className="p-4 space-y-2 min-h-[100px]">
+      <div className="space-y-2 p-4">
         {nodes.length === 0 ? (
-          <div className="flex items-center justify-center h-20 text-muted-foreground text-sm border-2 border-dashed rounded-lg">
+          <div className="flex h-20 items-center justify-center rounded-md border border-dashed text-[12px] text-muted-foreground/70">
             拖拽节点到此处
           </div>
         ) : (

@@ -5,11 +5,9 @@ import { useDraggable } from "@dnd-kit/core"
 import { CSS } from "@dnd-kit/utilities"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   GripVertical,
-  Server,
   Trash2,
   Wifi,
   WifiOff,
@@ -17,10 +15,6 @@ import {
   Pencil,
 } from "lucide-react"
 import type { ProxyNode } from "@/lib/types"
-import {
-  CONNECTION_STATUS_COLORS,
-  CONNECTION_STATUS_BG_COLORS,
-} from "@/lib/types"
 
 interface NodeCardProps {
   node: ProxyNode
@@ -35,21 +29,22 @@ interface NodeCardProps {
   onSelect?: (id: string, shiftKey: boolean) => void
 }
 
-const typeColors: Record<string, string> = {
-  ss: "bg-blue-500/20 text-blue-400",
-  ssr: "bg-violet-500/20 text-violet-400",
-  vmess: "bg-green-500/20 text-green-400",
-  vless: "bg-emerald-500/20 text-emerald-400",
-  trojan: "bg-purple-500/20 text-purple-400",
-  socks5: "bg-pink-500/20 text-pink-400",
-  http: "bg-slate-500/20 text-slate-400",
-  hysteria: "bg-orange-500/20 text-orange-400",
-  hysteria2: "bg-amber-500/20 text-amber-400",
-  anytls: "bg-cyan-500/20 text-cyan-400",
-  trusttunnel: "bg-teal-500/20 text-teal-400",
-  openvpn: "bg-indigo-500/20 text-indigo-400",
-  tailscale: "bg-sky-500/20 text-sky-400",
-  "gost-relay": "bg-rose-500/20 text-rose-400",
+/* 协议用统一的中性徽标区分，不靠 14 种颜色 —— 颜色只留给连通状态 */
+const PROTOCOL_LABELS: Record<string, string> = {
+  ss: "SS",
+  ssr: "SSR",
+  vmess: "VMess",
+  vless: "VLESS",
+  trojan: "Trojan",
+  socks5: "SOCKS5",
+  http: "HTTP",
+  hysteria: "Hysteria",
+  hysteria2: "Hysteria2",
+  anytls: "AnyTLS",
+  trusttunnel: "TrustTunnel",
+  openvpn: "OpenVPN",
+  tailscale: "Tailscale",
+  "gost-relay": "GOST",
 }
 
 export const NodeCard = memo(function NodeCard({
@@ -75,15 +70,12 @@ export const NodeCard = memo(function NodeCard({
   }
 
   // 确定显示状态
-  let status: "connected" | "disconnected" | "testing" = "testing"
+  let status: "connected" | "disconnected" | "testing" | null = null
   if (isTesting) {
     status = "testing"
   } else if (connected !== undefined && connected !== null) {
     status = connected ? "connected" : "disconnected"
   }
-
-  const statusColor = CONNECTION_STATUS_COLORS[status]
-  const statusBgColor = CONNECTION_STATUS_BG_COLORS[status]
 
   // 显示的端口号与节点地址（兼容 Tailscale 无 host/port 场景）
   const displayPort = testPort || node.port
@@ -97,22 +89,22 @@ export const NodeCard = memo(function NodeCard({
       : node.server
     : node.type === "tailscale"
       ? tailscaleHostname
-        ? `Tailscale (${tailscaleHostname})`
-        : "Tailscale 节点"
+        ? `tailscale · ${tailscaleHostname}`
+        : "tailscale"
       : displayPort > 0
         ? `:${displayPort}`
-        : "-"
-
-  const showStatusBadge = isTesting || (connected !== undefined && connected !== null)
+        : "—"
 
   return (
     <div
       ref={setNodeRef}
       style={style}
       className={cn(
-        "flex items-center gap-3 rounded-lg border bg-card p-3 transition-all",
-        isDragging ? "opacity-50 shadow-lg ring-2 ring-primary" : "hover:bg-accent",
-        selectable && selected && "ring-2 ring-primary bg-primary/5"
+        "group/node flex h-12 items-center gap-2.5 rounded-md border bg-card px-2.5 transition-[border-color,background-color,box-shadow]",
+        isDragging
+          ? "opacity-60 shadow-elevated ring-1 ring-primary"
+          : "hover:border-foreground/15 hover:bg-accent/40",
+        selectable && selected && "border-primary/40 bg-primary/[0.06] ring-1 ring-primary/30"
       )}
     >
       {selectable && onSelect ? (
@@ -129,7 +121,7 @@ export const NodeCard = memo(function NodeCard({
           onClick={(e) => {
             e.stopPropagation()
           }}
-          onChange={() => {
+          onCheckedChange={() => {
             const isShift = shiftKeyRef.current
             shiftKeyRef.current = false
             onSelect(node.id, isShift)
@@ -141,101 +133,96 @@ export const NodeCard = memo(function NodeCard({
           aria-label={`拖拽节点 ${node.name}`}
           {...attributes}
           {...listeners}
-          className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground"
+          className="-ml-1 flex h-7 w-5 shrink-0 cursor-grab items-center justify-center text-muted-foreground/40 transition-colors hover:text-muted-foreground active:cursor-grabbing"
         >
-          <GripVertical className="h-4 w-4" />
+          <GripVertical className="h-3.5 w-3.5" />
         </button>
       )}
 
-      <Server className="h-4 w-4 shrink-0 text-muted-foreground" />
-
-      <div className="flex-1 min-w-0">
-        <p className="font-medium truncate text-sm">{node.name}</p>
-        <p className="text-xs text-muted-foreground truncate">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
+        <p className="truncate text-[13px] font-medium text-foreground">{node.name}</p>
+        <p className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
           {displayEndpoint}
         </p>
       </div>
 
-      {/* 连通性状态显示 */}
-      {showStatusBadge && (
-        <div
+      {/* 连通状态：颜色只在这一处出现 */}
+      {status && (
+        <span
           className={cn(
-            "flex items-center gap-1 px-2 py-1 rounded-md text-xs font-mono min-w-[70px] justify-center",
-            statusBgColor,
-            statusColor
+            "flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums",
+            status === "connected" && "bg-success-soft",
+            status === "disconnected" && "bg-destructive-soft",
+            status === "testing" && "bg-muted text-muted-foreground"
           )}
         >
-          {isTesting ? (
+          {status === "testing" ? (
             <Loader2 className="h-3 w-3 animate-spin" />
-          ) : connected ? (
+          ) : status === "connected" ? (
             <Wifi className="h-3 w-3" />
           ) : (
             <WifiOff className="h-3 w-3" />
           )}
-          <span>{isTesting ? "测试中" : connected ? "正常" : "失败"}</span>
-        </div>
+          {status === "testing" ? "测试中" : status === "connected" ? "正常" : "失败"}
+        </span>
       )}
 
-      <Badge
-        variant="secondary"
-        className={cn("text-xs shrink-0", typeColors[node.type] || "bg-gray-500/20 text-gray-400")}
-      >
-        {node.type.toUpperCase()}
+      <Badge variant="mono" className="hidden shrink-0 sm:inline-flex">
+        {PROTOCOL_LABELS[node.type] || node.type}
       </Badge>
 
-      {/* 测试按钮 */}
-      {onTest && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={`测试节点 ${node.name}`}
-          className="h-8 w-8 text-muted-foreground hover:text-primary"
-          onClick={(e) => {
-            e.stopPropagation()
-            onTest(node.id)
-          }}
-          disabled={isTesting}
-        >
-          {isTesting ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Wifi className="h-4 w-4" />
-          )}
-        </Button>
-      )}
+      {/* 操作区：默认低对比，悬停或聚焦时提亮，避免每行都是三个实心图标 */}
+      <div className="flex shrink-0 items-center opacity-60 transition-opacity group-hover/node:opacity-100 group-focus-within/node:opacity-100">
+        {onTest && (
+          <button
+            type="button"
+            aria-label={`测试节点 ${node.name}`}
+            title="测试连通"
+            className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary disabled:opacity-50"
+            onClick={(e) => {
+              e.stopPropagation()
+              onTest(node.id)
+            }}
+            disabled={isTesting}
+          >
+            {isTesting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Wifi className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
 
-      {onEdit && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={`编辑节点 ${node.name}`}
-          className="h-8 w-8 text-muted-foreground hover:text-primary"
-          onClick={(e) => {
-            e.stopPropagation()
-            onEdit(node)
-          }}
-        >
-          <Pencil className="h-4 w-4" />
-        </Button>
-      )}
+        {onEdit && (
+          <button
+            type="button"
+            aria-label={`编辑节点 ${node.name}`}
+            title="编辑"
+            className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary"
+            onClick={(e) => {
+              e.stopPropagation()
+              onEdit(node)
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+        )}
 
-      {onDelete && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={`删除节点 ${node.name}`}
-          className="h-8 w-8 text-muted-foreground hover:text-destructive"
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete(node.id)
-          }}
-        >
-          <Trash2 className="h-4 w-4" />
-        </Button>
-      )}
+        {onDelete && (
+          <button
+            type="button"
+            aria-label={`删除节点 ${node.name}`}
+            title="删除"
+            className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+            onClick={(e) => {
+              e.stopPropagation()
+              onDelete(node.id)
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
     </div>
   )
 })

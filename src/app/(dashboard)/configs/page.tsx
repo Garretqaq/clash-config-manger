@@ -27,6 +27,8 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { Save, Server, Folder, Plus, Loader2, AlertCircle } from "lucide-react"
+import { ErrorState, PageLoading } from "@/components/ui/states"
+import { cn } from "@/lib/utils"
 import { ClashGenerator } from "@/lib/clash-generator"
 import { parseRules, serializeRules, type RuleItem } from "@/lib/clash-rules"
 import {
@@ -115,7 +117,7 @@ export default function ConfigsPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [isAddGroupOpen, setIsAddGroupOpen] = useState(false)
   const [newGroupName, setNewGroupName] = useState("")
-  const [nodePoolWidth, setNodePoolWidth] = useState(320)
+  const [nodePoolWidth, setNodePoolWidth] = useState(360)
   const [rules, setRules] = useState<RuleItem[]>([])
   const [ruleProviders, setRuleProviders] = useState<RuleProviderItem[]>([])
   const [dns, setDns] = useState<DnsConfig>({})
@@ -480,29 +482,15 @@ export default function ConfigsPage() {
   )
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-[50vh]">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
+    return <PageLoading />
   }
 
   if (loadError) {
     return (
-      <div className="flex items-center justify-center h-[50vh] px-4">
-        <Card className="max-w-md w-full text-center">
-          <CardContent className="pt-6 space-y-4">
-            <AlertCircle className="h-12 w-12 text-destructive mx-auto" />
-            <div>
-              <h2 className="text-lg font-semibold">加载失败</h2>
-              <p className="text-sm text-muted-foreground mt-1">{loadError}</p>
-            </div>
-            <Button type="button" onClick={handleRetry}>
-              重试
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
+      <>
+        <PageHeader title="配置生成" description="选择模板，拖拽节点生成配置文件" />
+        <ErrorState title="加载失败" description={loadError} onRetry={handleRetry} />
+      </>
     )
   }
 
@@ -518,65 +506,73 @@ export default function ConfigsPage() {
       }}
       onDragCancel={handleDragCancel}
     >
-      <PageHeader title="配置生成" description="选择模板，拖拽节点生成配置文件">
-        <Button
-          type="button"
-          onClick={() => setIsSaveOpen(true)}
-          disabled={!selectedTemplate || isSaving}
-        >
-          <Save className="h-4 w-4 mr-2" />
+      <PageHeader title="配置生成" description="选择模板，把节点拖进分组，再保存为配置文件">
+        <Button size="sm" onClick={() => setIsSaveOpen(true)} disabled={!selectedTemplate || isSaving}>
+          <Save />
           保存配置
         </Button>
       </PageHeader>
 
-      <div className="flex gap-6">
+      <div className="flex gap-5">
         {/* 左侧：节点池（支持拖回，可调整宽度） */}
         <ResizablePanel
           width={nodePoolWidth}
           minWidth={200}
-          maxWidth={500}
+          maxWidth={560}
           onWidthChange={setNodePoolWidth}
         >
           <DroppableNodePool poolGroupList={poolGroupList} />
         </ResizablePanel>
 
         {/* 右侧：分组配置 + 预览 */}
-        <div className="flex-1 space-y-4 min-w-0">
+        <div className="min-w-0 flex-1 space-y-4">
           {/* 模板选择 */}
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">选择模板</CardTitle>
-            </CardHeader>
-            <CardContent>
+          <div className="rounded-lg border bg-card shadow-soft">
+            <div className="flex items-center gap-2 border-b px-5 py-3.5">
+              <span className="text-[13px] font-semibold text-foreground">模板</span>
+              {selectedTemplate && <Badge variant="mono">{selectedTemplate.name}</Badge>}
+            </div>
+            <div className="p-4">
               {templates.length === 0 ? (
-                <p className="text-sm text-muted-foreground">暂无可用模板，请先在模板管理页创建模板</p>
+                <p className="text-[12px] text-muted-foreground">暂无可用模板，请先在模板管理页创建模板</p>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {templates.map((template) => (
-                    <Button
-                      key={template.id}
-                      type="button"
-                      variant={selectedTemplate?.id === template.id ? "default" : "outline"}
-                      size="sm"
-                      onClick={() => handleSelectTemplate(template)}
-                    >
-                      {template.name}
-                      {template.isDefault && <Badge className="ml-2 text-xs">默认</Badge>}
-                    </Button>
-                  ))}
+                  {templates.map((template) => {
+                    const active = selectedTemplate?.id === template.id
+                    return (
+                      <button
+                        key={template.id}
+                        type="button"
+                        onClick={() => handleSelectTemplate(template)}
+                        aria-pressed={active}
+                        className={cn(
+                          "flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium transition-colors",
+                          active
+                            ? "border-primary/40 bg-primary/[0.07] text-foreground"
+                            : "border-input bg-card text-muted-foreground hover:border-foreground/20 hover:text-foreground"
+                        )}
+                      >
+                        {template.name}
+                        {template.isDefault && (
+                          <span className="font-mono text-[10px] uppercase text-muted-foreground">默认</span>
+                        )}
+                      </button>
+                    )
+                  })}
                 </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </div>
 
           {/* 分组区域 */}
           {selectedTemplate && (
             <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">分组配置</CardTitle>
+              <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
+                <CardTitle className="text-[13px]">分组配置</CardTitle>
+                <Badge variant="mono">{Object.keys(nodeMapping).length}</Badge>
               </CardHeader>
-              <CardContent>
-                <div className="grid gap-4 md:grid-cols-2">
+              <CardContent className="pt-3">
+                <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                   {Object.keys(nodeMapping).map((groupName) => {
                     const items = nodeMapping[groupName] || []
                     const { nestedGroups, nodes: groupNodes } = separateNestedGroupsAndNodes(
@@ -599,14 +595,8 @@ export default function ConfigsPage() {
                     )
                   })}
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-4 w-full"
-                  onClick={() => setIsAddGroupOpen(true)}
-                >
-                  <Plus className="h-4 w-4 mr-2" />
+                <Button variant="outline" size="sm" className="mt-3 w-full" onClick={() => setIsAddGroupOpen(true)}>
+                  <Plus />
                   添加分组
                 </Button>
               </CardContent>
@@ -633,18 +623,21 @@ export default function ConfigsPage() {
 
           {/* 配置预览 */}
           <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">配置预览</CardTitle>
+            <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
+              <CardTitle className="text-[13px]">配置预览</CardTitle>
+              <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+                {previewContent ? `${previewContent.split("\n").length} 行` : "—"}
+              </span>
             </CardHeader>
-            <CardContent>
+            <CardContent className="pt-3">
               {previewError ? (
-                <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive-soft px-3 py-2 text-[12px] leading-relaxed">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>预览生成失败：{previewError}</span>
                 </div>
               ) : (
-                <ScrollArea className="h-[300px] rounded-lg border">
-                  <pre className="p-4 text-xs font-mono whitespace-pre-wrap">
+                <ScrollArea className="h-[300px] rounded-md border bg-muted/30">
+                  <pre className="p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
                     {previewContent || "选择模板后将显示预览"}
                   </pre>
                 </ScrollArea>
@@ -657,15 +650,15 @@ export default function ConfigsPage() {
       {/* 拖拽预览 */}
       <DragOverlay>
         {activeNode && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-md border bg-card shadow-lg">
-            <Server className="h-3 w-3 text-primary" />
-            <span className="text-sm">{activeNode.name}</span>
+          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
+            <Server className="h-3 w-3 text-muted-foreground" />
+            <span className="text-[12px] text-foreground">{activeNode.name}</span>
           </div>
         )}
         {activeGroupName && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-md border bg-card shadow-lg">
-            <Folder className="h-3.5 w-3.5 text-primary" />
-            <span className="text-sm font-medium">{activeGroupName}</span>
+          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
+            <Folder className="h-3.5 w-3.5 text-muted-foreground" />
+            <span className="text-[12px] font-medium text-foreground">{activeGroupName}</span>
           </div>
         )}
       </DragOverlay>
@@ -676,10 +669,11 @@ export default function ConfigsPage() {
           <DialogHeader>
             <DialogTitle>保存配置</DialogTitle>
           </DialogHeader>
-          <div className="py-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">配置名称</label>
+          <div className="space-y-1.5 py-1">
+            <div className="space-y-1.5">
+              <label className="text-[13px] font-medium" htmlFor="config-name">配置名称</label>
               <Input
+                id="config-name"
                 placeholder="例如: 我的配置"
                 value={configName}
                 disabled={isSaving}
@@ -693,17 +687,12 @@ export default function ConfigsPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsSaveOpen(false)}
-              disabled={isSaving}
-            >
+            <Button variant="outline" onClick={() => setIsSaveOpen(false)} disabled={isSaving}>
               取消
             </Button>
-            <Button type="button" onClick={handleSaveConfig} disabled={isSaving}>
-              {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              保存
+            <Button onClick={handleSaveConfig} disabled={isSaving}>
+              {isSaving && <Loader2 className="animate-spin" />}
+              保存配置
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -721,10 +710,11 @@ export default function ConfigsPage() {
           <DialogHeader>
             <DialogTitle>添加分组</DialogTitle>
           </DialogHeader>
-          <div className="py-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">分组名称</label>
+          <div className="space-y-1.5 py-1">
+            <div className="space-y-1.5">
+              <label className="text-[13px] font-medium" htmlFor="new-group-name">分组名称</label>
               <Input
+                id="new-group-name"
                 placeholder="例如: 香港节点"
                 value={newGroupName}
                 onChange={(e) => setNewGroupName(e.target.value)}
@@ -738,7 +728,6 @@ export default function ConfigsPage() {
           </div>
           <DialogFooter>
             <Button
-              type="button"
               variant="outline"
               onClick={() => {
                 setIsAddGroupOpen(false)
@@ -747,7 +736,7 @@ export default function ConfigsPage() {
             >
               取消
             </Button>
-            <Button type="button" onClick={handleAddGroup}>添加</Button>
+            <Button onClick={handleAddGroup}>添加分组</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

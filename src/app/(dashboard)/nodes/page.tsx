@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/select"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { showToast } from "@/components/ui/toast"
+import { PageLoading } from "@/components/ui/states"
 import { FolderPlus, Plus, ChevronDown, ChevronRight, Eye, Code, Wifi, Loader2, CheckSquare, Square } from "lucide-react"
 import type { ProxyNode, Group, ProxyType } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -171,6 +172,8 @@ const EMPTY_NODE_FORM: NewNodeForm = {
   params: {},
 }
 
+// Radix Select 不允许空字符串作为 value，用哨兵值表示"不分配分组"
+const NO_GROUP_VALUE = "__no_group__"
 const OBJECT_MARKER = "__is_object__"
 const ARRAY_MARKER = "__is_array__"
 const NUMBER_MARKER = "__is_number__"
@@ -994,11 +997,7 @@ export default function NodesPage() {
   const editAdvancedParams = NODE_TYPE_PARAMS[editNode.type] || []
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-[50vh]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    )
+    return <PageLoading />
   }
 
   return (
@@ -1007,40 +1006,36 @@ export default function NodesPage() {
         title="节点管理"
         description={selectionMode ? "选择节点进行批量操作" : "管理代理节点，拖拽节点到分组中"}
       >
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {selectionMode ? (
-            <Button type="button" variant="outline" onClick={toggleSelectionMode}>
-              <Square className="h-4 w-4 mr-2" />
+            <Button variant="outline" size="sm" onClick={toggleSelectionMode}>
+              <Square />
               取消选择
             </Button>
           ) : (
             <>
-              <Button type="button" onClick={() => setIsAddNodeOpen(true)}>
-                <Plus className="h-4 w-4 mr-2" />
+              <Button size="sm" onClick={() => setIsAddNodeOpen(true)}>
+                <Plus />
                 添加节点
               </Button>
-              <Button type="button" variant="outline" onClick={() => setIsAddGroupOpen(true)}>
-                <FolderPlus className="h-4 w-4 mr-2" />
+              <Button variant="outline" size="sm" onClick={() => setIsAddGroupOpen(true)}>
+                <FolderPlus />
                 新建分组
               </Button>
               {nodes.length > 0 && (
                 <Button
-                  type="button"
-                  variant="secondary"
+                  variant="outline"
+                  size="sm"
                   onClick={() => handleTestNodes(nodes.map((n) => n.id))}
                   disabled={testingNodes.size > 0}
                 >
-                  {testingNodes.size > 0 ? (
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                  ) : (
-                    <Wifi className="h-4 w-4 mr-2" />
-                  )}
+                  {testingNodes.size > 0 ? <Loader2 className="animate-spin" /> : <Wifi />}
                   测试连通
                 </Button>
               )}
               {nodes.length > 0 && (
-                <Button type="button" variant="outline" onClick={toggleSelectionMode}>
-                  <CheckSquare className="h-4 w-4 mr-2" />
+                <Button variant="ghost" size="sm" onClick={toggleSelectionMode}>
+                  <CheckSquare />
                   选择
                 </Button>
               )}
@@ -1049,7 +1044,7 @@ export default function NodesPage() {
         </div>
       </PageHeader>
 
-      <div className="space-y-6">
+      <div className="space-y-3">
         <NodePool
           nodes={poolNodes}
           onDeleteNode={handleDeleteNode}
@@ -1064,7 +1059,7 @@ export default function NodesPage() {
           onSelectionChange={handleSelectionChange}
         />
 
-        <div className="grid gap-6 md:grid-cols-2">
+        <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
           {groups.map((group) => (
             <GroupCard
               key={group.id}
@@ -1096,7 +1091,7 @@ export default function NodesPage() {
           <DialogHeader>
             <DialogTitle>新建分组</DialogTitle>
           </DialogHeader>
-          <div className="py-4">
+          <div className="py-1">
             <Input
               placeholder="分组名称"
               value={newGroupName}
@@ -1110,11 +1105,11 @@ export default function NodesPage() {
             />
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => handleAddGroupOpenChange(false)}>
+            <Button variant="outline" onClick={() => handleAddGroupOpenChange(false)}>
               取消
             </Button>
-            <Button type="button" onClick={handleAddGroup} disabled={isAddingGroup || !newGroupName.trim()}>
-              {isAddingGroup ? "创建中..." : "创建"}
+            <Button onClick={handleAddGroup} disabled={isAddingGroup || !newGroupName.trim()}>
+              {isAddingGroup ? "创建中…" : "创建"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1127,11 +1122,11 @@ export default function NodesPage() {
             <DialogTitle>添加节点</DialogTitle>
           </DialogHeader>
 
-          <div className="grid gap-4 py-4">
+          <div className="grid gap-4 py-1">
             {/* 基本信息 */}
-            <div className="space-y-3">
-              <Label className="text-sm font-semibold text-muted-foreground">基本信息</Label>
-              <div className="space-y-2">
+            <div className="space-y-2.5">
+              <p className="text-label">基本信息</p>
+              <div className="space-y-1.5">
                 <Label htmlFor="node-name">节点名称</Label>
                 <Input
                   id="node-name"
@@ -1141,7 +1136,7 @@ export default function NodesPage() {
                 />
               </div>
               <div className="grid grid-cols-3 gap-3">
-                <div className={cn("space-y-2", newNode.type === "tailscale" && "col-span-3")}>
+                <div className={cn("space-y-1.5", newNode.type === "tailscale" && "col-span-3")}>
                   <Label htmlFor="node-type">类型</Label>
                   <Select
                     value={newNode.type}
@@ -1169,7 +1164,7 @@ export default function NodesPage() {
                 </div>
                 {newNode.type !== "tailscale" && (
                   <>
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <Label htmlFor="node-server">服务器</Label>
                       <Input
                         id="node-server"
@@ -1178,7 +1173,7 @@ export default function NodesPage() {
                         onChange={(e) => setNewNode((prev) => ({ ...prev, server: e.target.value }))}
                       />
                     </div>
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <Label htmlFor="node-port">端口</Label>
                       <Input
                         id="node-port"
@@ -1190,17 +1185,19 @@ export default function NodesPage() {
                   </>
                 )}
               </div>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="node-group">分配到分组（可选）</Label>
                 <Select
-                  value={newNode.groupId}
-                  onValueChange={(value) => setNewNode((prev) => ({ ...prev, groupId: value }))}
+                  value={newNode.groupId || NO_GROUP_VALUE}
+                  onValueChange={(value) =>
+                    setNewNode((prev) => ({ ...prev, groupId: value === NO_GROUP_VALUE ? "" : value }))
+                  }
                 >
                   <SelectTrigger id="node-group">
                     <SelectValue placeholder="节点池（不分配）" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">节点池（不分配）</SelectItem>
+                    <SelectItem value={NO_GROUP_VALUE}>节点池（不分配）</SelectItem>
                     {groups.map((group) => (
                       <SelectItem key={group.id} value={group.id}>
                         {group.name}
@@ -1212,25 +1209,25 @@ export default function NodesPage() {
             </div>
 
             {/* 高级配置 */}
-            <div className="border-t pt-4">
+            <div className="border-t pt-3">
               <Button
-                type="button"
                 variant="ghost"
-                className="w-full justify-between h-auto py-2"
+                className="h-8 w-full justify-between px-2 text-[13px]"
                 onClick={() => setShowAdvanced(!showAdvanced)}
+                aria-expanded={showAdvanced}
               >
-                <span className="flex items-center gap-2">
-                  <Code className="h-4 w-4" />
+                <span className="flex items-center gap-1.5">
+                  <Code className="h-3.5 w-3.5" />
                   高级配置
                 </span>
-                {showAdvanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               </Button>
 
               {showAdvanced && (
-                <div className="mt-3 space-y-3 p-4 bg-muted/50 rounded-lg">
-                  <Label className="text-xs text-muted-foreground">
+                <div className="mt-2 space-y-2.5 rounded-md border bg-muted/30 p-3">
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
                     根据节点类型显示对应配置项，留空则不生成该字段
-                  </Label>
+                  </p>
                   <div className="grid grid-cols-2 gap-3">
                     {advancedParams.map((param) => (
                       <div key={param.key} className="space-y-1">
@@ -1251,26 +1248,26 @@ export default function NodesPage() {
             </div>
 
             {/* 预览 */}
-            <div className="border-t pt-4">
+            <div className="border-t pt-3">
               <Button
-                type="button"
                 variant="ghost"
-                className="w-full justify-between h-auto py-2"
+                className="h-8 w-full justify-between px-2 text-[13px]"
                 onClick={() => {
                   if (!showPreview) setYamlEditText(yamlPreview)
                   setShowPreview(!showPreview)
                 }}
+                aria-expanded={showPreview}
               >
-                <span className="flex items-center gap-2">
-                  <Eye className="h-4 w-4" />
+                <span className="flex items-center gap-1.5">
+                  <Eye className="h-3.5 w-3.5" />
                   YAML 预览
                 </span>
-                {showPreview ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                {showPreview ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               </Button>
 
               {showPreview && (
                 <textarea
-                  className="mt-3 w-full p-4 bg-zinc-950 rounded-lg text-xs text-zinc-300 font-mono whitespace-pre resize-none outline-none border border-zinc-800 focus:border-zinc-600"
+                  className="mt-2 w-full resize-none whitespace-pre rounded-md border bg-muted/40 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors focus:border-primary/60 focus:ring-2 focus:ring-ring/25"
                   rows={Math.max(6, yamlEditText.split("\n").length + 1)}
                   value={yamlEditText}
                   onFocus={() => {
@@ -1298,17 +1295,17 @@ export default function NodesPage() {
                 />
               )}
               {showPreview && yamlError && (
-                <p className="mt-2 text-xs text-red-400">{yamlError}</p>
+                <p className="mt-1.5 text-[11px] text-destructive">{yamlError}</p>
               )}
             </div>
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => handleAddNodeOpenChange(false)}>
+            <Button variant="outline" onClick={() => handleAddNodeOpenChange(false)}>
               取消
             </Button>
-            <Button type="button" onClick={handleAddNode} disabled={isAddingNode || !!yamlError}>
-              {isAddingNode ? "添加中..." : "添加"}
+            <Button onClick={handleAddNode} disabled={isAddingNode || !!yamlError}>
+              {isAddingNode ? "添加中…" : "添加节点"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1321,11 +1318,11 @@ export default function NodesPage() {
             <DialogTitle>编辑节点</DialogTitle>
           </DialogHeader>
 
-          <div className="grid gap-4 py-4">
+          <div className="grid gap-4 py-1">
             {/* 基本信息 */}
-            <div className="space-y-3">
-              <Label className="text-sm font-semibold text-muted-foreground">基本信息</Label>
-              <div className="space-y-2">
+            <div className="space-y-2.5">
+              <p className="text-label">基本信息</p>
+              <div className="space-y-1.5">
                 <Label htmlFor="edit-node-name">节点名称</Label>
                 <Input
                   id="edit-node-name"
@@ -1335,7 +1332,7 @@ export default function NodesPage() {
                 />
               </div>
               <div className="grid grid-cols-3 gap-3">
-                <div className={cn("space-y-2", editNode.type === "tailscale" && "col-span-3")}>
+                <div className={cn("space-y-1.5", editNode.type === "tailscale" && "col-span-3")}>
                   <Label htmlFor="edit-node-type">类型</Label>
                   <Select
                     value={editNode.type}
@@ -1364,7 +1361,7 @@ export default function NodesPage() {
                 </div>
                 {editNode.type !== "tailscale" && (
                   <>
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <Label htmlFor="edit-node-server">服务器</Label>
                       <Input
                         id="edit-node-server"
@@ -1373,7 +1370,7 @@ export default function NodesPage() {
                         onChange={(e) => setEditNode((prev) => ({ ...prev, server: e.target.value }))}
                       />
                     </div>
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <Label htmlFor="edit-node-port">端口</Label>
                       <Input
                         id="edit-node-port"
@@ -1385,17 +1382,19 @@ export default function NodesPage() {
                   </>
                 )}
               </div>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="edit-node-group">分配到分组（可选）</Label>
                 <Select
-                  value={editNode.groupId}
-                  onValueChange={(value) => setEditNode((prev) => ({ ...prev, groupId: value }))}
+                  value={editNode.groupId || NO_GROUP_VALUE}
+                  onValueChange={(value) =>
+                    setEditNode((prev) => ({ ...prev, groupId: value === NO_GROUP_VALUE ? "" : value }))
+                  }
                 >
                   <SelectTrigger id="edit-node-group">
                     <SelectValue placeholder="节点池（不分配）" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">节点池（不分配）</SelectItem>
+                    <SelectItem value={NO_GROUP_VALUE}>节点池（不分配）</SelectItem>
                     {groups.map((group) => (
                       <SelectItem key={group.id} value={group.id}>
                         {group.name}
@@ -1407,25 +1406,25 @@ export default function NodesPage() {
             </div>
 
             {/* 高级配置 */}
-            <div className="border-t pt-4">
+            <div className="border-t pt-3">
               <Button
-                type="button"
                 variant="ghost"
-                className="w-full justify-between h-auto py-2"
+                className="h-8 w-full justify-between px-2 text-[13px]"
                 onClick={() => setShowEditAdvanced(!showEditAdvanced)}
+                aria-expanded={showEditAdvanced}
               >
-                <span className="flex items-center gap-2">
-                  <Code className="h-4 w-4" />
+                <span className="flex items-center gap-1.5">
+                  <Code className="h-3.5 w-3.5" />
                   高级配置
                 </span>
-                {showEditAdvanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                {showEditAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               </Button>
 
               {showEditAdvanced && (
-                <div className="mt-3 space-y-3 p-4 bg-muted/50 rounded-lg">
-                  <Label className="text-xs text-muted-foreground">
+                <div className="mt-2 space-y-2.5 rounded-md border bg-muted/30 p-3">
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
                     根据节点类型显示对应配置项，留空则不生成该字段
-                  </Label>
+                  </p>
                   <div className="grid grid-cols-2 gap-3">
                     {editAdvancedParams.map((param) => (
                       <div key={param.key} className="space-y-1">
@@ -1446,26 +1445,26 @@ export default function NodesPage() {
             </div>
 
             {/* 预览 */}
-            <div className="border-t pt-4">
+            <div className="border-t pt-3">
               <Button
-                type="button"
                 variant="ghost"
-                className="w-full justify-between h-auto py-2"
+                className="h-8 w-full justify-between px-2 text-[13px]"
                 onClick={() => {
                   if (!showEditPreview) setEditYamlEditText(editYamlPreview)
                   setShowEditPreview(!showEditPreview)
                 }}
+                aria-expanded={showEditPreview}
               >
-                <span className="flex items-center gap-2">
-                  <Eye className="h-4 w-4" />
+                <span className="flex items-center gap-1.5">
+                  <Eye className="h-3.5 w-3.5" />
                   YAML 预览
                 </span>
-                {showEditPreview ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                {showEditPreview ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               </Button>
 
               {showEditPreview && (
                 <textarea
-                  className="mt-3 w-full p-4 bg-zinc-950 rounded-lg text-xs text-zinc-300 font-mono whitespace-pre resize-none outline-none border border-zinc-800 focus:border-zinc-600"
+                  className="mt-2 w-full resize-none whitespace-pre rounded-md border bg-muted/40 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors focus:border-primary/60 focus:ring-2 focus:ring-ring/25"
                   rows={Math.max(6, editYamlEditText.split("\n").length + 1)}
                   value={editYamlEditText}
                   onFocus={() => {
@@ -1493,17 +1492,17 @@ export default function NodesPage() {
                 />
               )}
               {showEditPreview && editYamlError && (
-                <p className="mt-2 text-xs text-red-400">{editYamlError}</p>
+                <p className="mt-1.5 text-[11px] text-destructive">{editYamlError}</p>
               )}
             </div>
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => handleEditNodeOpenChange(false)}>
+            <Button variant="outline" onClick={() => handleEditNodeOpenChange(false)}>
               取消
             </Button>
-            <Button type="button" onClick={handleEditNode} disabled={isSavingEdit || !!editYamlError}>
-              {isSavingEdit ? "保存中..." : "保存"}
+            <Button onClick={handleEditNode} disabled={isSavingEdit || !!editYamlError}>
+              {isSavingEdit ? "保存中…" : "保存更改"}
             </Button>
           </DialogFooter>
         </DialogContent>

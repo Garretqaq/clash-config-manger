@@ -157,16 +157,24 @@ export function RulesEditor({
 
   return (
     <Card>
-      <CardHeader className="pb-3 cursor-pointer select-none" onClick={() => setExpanded((v) => !v)}>
-        <CardTitle className="text-base flex items-center gap-2">
-          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          <ListFilter className="h-4 w-4 text-primary" />
-          规则配置
-          <Badge variant="secondary" className="ml-1">{rules.length}</Badge>
-        </CardTitle>
-      </CardHeader>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex w-full items-center gap-2 px-4 py-3 text-left"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        )}
+        <ListFilter className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="text-[13px] font-semibold text-foreground">规则</span>
+        <Badge variant="mono">{rules.length}</Badge>
+        <span className="ml-auto text-[11px] text-muted-foreground">按顺序匹配，最后一条为兜底</span>
+      </button>
       {expanded && (
-        <CardContent>
+        <CardContent className="px-4 pb-4">
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -198,8 +206,8 @@ export function RulesEditor({
               </SortableContext>
             </ScrollArea>
           </DndContext>
-          <Button type="button" variant="outline" size="sm" className="mt-2 w-full" onClick={addRule}>
-            <Plus className="h-4 w-4 mr-2" />
+          <Button variant="outline" size="sm" className="mt-2 w-full" onClick={addRule}>
+            <Plus />
             添加规则
           </Button>
         </CardContent>
@@ -254,7 +262,7 @@ function SortableRuleRow({
         aria-label="拖拽排序规则"
         {...attributes}
         {...listeners}
-        className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground shrink-0 px-0.5"
+        className="shrink-0 px-0.5 text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
       >
         <GripVertical className="h-3.5 w-3.5" />
       </button>
@@ -263,19 +271,20 @@ function SortableRuleRow({
           <Button
             type="button"
             variant="outline"
-            className="w-36 h-8 justify-between font-mono text-xs shrink-0"
+            size="sm"
+            className="w-32 shrink-0 justify-between px-2 font-mono text-[11px]"
           >
             <span className="truncate">{rule.type || "选择类型"}</span>
-            <ChevronDown className="h-3 w-3 opacity-50 shrink-0" />
+            <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent className="max-h-60 overflow-y-auto w-36">
+        <DropdownMenuContent className="max-h-64 w-32 overflow-y-auto">
           <DropdownMenuRadioGroup
             value={rule.type}
             onValueChange={(v) => onUpdate(index, { type: v })}
           >
             {RULE_TYPES.map((t) => (
-              <DropdownMenuRadioItem key={t} value={t} className="text-xs font-mono">
+              <DropdownMenuRadioItem key={t} value={t} className="font-mono text-[11px]">
                 {t}
               </DropdownMenuRadioItem>
             ))}
@@ -286,7 +295,7 @@ function SortableRuleRow({
       <div className="flex-1 flex items-center gap-1 min-w-0">
         <Input
           className={cn(
-            "flex-1 h-8 font-mono text-xs",
+            "h-8 flex-1 font-mono text-[11px]",
             isInvalidProviderRef && "border-destructive text-destructive"
           )}
           value={rule.value}
@@ -305,16 +314,16 @@ function SortableRuleRow({
               <Button
                 type="button"
                 variant="outline"
-                size="icon"
-                className="h-8 w-8 shrink-0"
+                size="icon-sm"
+                className="shrink-0"
                 title="选择已有规则集"
                 aria-label="选择已有规则集"
               >
                 <ChevronDown className="h-3.5 w-3.5" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent className="max-h-60 overflow-y-auto w-48">
-              <DropdownMenuLabel className="text-xs text-muted-foreground">
+            <DropdownMenuContent className="max-h-64 w-48 overflow-y-auto">
+              <DropdownMenuLabel className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
                 已有规则集
               </DropdownMenuLabel>
               <DropdownMenuRadioGroup
@@ -322,7 +331,7 @@ function SortableRuleRow({
                 onValueChange={(v) => onUpdate(index, { value: v })}
               >
                 {providerNames.map((name) => (
-                  <DropdownMenuRadioItem key={name} value={name} className="text-xs font-mono">
+                  <DropdownMenuRadioItem key={name} value={name} className="font-mono text-[11px]">
                     {name}
                   </DropdownMenuRadioItem>
                 ))}
@@ -338,7 +347,7 @@ function SortableRuleRow({
             type="button"
             variant="outline"
             className={cn(
-              "w-36 h-8 justify-between font-mono text-xs shrink-0",
+              "w-32 shrink-0 justify-between px-2 font-mono text-[11px]",
               isDanglingTarget && "border-destructive text-destructive"
             )}
             title={isDanglingTarget ? `目标分组 "${rule.target}" 不存在` : undefined}
@@ -347,23 +356,23 @@ function SortableRuleRow({
             <ChevronDown className="h-3 w-3 opacity-50 shrink-0" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent className="max-h-60 overflow-y-auto w-36">
+        <DropdownMenuContent className="max-h-64 w-32 overflow-y-auto">
           <DropdownMenuRadioGroup
             value={rule.target}
             onValueChange={(v) => onUpdate(index, { target: v })}
           >
-            <DropdownMenuLabel className="text-xs text-muted-foreground">策略</DropdownMenuLabel>
+            <DropdownMenuLabel className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">策略</DropdownMenuLabel>
             {policies.map((t) => (
-              <DropdownMenuRadioItem key={t} value={t} className="text-xs font-mono">
+              <DropdownMenuRadioItem key={t} value={t} className="font-mono text-[11px]">
                 {t}
               </DropdownMenuRadioItem>
             ))}
             {groupTargets.length > 0 && (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs text-muted-foreground">分组</DropdownMenuLabel>
+                <DropdownMenuLabel className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">分组</DropdownMenuLabel>
                 {groupTargets.map((t) => (
-                  <DropdownMenuRadioItem key={t} value={t} className="text-xs font-mono">
+                  <DropdownMenuRadioItem key={t} value={t} className="font-mono text-[11px]">
                     {t}
                   </DropdownMenuRadioItem>
                 ))}
@@ -373,10 +382,10 @@ function SortableRuleRow({
         </DropdownMenuContent>
       </DropdownMenu>
       {NO_RESOLVE_TYPES.has(rule.type) && (
-        <label className="flex items-center gap-1 shrink-0 cursor-pointer select-none text-xs font-mono text-muted-foreground">
+        <label className="flex shrink-0 cursor-pointer select-none items-center gap-1 font-mono text-[11px] text-muted-foreground">
           <Checkbox
             checked={!!rule.noResolve}
-            onChange={(e) => onUpdate(index, { noResolve: e.target.checked })}
+            onCheckedChange={(checked) => onUpdate(index, { noResolve: checked === true })}
           />
           no-resolve
         </label>
@@ -384,9 +393,9 @@ function SortableRuleRow({
       <Button
         type="button"
         variant="ghost"
-        size="icon"
+        size="icon-sm"
         aria-label="删除规则"
-        className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
+        className="shrink-0 hover:bg-destructive/10 hover:text-destructive"
         onClick={() => onDelete(index)}
       >
         <Trash2 className="h-3.5 w-3.5" />

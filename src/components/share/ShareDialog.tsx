@@ -155,10 +155,10 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
         </DialogHeader>
 
         {!result ? (
-          <div className="space-y-4 py-4">
+          <div className="space-y-3 py-1">
             {/* Share Type */}
             {configId && (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label>分享类型</Label>
                 <Select
                   value={formData.shareType}
@@ -180,7 +180,7 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
             )}
 
             {/* Title */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="title">标题（可选）</Label>
               <Input
                 id="title"
@@ -192,7 +192,7 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
             </div>
 
             {/* Expiry */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>有效期</Label>
               <Select
                 value={formData.expiresIn}
@@ -212,42 +212,40 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
             </div>
           </div>
         ) : (
-          <div className="space-y-4 py-4">
+          <div className="space-y-3 py-1">
             {/* Share URL */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>分享链接</Label>
               <div className="flex items-center gap-2">
-                <Input value={result.shareUrl} readOnly className="font-mono text-sm" />
+                <Input value={result.shareUrl} readOnly className="font-mono text-[11px]" />
                 <Button
-                  type="button"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="复制分享链接"
                   onClick={() => handleCopy(result.shareUrl, "url")}
                 >
-                  {copied.url ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
+                  {copied.url ? <Check className="text-[hsl(var(--success))]" /> : <Copy />}
                 </Button>
               </div>
             </div>
 
             {/* Token */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label>访问令牌</Label>
               <div className="flex items-center gap-2">
-                <Input value={result.token} readOnly className="font-mono text-sm" />
+                <Input value={result.token} readOnly className="font-mono text-[11px]" />
                 <Button
-                  type="button"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="复制访问令牌"
                   onClick={() => handleCopy(result.token, "token")}
                 >
-                  {copied.token ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
+                  {copied.token ? <Check className="text-[hsl(var(--success))]" /> : <Copy />}
                 </Button>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 p-3 bg-muted rounded-lg">
-              <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0" />
-              <p className="text-sm text-muted-foreground">
+            <div className="flex items-start gap-2 rounded-md border bg-muted/40 px-3 py-2">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <p className="text-[12px] leading-relaxed text-muted-foreground">
                 请妥善保存链接和令牌，分享时需要同时提供
               </p>
             </div>
@@ -259,8 +257,8 @@ export function ShareDialog({ open, onOpenChange, configId, configName, configCo
             {result ? "关闭" : "取消"}
           </Button>
           {!result && (
-            <Button type="button" onClick={handleCreateShare} disabled={loading}>
-              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            <Button onClick={handleCreateShare} disabled={loading}>
+              {loading && <Loader2 className="animate-spin" />}
               创建分享链接
             </Button>
           )}
