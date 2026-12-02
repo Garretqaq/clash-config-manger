@@ -26,9 +26,15 @@ yarn-error.log*
 # local env files
 .env*.local
 .env
+.env.*
+!.env.example
 
 # data directory (contains config.json and database files)
 /data
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
 
 # vercel
 .vercel

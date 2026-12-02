@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { generateToken, setAuthCookie, getCurrentUser, getLoginMaxAttempts, validateAdminCredentials } from "@/lib/auth";
+import {
+  generateToken,
+  setAuthCookie,
+  getLoginMaxAttempts,
+  validateAdminCredentials,
+  isInitialized,
+} from "@/lib/auth";
 import { verifyCaptcha, generateCaptcha } from "@/lib/captcha";
+import { getClientIp } from "@/lib/rate-limit";
 
 // Force Node.js runtime for JWT support
 export const runtime = "nodejs";
@@ -11,18 +18,20 @@ export const dynamic = "force-dynamic";
 // Login attempt tracking (in-memory, will reset on server restart)
 const loginAttempts = new Map<string, { count: number; lastAttempt: number }>();
 const ATTEMPT_WINDOW = 15 * 60 * 1000; // 15 minutes
+const MAX_LOGIN_ATTEMPTS_ENTRIES = 10000;
 
-function getClientIdentifier(request: NextRequest): string {
-  const ip = request.headers.get("x-forwarded-for") || "unknown";
-  const userAgent = request.headers.get("user-agent") || "unknown";
-  return `${ip}-${userAgent}`;
+function cleanupExpiredLoginAttempts(now: number): void {
+  loginAttempts.forEach((attempt, key) => {
+    if (now - attempt.lastAttempt > ATTEMPT_WINDOW) {
+      loginAttempts.delete(key);
+    }
+  });
 }
 
 function getLoginAttemptsCount(key: string): number {
   const attempt = loginAttempts.get(key);
   if (!attempt) return 0;
 
-  // Reset if window has passed
   if (Date.now() - attempt.lastAttempt > ATTEMPT_WINDOW) {
     loginAttempts.delete(key);
     return 0;
@@ -32,10 +41,31 @@ function getLoginAttemptsCount(key: string): number {
 }
 
 function incrementLoginAttempts(key: string): void {
-  const attempt = loginAttempts.get(key) || { count: 0, lastAttempt: 0 };
-  attempt.count++;
-  attempt.lastAttempt = Date.now();
-  loginAttempts.set(key, attempt);
+  const now = Date.now();
+  const existing = loginAttempts.get(key);
+
+  if (existing && now - existing.lastAttempt <= ATTEMPT_WINDOW) {
+    existing.count++;
+    existing.lastAttempt = now;
+    loginAttempts.delete(key);
+    loginAttempts.set(key, existing);
+    return;
+  }
+
+  if (existing) {
+    loginAttempts.delete(key);
+  }
+
+  if (loginAttempts.size >= MAX_LOGIN_ATTEMPTS_ENTRIES) {
+    cleanupExpiredLoginAttempts(now);
+    while (loginAttempts.size >= MAX_LOGIN_ATTEMPTS_ENTRIES) {
+      const oldestKey = loginAttempts.keys().next().value;
+      if (oldestKey === undefined) break;
+      loginAttempts.delete(oldestKey);
+    }
+  }
+
+  loginAttempts.set(key, { count: 1, lastAttempt: now });
 }
 
 function resetLoginAttempts(key: string): void {
@@ -44,37 +74,77 @@ function resetLoginAttempts(key: string): void {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { username, password, captchaId, captchaCode } = body;
+    if (!isInitialized()) {
+      return NextResponse.json(
+        { error: "系统尚未初始化", uninitialized: true },
+        { status: 403 }
+      );
+    }
 
-    if (!username || !password) {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "请求体格式无效" },
+        { status: 400 }
+      );
+    }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: "请求参数格式无效" },
+        { status: 400 }
+      );
+    }
+
+    const { username, password, captchaId, captchaCode } = body as Record<string, unknown>;
+
+    if (
+      typeof username !== "string" ||
+      typeof password !== "string" ||
+      !username.trim() ||
+      !password
+    ) {
       return NextResponse.json(
         { error: "用户名和密码不能为空" },
         { status: 400 }
       );
     }
 
-    const clientId = getClientIdentifier(request);
-    const attemptCount = getLoginAttemptsCount(clientId);
-    const maxAttempts = getLoginMaxAttempts();
+    const normalizedUsername = username.trim();
+    const clientIp = getClientIp(request);
+    const attemptCount = getLoginAttemptsCount(clientIp);
+    const maxAttempts = Math.max(1, getLoginMaxAttempts());
 
     // Check if captcha is required
     if (attemptCount >= maxAttempts) {
-      if (!captchaId || !captchaCode) {
+      if (
+        typeof captchaId !== "string" ||
+        typeof captchaCode !== "string" ||
+        !captchaId.trim() ||
+        !captchaCode.trim()
+      ) {
+        const newCaptcha = generateCaptcha();
         return NextResponse.json(
           {
-            error: "验证码错误，请重新输入",
+            error: "请输入验证码",
             requireCaptcha: true,
+            captchaId: newCaptcha.captchaId,
+            captchaSvg: newCaptcha.svg,
           },
           { status: 400 }
         );
       }
 
       if (!verifyCaptcha(captchaId, captchaCode)) {
+        const newCaptcha = generateCaptcha();
         return NextResponse.json(
           {
             error: "验证码错误，请重新输入",
             requireCaptcha: true,
+            captchaId: newCaptcha.captchaId,
+            captchaSvg: newCaptcha.svg,
           },
           { status: 400 }
         );
@@ -82,13 +152,15 @@ export async function POST(request: NextRequest) {
     }
 
     // Verify credentials using config
-    if (!validateAdminCredentials(username, password)) {
-      incrementLoginAttempts(clientId);
+    if (!validateAdminCredentials(normalizedUsername, password)) {
+      incrementLoginAttempts(clientIp);
 
-      const remainingAttempts = maxAttempts - getLoginAttemptsCount(clientId);
+      const remainingAttempts = Math.max(
+        0,
+        maxAttempts - getLoginAttemptsCount(clientIp)
+      );
 
       if (remainingAttempts <= 0) {
-        // Generate new captcha for next attempt
         const newCaptcha = generateCaptcha();
         return NextResponse.json(
           {
@@ -105,33 +177,23 @@ export async function POST(request: NextRequest) {
         {
           error: `用户名或密码错误，还剩 ${remainingAttempts} 次尝试机会`,
           remainingAttempts,
+          requireCaptcha: false,
         },
         { status: 401 }
       );
     }
 
-    // Check if already logged in
-    const currentUser = await getCurrentUser(request);
-    if (currentUser?.username === username) {
-      // Already logged in, just return success
-      return NextResponse.json({
-        success: true,
-        message: "登录成功",
-        user: { username },
-      });
-    }
-
     // Generate token and set cookie
-    const token = await generateToken(username);
-    resetLoginAttempts(clientId);
+    const token = await generateToken(normalizedUsername);
+    resetLoginAttempts(clientIp);
 
     const response = NextResponse.json({
       success: true,
       message: "登录成功",
-      user: { username },
+      user: { username: normalizedUsername },
     });
 
-    setAuthCookie(response, token);
+    setAuthCookie(response, token, request);
     return response;
   } catch (error) {
     console.error("Login error:", error);

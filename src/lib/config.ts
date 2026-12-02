@@ -36,7 +36,7 @@ export interface AppConfig {
   };
 }
 
-// 默认配置
+// 默认配置（仅用于尚未创建配置文件时的未初始化默认值，不包含任何默认密码或硬编码密钥）
 const DEFAULT_CONFIG: AppConfig = {
   initialized: false,
   databaseType: "sqlite",
@@ -44,8 +44,8 @@ const DEFAULT_CONFIG: AppConfig = {
     filename: "clash.db",
   },
   admin: {
-    username: "admin",
-    password: "admin123",
+    username: "",
+    password: "",
   },
   jwt: {
     secret: "",
@@ -56,8 +56,16 @@ const DEFAULT_CONFIG: AppConfig = {
   },
 };
 
-// 内存缓存
-let configCache: AppConfig | null = null;
+function createDefaultConfigCopy(): AppConfig {
+  return {
+    initialized: DEFAULT_CONFIG.initialized,
+    databaseType: DEFAULT_CONFIG.databaseType,
+    database: { ...DEFAULT_CONFIG.database },
+    admin: { ...DEFAULT_CONFIG.admin },
+    jwt: { ...DEFAULT_CONFIG.jwt },
+    session: { ...DEFAULT_CONFIG.session },
+  };
+}
 
 /**
  * 确保数据目录存在
@@ -90,29 +98,54 @@ export function hasConfigFile(): boolean {
 }
 
 /**
- * 读取配置（带缓存）
+ * 读取配置（不存在时返回未初始化默认值；存在但解析失败时抛出异常，不静默降级）
  */
 export function getConfig(): AppConfig {
-  // 每次都从文件读取，确保获取最新配置
-  if (fs.existsSync(CONFIG_PATH)) {
-    try {
-      const content = fs.readFileSync(CONFIG_PATH, "utf-8");
-      configCache = JSON.parse(content) as AppConfig;
-      return configCache;
-    } catch (error) {
-      console.error("Failed to read config file:", error);
+  let content: string;
+  try {
+    content = fs.readFileSync(CONFIG_PATH, "utf-8");
+  } catch (error: unknown) {
+    const fsError = error as { code?: string };
+    if (fsError.code === "ENOENT") {
+      return createDefaultConfigCopy();
     }
+    throw error;
   }
-  return DEFAULT_CONFIG;
+
+  const parsed: unknown = JSON.parse(content);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("配置文件格式无效：根节点必须为 JSON 对象");
+  }
+
+  return parsed as AppConfig;
 }
 
 /**
- * 写入配置
+ * 原子写入配置（同目录临时文件 + 0o600 权限 + renameSync）
  */
 export function saveConfig(config: AppConfig): void {
   ensureDataDir();
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf-8");
-  configCache = config;
+  const tempPath = path.join(
+    DATA_DIR,
+    `.config.json.tmp.${process.pid}.${randomBytes(6).toString("hex")}`
+  );
+  const serialized = JSON.stringify(config, null, 2);
+
+  try {
+    fs.writeFileSync(tempPath, serialized, { encoding: "utf-8", mode: 0o600 });
+    fs.chmodSync(tempPath, 0o600);
+    fs.renameSync(tempPath, CONFIG_PATH);
+    fs.chmodSync(CONFIG_PATH, 0o600);
+  } catch (error) {
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {
+      // 忽略清理临时文件失败
+    }
+    throw error;
+  }
 }
 
 /**
@@ -132,20 +165,35 @@ export function getDatabaseType(): DatabaseType {
 }
 
 /**
+ * 根据数据库类型与连接配置构建数据库连接 URL
+ */
+export function buildDatabaseUrl(
+  databaseType: DatabaseType,
+  database: AppConfig["database"] = {}
+): string {
+  if (databaseType === "sqlite") {
+    const filename = database.filename || "clash.db";
+    const dbPath = path.join(DATA_DIR, filename);
+    return `file:${dbPath}`;
+  }
+
+  const host = database.host || "localhost";
+  const formattedHost =
+    host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  const port = database.port || 3306;
+  const encodedUser = encodeURIComponent(database.username || "");
+  const encodedPassword = encodeURIComponent(database.password || "");
+  const encodedDatabase = encodeURIComponent(database.database || "");
+
+  return `mysql://${encodedUser}:${encodedPassword}@${formattedHost}:${port}/${encodedDatabase}`;
+}
+
+/**
  * 获取数据库连接 URL
  */
 export function getDatabaseUrl(): string {
   const config = getConfig();
-
-  if (config.databaseType === "sqlite") {
-    const filename = config.database.filename || "clash.db";
-    const dbPath = path.join(DATA_DIR, filename);
-    return `file:${dbPath}`;
-  } else {
-    const { host, port, username, password, database } = config.database;
-    const encodedPassword = encodeURIComponent(password || "");
-    return `mysql://${username}:${encodedPassword}@${host}:${port}/${database}`;
-  }
+  return buildDatabaseUrl(config.databaseType || "sqlite", config.database || {});
 }
 
 /**
@@ -153,15 +201,19 @@ export function getDatabaseUrl(): string {
  */
 export function getAdminConfig(): { username: string; password: string } {
   const config = getConfig();
-  return config.admin;
+  return config.admin ?? { username: "", password: "" };
 }
 
 /**
- * 获取 JWT 密钥
+ * 获取 JWT 密钥（缺失时抛出明确错误）
  */
 export function getJwtSecret(): string {
   const config = getConfig();
-  return config.jwt.secret || "clash-config-jwt-secret-key-change-in-production";
+  const secret = config.jwt?.secret;
+  if (!secret || typeof secret !== "string" || !secret.trim()) {
+    throw new Error("JWT secret 未配置，请先完成系统初始化");
+  }
+  return secret;
 }
 
 /**
@@ -169,12 +221,8 @@ export function getJwtSecret(): string {
  */
 export function getSessionConfig(): { maxLoginAttempts: number; expiryDays: number } {
   const config = getConfig();
-  return config.session;
-}
-
-/**
- * 清除配置缓存（用于测试或强制刷新）
- */
-export function clearConfigCache(): void {
-  configCache = null;
+  return {
+    maxLoginAttempts: config.session?.maxLoginAttempts ?? 3,
+    expiryDays: config.session?.expiryDays ?? 7,
+  };
 }

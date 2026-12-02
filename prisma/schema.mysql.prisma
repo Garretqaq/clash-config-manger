@@ -19,8 +19,8 @@ model ProxyNode {
   group          Group?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
   subscriptionId String?
   subscription   Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
-  createdAt      DateTime      @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp(0)
-  updatedAt      DateTime      @default(dbgenerated("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")) @db.Timestamp(0)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   @@index([groupId])
   @@index([subscriptionId])
@@ -34,8 +34,8 @@ model Group {
   subscriptionId String?
   subscription   Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   nodes          ProxyNode[]
-  createdAt      DateTime      @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp(0)
-  updatedAt      DateTime      @default(dbgenerated("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")) @db.Timestamp(0)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   @@index([subscriptionId])
 }
@@ -44,23 +44,23 @@ model Template {
   id          String   @id @default(cuid())
   name        String
   description String?
-  content     String   @db.Text
+  content     String   @db.LongText
   isDefault   Boolean  @default(false)
-  createdAt   DateTime @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp(0)
-  updatedAt   DateTime @default(dbgenerated("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")) @db.Timestamp(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 model Subscription {
-  id         String        @id @default(cuid())
-  name       String
-  url        String        @db.Text
-  yamlContent String?      @db.Text
-  enabled    Boolean       @default(true)
-  nodes      ProxyNode[]
-  groups     Group[]
-  lastSyncAt DateTime?
-  createdAt  DateTime      @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp(0)
-  updatedAt  DateTime      @default(dbgenerated("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")) @db.Timestamp(0)
+  id          String      @id @default(cuid())
+  name        String
+  url         String      @db.Text
+  yamlContent String?     @db.LongText
+  enabled     Boolean     @default(true)
+  nodes       ProxyNode[]
+  groups      Group[]
+  lastSyncAt  DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
 }
 
 model Config {
@@ -69,26 +69,27 @@ model Config {
   templateId  String
   nodeMapping Json     // { groupId: [nodeIds] }
   content     String   @db.LongText
-  createdAt   DateTime @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp(0)
-  updatedAt   DateTime @default(dbgenerated("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")) @db.Timestamp(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([templateId])
 }
 
 model ShareLink {
   id            String    @id @default(cuid())
   shareId       String    @unique @default(cuid())  // 12字符随机ID
-  accessToken   String    @unique // HMAC-SHA256(shareId + password)
+  accessToken   String    @unique
   configId      String?   // 关联的配置 ID
   configName    String?
   configContent String?   @db.LongText  // 可为空，动态分享时从配置获取
+  title         String?
   description   String?
   expiresAt     DateTime?
   views         Int       @default(0)
   isDynamic     Boolean   @default(false)  // 是否动态获取配置内容
-  createdAt     DateTime  @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp(0)
-  updatedAt     DateTime  @default(dbgenerated("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")) @db.Timestamp(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
-  @@index([shareId])
-  @@index([accessToken])
   @@index([expiresAt])
   @@index([configId])
 }

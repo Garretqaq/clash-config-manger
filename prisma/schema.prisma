@@ -71,6 +71,8 @@ model Config {
   content     String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@index([templateId])
 }
 
 model ShareLink {
@@ -88,8 +90,6 @@ model ShareLink {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  @@index([shareId])
-  @@index([accessToken])
   @@index([expiresAt])
   @@index([configId])
 }

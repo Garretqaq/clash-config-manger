@@ -1,20 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
-import { executeSqliteInitialization, executeMysqlInitialization } from "@/lib/setup";
-import { isInitialized, getDatabaseUrl } from "@/lib/config";
+import {
+  prepareSqliteInitialization,
+  prepareMysqlInitialization,
+  runPrismaSchemaSync,
+  finalizeSetupConfig,
+  validateMysqlHost,
+  parseMysqlPort,
+  isValidMysqlDatabaseName,
+} from "@/lib/setup";
+import { isInitialized, type DatabaseType } from "@/lib/config";
 import { generateToken, setAuthCookie } from "@/lib/auth";
-import { exec } from "child_process";
-import { promisify } from "util";
+import { resetPrismaClient } from "@/lib/db";
 
-const execAsync = promisify(exec);
-
-// 初始化状态 cookie 名称
-const INIT_COOKIE_NAME = "system-initialized";
-
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+// 内存互斥锁，防止初始化并发重入
+let isInitializing = false;
+
 export async function POST(request: NextRequest) {
+  if (isInitializing) {
+    return NextResponse.json(
+      { success: false, error: "系统正在初始化中，请勿重复提交" },
+      { status: 409 }
+    );
+  }
+
+  isInitializing = true;
+
   try {
-    // 如果系统已初始化，禁止访问
     if (isInitialized()) {
       return NextResponse.json(
         { error: "系统已初始化" },
@@ -22,120 +36,208 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
-    const { databaseType, database, admin } = body;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "请求体格式无效" },
+        { status: 400 }
+      );
+    }
 
-    // 验证管理员配置
-    if (!admin || !admin.username || admin.username.length < 3) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: "请求参数格式无效" },
+        { status: 400 }
+      );
+    }
+
+    const { databaseType, database, admin } = body as Record<string, unknown>;
+
+    if (!admin || typeof admin !== "object" || Array.isArray(admin)) {
+      return NextResponse.json(
+        { error: "请提供管理员配置" },
+        { status: 400 }
+      );
+    }
+
+    const adminRecord = admin as Record<string, unknown>;
+    const rawUsername = adminRecord.username;
+    const rawPassword = adminRecord.password;
+
+    if (typeof rawUsername !== "string" || rawUsername.trim().length < 3) {
       return NextResponse.json(
         { error: "管理员用户名至少 3 个字符" },
         { status: 400 }
       );
     }
 
-    if (!admin.password || admin.password.length < 6) {
+    const normalizedUsername = rawUsername.trim();
+    if (normalizedUsername.length > 64) {
+      return NextResponse.json(
+        { error: "管理员用户名长度不能超过 64 个字符" },
+        { status: 400 }
+      );
+    }
+
+    if (typeof rawPassword !== "string" || rawPassword.length < 6) {
       return NextResponse.json(
         { error: "管理员密码至少 6 个字符" },
         { status: 400 }
       );
     }
 
-    let initResult: { success: boolean; error?: string; step?: string };
+    if (rawPassword.length > 128) {
+      return NextResponse.json(
+        { error: "管理员密码长度不能超过 128 个字符" },
+        { status: 400 }
+      );
+    }
 
-    if (databaseType === "sqlite") {
-      // SQLite 初始化
-      initResult = await executeSqliteInitialization({ admin });
-    } else if (databaseType === "mysql") {
-      // MySQL 初始化 - 验证数据库配置
-      if (!database || !database.host || !database.username || !database.database) {
-        return NextResponse.json(
-          { error: "请提供完整的数据库配置" },
-          { status: 400 }
-        );
-      }
-
-      initResult = await executeMysqlInitialization({
-        database: {
-          host: database.host,
-          port: parseInt(database.port) || 3306,
-          username: database.username,
-          password: database.password || "",
-          database: database.database,
-        },
-        admin,
-      });
-    } else {
+    if (databaseType !== "sqlite" && databaseType !== "mysql") {
       return NextResponse.json(
         { error: "不支持的数据库类型" },
         { status: 400 }
       );
     }
 
-    if (!initResult.success) {
+    const typedDbType: DatabaseType = databaseType;
+    let prepResult: {
+      success: boolean;
+      databaseUrl?: string;
+      error?: string;
+      step?: string;
+    };
+    let storedDbConfig: {
+      filename?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      password?: string;
+      database?: string;
+    };
+
+    if (typedDbType === "sqlite") {
+      prepResult = await prepareSqliteInitialization();
+      storedDbConfig = { filename: "clash.db" };
+    } else {
+      if (!database || typeof database !== "object" || Array.isArray(database)) {
+        return NextResponse.json(
+          { error: "请提供完整的数据库配置" },
+          { status: 400 }
+        );
+      }
+
+      const dbRecord = database as Record<string, unknown>;
+      const hostCheck = validateMysqlHost(dbRecord.host);
+      if (!hostCheck.valid) {
+        return NextResponse.json({ error: hostCheck.error }, { status: 400 });
+      }
+
+      const portCheck = parseMysqlPort(dbRecord.port);
+      if (!portCheck.valid) {
+        return NextResponse.json({ error: portCheck.error }, { status: 400 });
+      }
+
+      if (typeof dbRecord.username !== "string" || !dbRecord.username.trim()) {
+        return NextResponse.json(
+          { error: "请提供有效的数据库用户名" },
+          { status: 400 }
+        );
+      }
+
+      if (
+        dbRecord.password !== undefined &&
+        dbRecord.password !== null &&
+        typeof dbRecord.password !== "string"
+      ) {
+        return NextResponse.json(
+          { error: "数据库密码格式无效" },
+          { status: 400 }
+        );
+      }
+
+      if (!isValidMysqlDatabaseName(dbRecord.database)) {
+        return NextResponse.json(
+          { error: "数据库名称只允许字母、数字、下划线和连字符，长度 1-64" },
+          { status: 400 }
+        );
+      }
+
+      const mysqlConfig = {
+        host: hostCheck.host,
+        port: portCheck.port,
+        username: dbRecord.username.trim(),
+        password: typeof dbRecord.password === "string" ? dbRecord.password : "",
+        database: dbRecord.database,
+      };
+
+      prepResult = await prepareMysqlInitialization(mysqlConfig);
+      storedDbConfig = mysqlConfig;
+    }
+
+    if (!prepResult.success || !prepResult.databaseUrl) {
       return NextResponse.json(
         {
           success: false,
-          error: initResult.error,
-          step: initResult.step
+          error: prepResult.error || "数据库环境准备失败",
+          step: prepResult.step || "database",
         },
         { status: 500 }
       );
     }
 
-    // 设置数据库 URL 环境变量（供 Prisma 使用）
-    process.env.DATABASE_URL = getDatabaseUrl();
-
-    // 执行 Prisma 命令
+    // 执行 Prisma 客户端生成与表结构推送（成功后才写入 initialized: true）
     try {
-      // 使用本地安装的 prisma（避免 npx 安装全局最新版本导致兼容性问题）
-      const prismaBin = "./node_modules/.bin/prisma";
-
-      // 生成 Prisma 客户端
-      await execAsync(`${prismaBin} generate`, {
-        cwd: process.cwd(),
-        timeout: 60000,
-        env: { ...process.env, DATABASE_URL: getDatabaseUrl() },
-      });
-
-      // 推送数据库结构
-      await execAsync(`${prismaBin} db push --accept-data-loss`, {
-        cwd: process.cwd(),
-        timeout: 120000,
-        env: { ...process.env, DATABASE_URL: getDatabaseUrl() },
-      });
-    } catch (prismaError: unknown) {
-      const error = prismaError as { message?: string; stderr?: string };
-      console.error("Prisma command error:", error);
+      await runPrismaSchemaSync(prepResult.databaseUrl);
+    } catch (prismaError) {
+      console.error("Prisma command error during initialization:", prismaError);
       return NextResponse.json(
         {
           success: false,
-          error: `数据库表结构创建失败: ${error.stderr || error.message || "未知错误"}`,
-          step: "prisma"
+          error: "数据库表结构创建失败，请检查数据库配置和连接权限",
+          step: "prisma",
         },
         { status: 500 }
       );
     }
+
+    // 全部数据库步骤成功后持久化配置（密码使用 scrypt 哈希）
+    try {
+      finalizeSetupConfig({
+        databaseType: typedDbType,
+        database: storedDbConfig,
+        admin: {
+          username: normalizedUsername,
+          password: rawPassword,
+        },
+      });
+    } catch (configError) {
+      console.error("Failed to save config after Prisma sync:", configError);
+      return NextResponse.json(
+        {
+          success: false,
+          error: "写入系统配置文件失败",
+          step: "config",
+        },
+        { status: 500 }
+      );
+    }
+
+    // 更新运行期 DATABASE_URL 并重置 PrismaClient，使新库连接无需重启即可生效
+    process.env.DATABASE_URL = prepResult.databaseUrl;
+    await resetPrismaClient();
 
     // 初始化成功，自动登录管理员账号
-    const token = await generateToken(admin.username);
+    const token = await generateToken(normalizedUsername);
     const response = NextResponse.json({
       success: true,
       message: "初始化完成",
-      databaseType,
+      databaseType: typedDbType,
     });
 
-    // 设置认证 cookie，这样用户无需再次登录
-    setAuthCookie(response, token);
-
-    // 设置初始化标记 cookie（长期有效）
-    response.cookies.set(INIT_COOKIE_NAME, "true", {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 365 * 24 * 60 * 60, // 1 年
-      path: "/",
-    });
-
+    setAuthCookie(response, token, request);
     return response;
   } catch (error) {
     console.error("Error during initialization:", error);
@@ -143,9 +245,11 @@ export async function POST(request: NextRequest) {
       {
         success: false,
         error: "初始化过程中发生错误",
-        step: "unknown"
+        step: "unknown",
       },
       { status: 500 }
     );
+  } finally {
+    isInitializing = false;
   }
 }

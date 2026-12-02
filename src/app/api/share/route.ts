@@ -1,44 +1,87 @@
 import { NextRequest, NextResponse } from 'next/server'
-import crypto from 'crypto'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { requireAuth } from '@/lib/auth'
+import { createLimiter, getClientIp } from '@/lib/rate-limit'
 import { nanoid } from 'nanoid'
-import { createLimiter } from '@/lib/rate-limit'
+
+export const runtime = "nodejs";
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
 
-// Generate access token from password
-function generateAccessToken(shareId: string, password: string): string {
-  return crypto
-    .createHmac('sha256', shareId)
-    .update(password)
-    .digest('hex')
+const ALLOWED_EXPIRES_IN = new Set(['1h', '1d', '7d', '30d', 'never'])
+
+function getTrustedBaseUrl(request: NextRequest): string {
+  const configured = (process.env.APP_URL || process.env.NEXTAUTH_URL || '').trim()
+  if (configured) {
+    try {
+      const parsed = new URL(configured)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin
+      }
+    } catch {
+      // 忽略格式无效的环境变量 URL，回退到受控主机校验
+    }
+  }
+
+  const forwardedProto =
+    process.env.TRUST_PROXY === 'true'
+      ? request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+      : undefined
+  const protocol =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : request.nextUrl.protocol === 'https:'
+        ? 'https'
+        : 'http'
+
+  const rawHost = request.headers.get('host')?.trim() || request.nextUrl.host
+  const isValidHost =
+    /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ||
+    /^\[[0-9a-fA-F:]+\](:\d{1,5})?$/.test(rawHost)
+  const safeHost = isValidHost ? rawHost : `localhost:${process.env.PORT || '3000'}`
+
+  return `${protocol}://${safeHost}`
 }
 
 // GET /api/share - List all share links with search and filter
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ('response' in auth) return auth.response
+
   try {
     const { searchParams } = new URL(request.url)
-    const q = searchParams.get('q') || ''
+    const q = (searchParams.get('q') || '').trim()
     const status = searchParams.get('status') || 'all'
+    const now = new Date()
 
-    // Build where clause
-    const where: any = {}
+    const conditions: Prisma.ShareLinkWhereInput[] = []
 
-    // Search filter (title or configName)
     if (q) {
-      where.OR = [
-        { title: { contains: q } },
-        { configName: { contains: q } },
-      ]
+      conditions.push({
+        OR: [
+          { title: { contains: q } },
+          { configName: { contains: q } },
+        ],
+      })
     }
 
-    // Status filter
     if (status === 'active') {
-      where.expiresAt = { gt: new Date() }
+      conditions.push({
+        OR: [
+          { expiresAt: null },
+          { expiresAt: { gt: now } },
+        ],
+      })
     } else if (status === 'expired') {
-      where.expiresAt = { lte: new Date() }
+      conditions.push({
+        expiresAt: { lte: now },
+      })
     }
+
+    const where: Prisma.ShareLinkWhereInput =
+      conditions.length > 0 ? { AND: conditions } : {}
 
     const shareLinks = await prisma.shareLink.findMany({
       where,
@@ -57,23 +100,28 @@ export async function GET(request: NextRequest) {
       },
     })
 
-    // Add status field based on expiresAt
-    const linksWithStatus = shareLinks.map(link => ({
+    const linksWithStatus = shareLinks.map((link) => ({
       ...link,
-      status: link.expiresAt && new Date(link.expiresAt) < new Date() ? 'expired' : 'active',
+      status: link.expiresAt && new Date(link.expiresAt) <= now ? 'expired' : 'active',
     }))
 
-    return NextResponse.json(linksWithStatus)
+    return NextResponse.json(linksWithStatus, {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    })
   } catch (error) {
     console.error('Failed to list share links:', error)
     return NextResponse.json({ error: '获取分享列表失败' }, { status: 500 })
   }
 }
 
-// POST /api/share - Create a new share link (public)
+// POST /api/share - Create a new share link (requires auth)
 export async function POST(request: NextRequest) {
-  // Rate limiting
-  const ip = request.headers.get('x-forwarded-for') || 'unknown'
+  const auth = await requireAuth(request)
+  if ('response' in auth) return auth.response
+
+  const ip = getClientIp(request)
   const rateLimitResult = createLimiter(ip)
 
   if (!rateLimitResult.success) {
@@ -90,19 +138,63 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const body = await request.json()
-    const { configId, configName, configContent, title, expiresIn } = body
-    const trimmedTitle = typeof title === 'string' && title.trim() ? title.trim() : null
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: '请求体格式无效' }, { status: 400 })
+    }
 
-    // Generate share ID and token
-    const shareId = nanoid(12)
-    const accessToken = nanoid(32)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: '请求参数格式无效' }, { status: 400 })
+    }
 
-    // Calculate expiry time
+    const { configId, configName, configContent, title, expiresIn } =
+      body as Record<string, unknown>
+
+    if (
+      title !== undefined &&
+      title !== null &&
+      typeof title !== 'string'
+    ) {
+      return NextResponse.json({ error: '分享标题格式无效' }, { status: 400 })
+    }
+
+    const trimmedTitle =
+      typeof title === 'string' && title.trim() ? title.trim() : null
+    if (trimmedTitle && trimmedTitle.length > 200) {
+      return NextResponse.json({ error: '分享标题不能超过 200 个字符' }, { status: 400 })
+    }
+
+    if (
+      expiresIn !== undefined &&
+      expiresIn !== null &&
+      (typeof expiresIn !== 'string' || !ALLOWED_EXPIRES_IN.has(expiresIn))
+    ) {
+      return NextResponse.json({ error: '无效的过期时间选项' }, { status: 400 })
+    }
+
+    if (
+      configId !== undefined &&
+      configId !== null &&
+      typeof configId !== 'string'
+    ) {
+      return NextResponse.json({ error: '配置 ID 格式无效' }, { status: 400 })
+    }
+
+    if (
+      configName !== undefined &&
+      configName !== null &&
+      typeof configName !== 'string'
+    ) {
+      return NextResponse.json({ error: '配置名称格式无效' }, { status: 400 })
+    }
+
+    const effectiveExpiresIn = typeof expiresIn === 'string' ? expiresIn : 'never'
     let expiresAt: Date | null = null
-    if (expiresIn && expiresIn !== 'never') {
+    if (effectiveExpiresIn !== 'never') {
       const now = new Date()
-      switch (expiresIn) {
+      switch (effectiveExpiresIn) {
         case '1h':
           expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
           break
@@ -118,59 +210,68 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Check if this is a dynamic share (linked to a config)
-    if (configId) {
-      // Fetch the config to verify it exists and get its name
+    const shareId = nanoid(12)
+    const accessToken = nanoid(32)
+    const baseUrl = getTrustedBaseUrl(request)
+    const shareUrl = `${baseUrl}/api/share/${shareId}?token=${accessToken}`
+
+    const normalizedConfigId =
+      typeof configId === 'string' && configId.trim() ? configId.trim() : ''
+
+    if (normalizedConfigId) {
       const config = await prisma.config.findUnique({
-        where: { id: configId },
+        where: { id: normalizedConfigId },
       })
 
       if (!config) {
         return NextResponse.json({ error: '配置不存在' }, { status: 404 })
       }
 
-      // Create dynamic share link (content fetched from config on access)
       const shareLink = await prisma.shareLink.create({
         data: {
           shareId,
           accessToken,
           configId: config.id,
           configName: config.name,
-          configContent: null, // Content will be fetched from Config table
+          configContent: null,
           title: trimmedTitle,
           expiresAt,
           isDynamic: true,
         },
       })
 
-      // 动态获取当前域名
-      const protocol = request.headers.get('x-forwarded-proto') || 'http'
-      const host = request.headers.get('host') || 'localhost:3000'
-      const baseUrl = process.env.NEXTAUTH_URL || `${protocol}://${host}`
-      const shareUrl = `${baseUrl}/api/share/${shareId}?token=${accessToken}`
-
-      return NextResponse.json({
-        id: shareLink.id,
-        shareId: shareLink.shareId,
-        shareUrl,
-        token: accessToken,
-        expiresAt: shareLink.expiresAt,
-        createdAt: shareLink.createdAt,
-        isDynamic: true,
-      }, { status: 201 })
+      return NextResponse.json(
+        {
+          id: shareLink.id,
+          shareId: shareLink.shareId,
+          shareUrl,
+          token: accessToken,
+          expiresAt: shareLink.expiresAt,
+          createdAt: shareLink.createdAt,
+          isDynamic: true,
+        },
+        {
+          status: 201,
+          headers: { 'Cache-Control': 'private, no-store' },
+        }
+      )
     }
 
-    // Static share (direct content)
-    if (!configContent) {
+    if (typeof configContent !== 'string' || !configContent.trim()) {
       return NextResponse.json({ error: '配置内容不能为空' }, { status: 400 })
     }
+
+    const normalizedConfigName =
+      typeof configName === 'string' && configName.trim()
+        ? configName.trim()
+        : '未命名配置'
 
     const shareLink = await prisma.shareLink.create({
       data: {
         shareId,
         accessToken,
         configId: null,
-        configName: configName || '未命名配置',
+        configName: normalizedConfigName,
         configContent,
         title: trimmedTitle,
         expiresAt,
@@ -178,21 +279,21 @@ export async function POST(request: NextRequest) {
       },
     })
 
-    // 动态获取当前域名
-    const protocol = request.headers.get('x-forwarded-proto') || 'http'
-    const host = request.headers.get('host') || 'localhost:3000'
-    const baseUrl = process.env.NEXTAUTH_URL || `${protocol}://${host}`
-    const shareUrl = `${baseUrl}/api/share/${shareId}?token=${accessToken}`
-
-    return NextResponse.json({
-      id: shareLink.id,
-      shareId: shareLink.shareId,
-      shareUrl,
-      token: accessToken,
-      expiresAt: shareLink.expiresAt,
-      createdAt: shareLink.createdAt,
-      isDynamic: false,
-    }, { status: 201 })
+    return NextResponse.json(
+      {
+        id: shareLink.id,
+        shareId: shareLink.shareId,
+        shareUrl,
+        token: accessToken,
+        expiresAt: shareLink.expiresAt,
+        createdAt: shareLink.createdAt,
+        isDynamic: false,
+      },
+      {
+        status: 201,
+        headers: { 'Cache-Control': 'private, no-store' },
+      }
+    )
   } catch (error) {
     console.error('Failed to create share link:', error)
     return NextResponse.json({ error: '创建分享链接失败' }, { status: 500 })
@@ -201,9 +302,12 @@ export async function POST(request: NextRequest) {
 
 // DELETE /api/share - Delete a share link
 export async function DELETE(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ('response' in auth) return auth.response
+
   try {
     const { searchParams } = new URL(request.url)
-    const shareId = searchParams.get('shareId')
+    const shareId = searchParams.get('shareId')?.trim()
 
     if (!shareId) {
       return NextResponse.json({ error: '缺少分享 ID' }, { status: 400 })

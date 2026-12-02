@@ -1,48 +1,98 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
+const PUBLIC_EXACT_PATHS = new Set([
+  "/",
+  "/login",
+  "/setup",
+  "/api/auth/login",
+  "/api/auth/captcha",
+  "/api/auth/logout",
+  "/api/auth/status",
+  "/api/setup/status",
+  "/api/setup/validate-db",
+  "/api/setup/initialize",
+  "/favicon.ico",
+  "/favicon.svg",
+]);
+
+const STATIC_PREFIXES = ["/_next/"];
+const PUBLIC_SHARE_PAGE_REGEX = /^\/share\/[^/]+$/;
+const PUBLIC_SHARE_API_REGEX = /^\/api\/share\/[^/]+$/;
+const JWT_SEGMENT_REGEX = /^[A-Za-z0-9_-]+$/;
+
+function isValidJwtFormat(token: string | undefined): boolean {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  if (!parts.every((part) => part.length > 0 && JWT_SEGMENT_REGEX.test(part))) {
+    return false;
+  }
+
+  try {
+    const payloadBase64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = payloadBase64.padEnd(Math.ceil(payloadBase64.length / 4) * 4, "=");
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const payloadText = new TextDecoder().decode(bytes);
+    const payload = JSON.parse(payloadText) as { exp?: unknown };
+
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return false;
+    }
+    if (typeof payload.exp === "number" && Date.now() >= payload.exp * 1000) {
+      return false;
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isPublicRequest(request: NextRequest, pathname: string): boolean {
+  if (STATIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+    return true;
+  }
+
+  if (PUBLIC_EXACT_PATHS.has(pathname)) {
+    return true;
+  }
+
+  if (PUBLIC_SHARE_PAGE_REGEX.test(pathname)) {
+    return true;
+  }
+
+  if (
+    request.method === "GET" &&
+    PUBLIC_SHARE_API_REGEX.test(pathname) &&
+    pathname !== "/api/share/batch-delete"
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export async function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
 
-  // 公开路径列表（始终允许访问，不需要检查初始化状态）
-  const publicPaths = [
-    "/login",
-    "/api/auth/login",
-    "/api/auth/captcha",
-    "/api/auth/logout",
-    "/api/auth/status",
-    "/api/setup/status",
-    "/api/setup/initialize",
-    "/share",
-    "/api/share/",
-    "/_next",
-    "/favicon.ico",
-  ];
-
-  // 检查是否为公开路径
-  const isPublicPath = publicPaths.some((path) => pathname.startsWith(path));
-
-  // 公开路径始终允许访问
-  if (isPublicPath) {
+  if (isPublicRequest(request, pathname)) {
     return NextResponse.next();
   }
 
-  // 初始化相关路径
-  const setupPaths = ["/setup", "/api/setup"];
-  const isSetupPath = setupPaths.some((path) => pathname.startsWith(path));
+  const token = request.cookies.get("clash-auth-token")?.value;
 
-  // 已初始化后，阻止访问 /setup 页面，跳转到首页
-  if (isSetupPath) {
-    const homeUrl = new URL("/nodes", request.url);
-    return NextResponse.redirect(homeUrl);
-  }
+  if (!isValidJwtFormat(token)) {
+    if (pathname === "/api" || pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: "未登录或登录已过期" },
+        { status: 401 }
+      );
+    }
 
-  // 需要认证的路径 - 检查是否有 auth token
-  const hasAuthToken = request.cookies.has("clash-auth-token");
-
-  if (!hasAuthToken) {
     const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("callbackUrl", pathname);
+    loginUrl.searchParams.set("callbackUrl", `${pathname}${search}`);
     return NextResponse.redirect(loginUrl);
   }
 
@@ -51,6 +101,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|public).*)",
+    "/((?!_next/static|_next/image|favicon\\.ico|favicon\\.svg).*)",
   ],
 };

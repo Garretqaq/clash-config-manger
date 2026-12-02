@@ -10,21 +10,35 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   try {
     const user = await getCurrentUser(request);
-    
+
     if (user) {
-      return NextResponse.json({
-        isAuthenticated: true,
-        user: {
-          username: user.username,
-          loginTime: user.loginTime,
+      return NextResponse.json(
+        {
+          isAuthenticated: true,
+          user: {
+            username: user.username,
+            loginTime: user.loginTime,
+          },
         },
-      });
+        {
+          headers: {
+            "Cache-Control": "no-store",
+          },
+        }
+      );
     }
-    
-    return NextResponse.json({
-      isAuthenticated: false,
-      user: null,
-    });
+
+    return NextResponse.json(
+      {
+        isAuthenticated: false,
+        user: null,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      }
+    );
   } catch (error) {
     console.error("Status check error:", error);
     return NextResponse.json(

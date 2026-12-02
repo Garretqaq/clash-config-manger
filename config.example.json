@@ -1,5 +1,6 @@
 {
   "initialized": false,
+  "databaseType": "mysql",
   "database": {
     "host": "localhost",
     "port": 3306,
@@ -9,7 +10,7 @@
   },
   "admin": {
     "username": "admin",
-    "password": "admin123"
+    "password": ""
   },
   "jwt": {
     "secret": ""

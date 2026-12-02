@@ -12,10 +12,15 @@ build
 
 # 环境变量文件
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env*
+
+# 运行时数据与本地数据库
+data/
+prisma/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
 
 # 测试文件
 coverage
