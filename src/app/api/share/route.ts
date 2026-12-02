@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { createLimiter, getClientIp } from '@/lib/rate-limit'
 import { nanoid } from 'nanoid'
+import { getTrustedBaseUrl } from '@/lib/base-url'
 
 export const runtime = "nodejs";
 
@@ -11,39 +12,6 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const ALLOWED_EXPIRES_IN = new Set(['1h', '1d', '7d', '30d', 'never'])
-
-function getTrustedBaseUrl(request: NextRequest): string {
-  const configured = (process.env.APP_URL || process.env.NEXTAUTH_URL || '').trim()
-  if (configured) {
-    try {
-      const parsed = new URL(configured)
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.origin
-      }
-    } catch {
-      // 忽略格式无效的环境变量 URL，回退到受控主机校验
-    }
-  }
-
-  const forwardedProto =
-    process.env.TRUST_PROXY === 'true'
-      ? request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
-      : undefined
-  const protocol =
-    forwardedProto === 'https' || forwardedProto === 'http'
-      ? forwardedProto
-      : request.nextUrl.protocol === 'https:'
-        ? 'https'
-        : 'http'
-
-  const rawHost = request.headers.get('host')?.trim() || request.nextUrl.host
-  const isValidHost =
-    /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ||
-    /^\[[0-9a-fA-F:]+\](:\d{1,5})?$/.test(rawHost)
-  const safeHost = isValidHost ? rawHost : `localhost:${process.env.PORT || '3000'}`
-
-  return `${protocol}://${safeHost}`
-}
 
 // GET /api/share - List all share links with search and filter
 export async function GET(request: NextRequest) {

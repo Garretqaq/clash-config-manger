@@ -30,8 +30,9 @@ import { Save, Server, Folder, Plus, Loader2, AlertCircle } from "lucide-react"
 import { ErrorState, PageLoading } from "@/components/ui/states"
 import { cn } from "@/lib/utils"
 import { ClashGenerator } from "@/lib/clash-generator"
-import { parseRules, serializeRules, type RuleItem } from "@/lib/clash-rules"
+import { parseRules, serializeRules, validateRules, type RuleItem } from "@/lib/clash-rules"
 import {
+  hasCompleteProviderIds,
   parseRuleProviders,
   serializeRuleProviders,
   validateRuleProviders,
@@ -43,8 +44,16 @@ import { DnsEditor } from "@/components/config/dns-editor"
 import { parseDns, serializeDns, validateDns, type DnsConfig } from "@/lib/clash-dns"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
-import type { ProxyNode, Template, Group, NodeMappingValue } from "@/lib/types"
+import type {
+  ProxyNode,
+  Template,
+  Group,
+  NodeMappingValue,
+  RuleProviderRecord,
+  RuleSnippetRecord,
+} from "@/lib/types"
 import { DroppableNodePool, DraggableGroupCard } from "@/components/config/shared-components"
+import { applySnippetProviders, applySnippetRules } from "@/lib/rule-snippet-utils"
 import {
   RESERVED_GROUP_NAMES,
   extractGroupNames,
@@ -94,8 +103,7 @@ function buildTemplateState(template: Template) {
   const parsedRules = parseRules(template.content)
   const parsedProviders = parseRuleProviders(template.content)
   const parsedDns = parseDns(template.content)
-  const snapshot = buildConfigSnapshot(template.id, mapping, parsedRules, parsedProviders, parsedDns)
-  return { mapping, parsedRules, parsedProviders, parsedDns, snapshot }
+  return { mapping, parsedRules, parsedProviders, parsedDns }
 }
 
 export default function ConfigsPage() {
@@ -121,7 +129,14 @@ export default function ConfigsPage() {
   const [rules, setRules] = useState<RuleItem[]>([])
   const [ruleProviders, setRuleProviders] = useState<RuleProviderItem[]>([])
   const [dns, setDns] = useState<DnsConfig>({})
+  const [library, setLibrary] = useState<RuleProviderRecord[]>([])
+  const [snippets, setSnippets] = useState<RuleSnippetRecord[]>([])
   const [baselineSnapshot, setBaselineSnapshot] = useState<string | null>(null)
+
+  const [isSnippetOpen, setIsSnippetOpen] = useState(false)
+  const [snippetName, setSnippetName] = useState("")
+  const [snippetDesc, setSnippetDesc] = useState("")
+  const [isSnippetSaving, setIsSnippetSaving] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -135,14 +150,43 @@ export default function ConfigsPage() {
     [ruleProviders]
   )
 
-  const applyTemplate = useCallback((template: Template) => {
-    const next = buildTemplateState(template)
+  const applyTemplate = useCallback(async (template: Template) => {
+    const base = buildTemplateState(template)
+    let providers = base.parsedProviders
+    let libraryData: RuleProviderRecord[] | null = null
+
+    // 模板里的内联 rule-providers 收养进规则集库，配置只保存引用
+    if (base.parsedProviders.length > 0) {
+      try {
+        const res = await fetch("/api/rule-providers/adopt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: template.content }),
+        })
+        if (res.ok) {
+          const adopted = (await res.json()) as { providers?: RuleProviderItem[] }
+          if (Array.isArray(adopted.providers) && adopted.providers.length > 0) {
+            providers = adopted.providers
+            const libraryRes = await fetch("/api/rule-providers")
+            if (libraryRes.ok) {
+              libraryData = (await libraryRes.json()) as RuleProviderRecord[]
+            }
+          }
+        }
+      } catch (error) {
+        console.error("收养模板规则集失败，使用内联定义:", error)
+      }
+    }
+
     setSelectedTemplate(template)
-    setNodeMapping(next.mapping)
-    setRules(next.parsedRules)
-    setRuleProviders(next.parsedProviders)
-    setDns(next.parsedDns)
-    setBaselineSnapshot(next.snapshot)
+    setNodeMapping(base.mapping)
+    setRules(base.parsedRules)
+    setRuleProviders(providers)
+    setDns(base.parsedDns)
+    if (libraryData) setLibrary(Array.isArray(libraryData) ? libraryData : [])
+    setBaselineSnapshot(
+      buildConfigSnapshot(template.id, base.mapping, base.parsedRules, providers, base.parsedDns)
+    )
   }, [])
 
   const isDirty = useMemo(() => {
@@ -176,7 +220,7 @@ export default function ConfigsPage() {
       })
       if (!confirmed) return
     }
-    applyTemplate(template)
+    await applyTemplate(template)
   }
 
   useEffect(() => {
@@ -186,24 +230,36 @@ export default function ConfigsPage() {
 
     const loadAll = async () => {
       try {
-        const [nodesRes, templatesRes, groupsRes] = await Promise.all([
+        const [nodesRes, templatesRes, groupsRes, libraryRes, snippetsRes] = await Promise.all([
           fetch("/api/nodes", { signal: controller.signal }),
           fetch("/api/templates", { signal: controller.signal }),
           fetch("/api/groups", { signal: controller.signal }),
+          fetch("/api/rule-providers", { signal: controller.signal }),
+          fetch("/api/rule-snippets", { signal: controller.signal }),
         ])
 
-        if (!nodesRes.ok || !templatesRes.ok || !groupsRes.ok) {
-          const failedRes = !nodesRes.ok ? nodesRes : !templatesRes.ok ? templatesRes : groupsRes
+        if (!nodesRes.ok || !templatesRes.ok || !groupsRes.ok || !libraryRes.ok || !snippetsRes.ok) {
+          const failedRes = !nodesRes.ok
+            ? nodesRes
+            : !templatesRes.ok
+              ? templatesRes
+              : !groupsRes.ok
+                ? groupsRes
+                : !libraryRes.ok
+                  ? libraryRes
+                  : snippetsRes
           const msg = await readErrorMessage(failedRes, `加载数据失败 (${failedRes.status})`)
           setLoadError(msg)
           return
         }
 
-        const [nodesData, templatesData, groupsData] = (await Promise.all([
+        const [nodesData, templatesData, groupsData, libraryData, snippetsData] = (await Promise.all([
           nodesRes.json(),
           templatesRes.json(),
           groupsRes.json(),
-        ])) as [ProxyNode[], Template[], Group[]]
+          libraryRes.json(),
+          snippetsRes.json(),
+        ])) as [ProxyNode[], Template[], Group[], RuleProviderRecord[], RuleSnippetRecord[]]
 
         if (controller.signal.aborted) return
 
@@ -215,10 +271,12 @@ export default function ConfigsPage() {
         setNodes(safeNodes)
         setGroups(safeGroups)
         setTemplates(safeTemplates)
+        setLibrary(Array.isArray(libraryData) ? libraryData : [])
+        setSnippets(Array.isArray(snippetsData) ? snippetsData : [])
 
         if (safeTemplates.length > 0) {
           const defaultTemplate = safeTemplates.find((t) => t.isDefault)
-          applyTemplate(defaultTemplate || safeTemplates[0])
+          await applyTemplate(defaultTemplate || safeTemplates[0])
         }
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return
@@ -311,27 +369,6 @@ export default function ConfigsPage() {
     []
   )
 
-  const handleRenameProvider = useCallback((oldName: string, newName: string) => {
-    setRules((prev) => {
-      let updatedCount = 0
-      const next = prev.map((r) => {
-        if (r.type === "RULE-SET" && r.value.trim() === oldName) {
-          updatedCount += 1
-          return { ...r, value: newName }
-        }
-        return r
-      })
-      if (updatedCount > 0) {
-        showToast({
-          title: "已同步更新规则引用",
-          description: `已将 ${updatedCount} 条 RULE-SET 规则从「${oldName}」更新为「${newName}」`,
-        })
-        return next
-      }
-      return prev
-    })
-  }, [])
-
   const handleAddGroup = () => {
     const trimmed = newGroupName.trim()
     if (!trimmed) {
@@ -360,6 +397,70 @@ export default function ConfigsPage() {
     setNewGroupName("")
   }
 
+  const handleApplySnippet = (snippet: RuleSnippetRecord) => {
+    const providerResult = applySnippetProviders(ruleProviders, snippet, library)
+    const ruleResult = applySnippetRules(rules, snippet.rules)
+    const addedProviders = providerResult.providers.length - ruleProviders.length
+    setRuleProviders(providerResult.providers)
+    setRules(ruleResult.rules)
+
+    const details: string[] = [`新增 ${ruleResult.added} 条规则`]
+    if (addedProviders > 0) details.push(`引用 ${addedProviders} 个规则集`)
+    if (ruleResult.skipped > 0) details.push(`跳过 ${ruleResult.skipped} 条重复或冲突规则`)
+    if (providerResult.missing.length > 0) details.push("部分依赖规则集已被删除")
+    showToast({
+      title: `已应用「${snippet.name}」`,
+      description: details.join("，"),
+      variant: "success",
+    })
+  }
+
+  const handleSaveSnippet = async () => {
+    if (isSnippetSaving) return
+    if (!snippetName.trim()) {
+      showToast({ title: "请输入片段名称", variant: "destructive" })
+      return
+    }
+    const serialized = serializeRules(rules)
+    if (serialized.length === 0) {
+      showToast({ title: "当前没有规则", description: "至少需要一条规则才能保存为片段", variant: "destructive" })
+      return
+    }
+
+    setIsSnippetSaving(true)
+    try {
+      const res = await fetch("/api/rule-snippets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: snippetName.trim(),
+          description: snippetDesc.trim(),
+          rules: serialized,
+          providerIds: ruleProviders.map((p) => p.id).filter(Boolean),
+        }),
+      })
+      if (!res.ok) {
+        showToast({
+          title: "保存失败",
+          description: await readErrorMessage(res, `请求失败 (${res.status})`),
+          variant: "destructive",
+        })
+        return
+      }
+      const created = (await res.json()) as RuleSnippetRecord
+      setSnippets((prev) => [created, ...prev])
+      setIsSnippetOpen(false)
+      setSnippetName("")
+      setSnippetDesc("")
+      showToast({ title: "已保存规则片段", description: `片段「${created.name}」可在其他配置中复用`, variant: "success" })
+    } catch (error) {
+      console.error("保存规则片段失败:", error)
+      showToast({ title: "保存失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setIsSnippetSaving(false)
+    }
+  }
+
   const handleSaveConfig = async () => {
     if (isSaving || !selectedTemplate) return
 
@@ -369,33 +470,17 @@ export default function ConfigsPage() {
       return
     }
 
-    const validTargets = new Set(ruleTargets)
-    for (let i = 0; i < rules.length; i++) {
-      const r = rules[i]
-      if (!r.type || !r.target) {
-        showToast({
-          title: "规则不完整",
-          description: `第 ${i + 1} 条规则缺少类型或目标`,
-          variant: "destructive",
-        })
-        return
-      }
-      if (!validTargets.has(r.target)) {
-        showToast({
-          title: "规则目标无效",
-          description: `第 ${i + 1} 条规则引用了不存在的目标 "${r.target}"`,
-          variant: "destructive",
-        })
-        return
-      }
-      if (r.type !== "MATCH" && r.type !== "FINAL" && !r.value) {
-        showToast({
-          title: "规则不完整",
-          description: `第 ${i + 1} 条规则缺少值`,
-          variant: "destructive",
-        })
-        return
-      }
+    const ruleValidation = validateRules(rules, {
+      targets: ruleTargets,
+      providerNames: ruleProviderNames,
+    })
+    if (!ruleValidation.ok) {
+      showToast({
+        title: "规则校验失败",
+        description: ruleValidation.errors[0],
+        variant: "destructive",
+      })
+      return
     }
 
     const rpValidation = validateRuleProviders(rules, ruleProviders)
@@ -422,7 +507,9 @@ export default function ConfigsPage() {
           templateId: selectedTemplate.id,
           nodeMapping: nodeMappingIds,
           rules: serializeRules(rules),
-          ruleProviders: serializeRuleProviders(ruleProviders),
+          ...(hasCompleteProviderIds(ruleProviders)
+            ? { ruleProviderIds: ruleProviders.map((p) => p.id as string) }
+            : { ruleProviders: serializeRuleProviders(ruleProviders) }),
           dns: serializeDns(dns),
         }),
       })
@@ -611,11 +698,14 @@ export default function ConfigsPage() {
                 onChange={setRules}
                 ruleTargets={ruleTargets}
                 ruleProviderNames={ruleProviderNames}
+                snippets={snippets}
+                onApplySnippet={handleApplySnippet}
+                onSaveSnippet={() => setIsSnippetOpen(true)}
               />
               <RuleProvidersEditor
                 providers={ruleProviders}
                 onChange={setRuleProviders}
-                onRenameProvider={handleRenameProvider}
+                library={library}
               />
               <DnsEditor dns={dns} onChange={setDns} />
             </div>
@@ -662,6 +752,48 @@ export default function ConfigsPage() {
           </div>
         )}
       </DragOverlay>
+
+      {/* 保存规则片段对话框 */}
+      <Dialog open={isSnippetOpen} onOpenChange={(open) => !isSnippetSaving && setIsSnippetOpen(open)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>保存为规则片段</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-1.5 py-1">
+            <div className="space-y-1.5">
+              <label className="text-[13px] font-medium" htmlFor="create-snippet-name">片段名称</label>
+              <Input
+                id="create-snippet-name"
+                placeholder="例如：国内直连 + 兜底代理"
+                value={snippetName}
+                disabled={isSnippetSaving}
+                onChange={(e) => setSnippetName(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[13px] font-medium" htmlFor="create-snippet-desc">描述（可选）</label>
+              <Input
+                id="create-snippet-desc"
+                value={snippetDesc}
+                disabled={isSnippetSaving}
+                onChange={(e) => setSnippetDesc(e.target.value)}
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              将保存当前 {rules.length} 条规则，并记录当前引用的 {ruleProviders.length} 个规则集。
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setIsSnippetOpen(false)} disabled={isSnippetSaving}>
+              取消
+            </Button>
+            <Button onClick={handleSaveSnippet} disabled={isSnippetSaving}>
+              {isSnippetSaving && <Loader2 className="animate-spin" />}
+              保存片段
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 保存配置对话框 */}
       <Dialog open={isSaveOpen} onOpenChange={(open) => !isSaving && setIsSaveOpen(open)}>

@@ -4,6 +4,9 @@ import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { publicLimiter, getClientIp } from '@/lib/rate-limit'
 import { ClashGenerator } from '@/lib/clash-generator'
+import { resolveProxies, validateNodeMapping } from '@/lib/config-build'
+import { getConfigRuleProviders } from '@/lib/rule-provider-service'
+import { serializeRuleProviders } from '@/lib/clash-rule-providers'
 
 export const runtime = "nodejs";
 
@@ -191,76 +194,26 @@ export async function GET(
         })
       }
 
-      const nodeMapping = nodeMappingRaw as Record<
-        string,
-        Array<string | { type: 'group'; name: string }>
-      >
-
-      // Deduplicate node IDs
-      const allNodeIds = Array.from(
-        new Set(
-          Object.values(nodeMapping)
-            .flatMap((items) => (Array.isArray(items) ? items : []))
-            .filter((item): item is string => typeof item === 'string')
-        )
-      )
-
-      const nodes =
-        allNodeIds.length > 0
-          ? await prisma.proxyNode.findMany({
-              where: {
-                id: { in: allNodeIds },
-              },
-            })
-          : []
-
-      const nodeMap = new Map(nodes.map((node) => [node.id, node]))
-
-      // Generate proxy configurations with latest node data
-      const proxies = ClashGenerator.generateProxies(
-        nodes.map((node) => {
-          let parsedConfig: Record<string, unknown> = {}
-          if (node.config) {
-            try {
-              parsedConfig = parsePlainJsonObject(node.config) ?? {}
-            } catch (e) {
-              console.error(`Failed to parse config for node ${node.id}:`, e)
-            }
-          }
-          return {
-            name: node.name,
-            type: node.type,
-            server: node.server,
-            port: node.port,
-            config: parsedConfig,
-          }
+      const nodeMapping = validateNodeMapping(nodeMappingRaw)
+      if (!nodeMapping) {
+        return new NextResponse('配置数据格式错误', {
+          status: 500,
+          headers: NO_STORE_HEADERS,
         })
-      )
-
-      // Build node name mapping using O(1) Map lookup
-      const nodeNameMapping: Record<string, string[]> = {}
-      for (const [groupName, items] of Object.entries(nodeMapping)) {
-        if (!Array.isArray(items)) continue
-        nodeNameMapping[groupName] = items
-          .map((item) => {
-            if (typeof item === 'string') {
-              return nodeMap.get(item)?.name
-            }
-            if (item && typeof item === 'object' && typeof item.name === 'string') {
-              return item.name
-            }
-            return undefined
-          })
-          .filter((name): name is string => Boolean(name))
       }
 
-      // Dynamic share uses saved config.content as skeleton (independent of deleted templates)
+      // 按最新节点数据与规则集库定义重新生成（配置保存后与模板分叉，content 作骨架）
+      const { proxies, nodeNameMapping } = await resolveProxies(nodeMapping)
+      const { providers } = await getConfigRuleProviders(config)
+
       try {
         configContent = ClashGenerator.generate({
           template: config.content,
           proxies,
           nodeMapping: nodeNameMapping,
           removeUnusedGroups: true,
+          ruleProviders:
+            providers.length > 0 ? serializeRuleProviders(providers) : undefined,
         })
       } catch (genError) {
         console.error('Failed to regenerate dynamic share config:', genError)

@@ -10,6 +10,7 @@ import {
   FileCode2,
   Settings2,
   FileText,
+  Library,
   Share2,
   LayoutDashboard,
   LogOut,
@@ -35,6 +36,7 @@ const navGroups = [
     label: "产出",
     items: [
       { title: "模板管理", href: "/templates", icon: FileCode2 },
+      { title: "规则集库", href: "/rule-sets", icon: Library },
       { title: "配置生成", href: "/configs", icon: Settings2 },
       { title: "配置管理", href: "/generated-configs", icon: FileText },
       { title: "分享管理", href: "/shares", icon: Share2 },

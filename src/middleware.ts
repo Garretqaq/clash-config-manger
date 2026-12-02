@@ -19,6 +19,7 @@ const PUBLIC_EXACT_PATHS = new Set([
 const STATIC_PREFIXES = ["/_next/"];
 const PUBLIC_SHARE_PAGE_REGEX = /^\/share\/[^/]+$/;
 const PUBLIC_SHARE_API_REGEX = /^\/api\/share\/[^/]+$/;
+const PUBLIC_RULESET_API_REGEX = /^\/api\/ruleset\/[^/]+\/[^/]+$/;
 const JWT_SEGMENT_REGEX = /^[A-Za-z0-9_-]+$/;
 
 function isValidJwtFormat(token: string | undefined): boolean {
@@ -68,6 +69,11 @@ function isPublicRequest(request: NextRequest, pathname: string): boolean {
     PUBLIC_SHARE_API_REGEX.test(pathname) &&
     pathname !== "/api/share/batch-delete"
   ) {
+    return true;
+  }
+
+  // 托管规则集公开下发：凭 URL 中的 token 访问，供客户端 rule-providers 拉取
+  if (request.method === "GET" && PUBLIC_RULESET_API_REGEX.test(pathname)) {
     return true;
   }
 

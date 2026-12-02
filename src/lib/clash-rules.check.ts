@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { NO_RESOLVE_TYPES, NO_VALUE_TYPES, parseRules, serializeRules } from './clash-rules'
+import { NO_RESOLVE_TYPES, NO_VALUE_TYPES, parseRules, serializeRules, validateRules } from './clash-rules'
 
 const content = `rules:
   - RULE-SET,google,🚀自动选择
@@ -111,5 +111,58 @@ assert.deepStrictEqual(
   ]),
   ['DOMAIN-SUFFIX,example.com,DIRECT', 'MATCH,DIRECT']
 )
+
+
+// 正则/复合规则 payload 内含逗号：target 取最后一节，value 保留逗号
+const regexItems = parseRules(`rules:
+  - DOMAIN-REGEX,^a{1,2}$,DIRECT
+  - SUB-RULE,(NETWORK,tcp),Proxy
+`)
+assert.deepStrictEqual(regexItems, [
+  { type: 'DOMAIN-REGEX', value: '^a{1,2}$', target: 'DIRECT' },
+  { type: 'SUB-RULE', value: '(NETWORK,tcp)', target: 'Proxy' },
+])
+assert.deepStrictEqual(serializeRules(regexItems), [
+  'DOMAIN-REGEX,^a{1,2}$,DIRECT',
+  'SUB-RULE,(NETWORK,tcp),Proxy',
+])
+
+// validateRules：完整通过
+const okValidation = validateRules(
+  [
+    { type: 'RULE-SET', value: 'reject', target: 'REJECT' },
+    { type: 'GEOIP', value: 'CN', target: 'DIRECT' },
+    { type: 'MATCH', value: '', target: 'PROXY' },
+  ],
+  { targets: ['DIRECT', 'REJECT', 'PROXY'], providerNames: ['reject'] }
+)
+assert.strictEqual(okValidation.ok, true, okValidation.errors.join('; '))
+
+// MATCH 不在末尾 -> 报错
+const matchNotLast = validateRules([
+  { type: 'MATCH', value: '', target: 'PROXY' },
+  { type: 'DOMAIN', value: 'a.com', target: 'DIRECT' },
+])
+assert.strictEqual(matchNotLast.ok, false)
+assert.ok(matchNotLast.errors.some((e) => e.includes('必须位于规则末尾')))
+
+// 未知类型 -> 报错
+const unknownType = validateRules([{ type: 'NOT-A-TYPE', value: 'x', target: 'DIRECT' }])
+assert.strictEqual(unknownType.ok, false)
+
+// RULE-SET 引用不存在 -> 报错
+const missingProvider = validateRules(
+  [{ type: 'RULE-SET', value: 'nope', target: 'PROXY' }],
+  { providerNames: ['reject'] }
+)
+assert.strictEqual(missingProvider.ok, false)
+assert.ok(missingProvider.errors.some((e) => e.includes('nope')))
+
+// 目标不存在 -> 报错
+const missingTarget = validateRules([{ type: 'DOMAIN', value: 'a.com', target: 'Nope' }], {
+  targets: ['DIRECT', 'PROXY'],
+})
+assert.strictEqual(missingTarget.ok, false)
+assert.ok(missingTarget.errors.some((e) => e.includes('Nope')))
 
 console.log('clash-rules self-check passed')

@@ -146,8 +146,8 @@ const passthroughContent = `rule-providers:
 const ptItems = parseRuleProviders(passthroughContent)
 assert.strictEqual(ptItems.length, 1)
 assert.strictEqual(ptItems[0].path, '')
+assert.strictEqual(ptItems[0].format, 'mrs')
 assert.deepStrictEqual(ptItems[0].extra, {
-  format: 'mrs',
   proxy: 'PROXY',
   'size-limit': 1048576,
 })
@@ -250,5 +250,46 @@ const safeProxies = ClashGenerator.generateProxies([
 assert.deepStrictEqual(safeProxies, [
   { cipher: 'aes-256-gcm', name: 'real-node', type: 'ss', server: '1.2.3.4', port: 443 },
 ])
+
+
+// 规则集库条目（带 id）序列化：id 不进入 YAML，format=mrs 输出，yaml 默认省略
+const libItems = serializeRuleProviders([
+  {
+    id: 'rp_1',
+    name: 'geoip-cn',
+    type: 'http',
+    behavior: 'ipcidr',
+    format: 'mrs',
+    url: 'https://example.com/cn.mrs',
+    path: './ruleset/geoip-cn.mrs',
+    interval: '86400',
+  },
+  {
+    id: 'rp_2',
+    name: 'local',
+    type: 'file',
+    behavior: 'domain',
+    format: 'yaml',
+    url: '',
+    path: './ruleset/local.yaml',
+    interval: '86400',
+  },
+])
+assert.deepStrictEqual(libItems, {
+  'geoip-cn': {
+    type: 'http',
+    behavior: 'ipcidr',
+    format: 'mrs',
+    url: 'https://example.com/cn.mrs',
+    path: './ruleset/geoip-cn.mrs',
+    interval: 86400,
+  },
+  local: {
+    type: 'file',
+    behavior: 'domain',
+    path: './ruleset/local.yaml',
+    interval: 86400,
+  },
+})
 
 console.log('clash-rule-providers self-check passed')

@@ -2,36 +2,30 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
-import { ClashGenerator } from '@/lib/clash-generator'
-import { NO_VALUE_TYPES, parseRules, parseRulesList } from '@/lib/clash-rules'
 import {
-  parseRuleProviders,
   parseRuleProvidersMap,
-  validateRuleProviders,
+  serializeRuleProviders,
+  type RuleProviderItem,
 } from '@/lib/clash-rule-providers'
-import { validateDns, type DnsConfig } from '@/lib/clash-dns'
+import {
+  adoptConfigRuleProviders,
+  adoptInlineRuleProviders,
+  adoptRuleProviderItems,
+  parseProviderIds,
+  parseUniqueProviderIds,
+  resolveRuleProviders,
+  toRuleProviderItem,
+} from '@/lib/rule-provider-service'
+import {
+  buildConfigContent,
+  isPlainObject,
+  safeParseJsonObject,
+  validateNodeMapping,
+} from '@/lib/config-build'
 import type { NodeMappingItem } from '@/lib/types'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function safeParseJsonObject(
-  raw: unknown,
-  fallback: Record<string, unknown> = {}
-): Record<string, unknown> {
-  if (isPlainObject(raw)) return raw
-  if (typeof raw !== 'string' || !raw.trim()) return fallback
-  try {
-    const parsed = JSON.parse(raw)
-    return isPlainObject(parsed) ? parsed : fallback
-  } catch {
-    return fallback
-  }
-}
 
 function isPrismaErrorCode(error: unknown, code: string): boolean {
   return (
@@ -59,6 +53,7 @@ function formatConfigResponse(config: {
   name: string
   templateId: string
   nodeMapping: string | Record<string, unknown>
+  ruleProviderIds?: unknown
   content: string
   createdAt: Date
   updatedAt: Date
@@ -66,232 +61,38 @@ function formatConfigResponse(config: {
   return {
     ...config,
     nodeMapping: safeParseJsonObject(config.nodeMapping, {}),
+    ruleProviderIds: parseProviderIds(config.ruleProviderIds),
   }
 }
 
-function validateNodeMapping(
-  raw: unknown
-): Record<string, NodeMappingItem[]> | null {
-  if (!isPlainObject(raw)) return null
-  const result: Record<string, NodeMappingItem[]> = {}
+type ProviderResolution =
+  | { ok: true; ids: string[]; items: RuleProviderItem[] }
+  | { ok: false; error: string }
 
-  for (const [groupName, items] of Object.entries(raw)) {
-    if (!groupName.trim() || !Array.isArray(items)) return null
-    const cleanItems: NodeMappingItem[] = []
-    for (const item of items) {
-      if (typeof item === 'string') {
-        if (!item.trim()) return null
-        cleanItems.push(item)
-      } else if (
-        isPlainObject(item) &&
-        item.type === 'group' &&
-        typeof item.name === 'string' &&
-        item.name.trim() !== ''
-      ) {
-        cleanItems.push({ type: 'group', name: item.name })
-      } else {
-        return null
-      }
-    }
-    result[groupName] = cleanItems
+/**
+ * 校验并解析调用方提交的规则集引用 ID（去重保序，缺失即报错）
+ */
+async function resolveProviderIds(raw: unknown): Promise<ProviderResolution> {
+  const parsed = parseUniqueProviderIds(raw)
+  if (!parsed.ok) {
+    return { ok: false, error: `ruleProviderIds ${parsed.error}` }
   }
+  const ids = parsed.ids
+  if (ids.length === 0) return { ok: true, ids: [], items: [] }
 
-  return result
+  const rows = await resolveRuleProviders(ids)
+  if (rows.length !== ids.length) {
+    return { ok: false, error: 'ruleProviderIds 包含不存在的规则集' }
+  }
+  return { ok: true, ids, items: rows.map(toRuleProviderItem) }
 }
 
 /**
- * DFS 检测分组引用是否存在环路（DAG 校验）
+ * 把「有序库条目」转成生成器需要的 rule-providers 映射
  */
-function detectGroupCycle(
-  nodeMapping: Record<string, NodeMappingItem[]>
-): string[] | null {
-  const groupNames = new Set(Object.keys(nodeMapping))
-  // 0 = 未访问, 1 = 访问中, 2 = 已完成
-  const state = new Map<string, number>()
-
-  const dfs = (group: string, path: string[]): string[] | null => {
-    state.set(group, 1)
-    const items = nodeMapping[group] ?? []
-    for (const item of items) {
-      if (typeof item === 'object' && item.type === 'group') {
-        const target = item.name
-        if (!groupNames.has(target)) continue
-        const targetState = state.get(target) ?? 0
-        if (targetState === 1) {
-          return [...path, target]
-        }
-        if (targetState === 0) {
-          const cycle = dfs(target, [...path, target])
-          if (cycle) return cycle
-        }
-      }
-    }
-    state.set(group, 2)
-    return null
-  }
-
-  for (const group of Object.keys(nodeMapping)) {
-    if ((state.get(group) ?? 0) === 0) {
-      const cycle = dfs(group, [group])
-      if (cycle) return cycle
-    }
-  }
-  return null
-}
-
-/**
- * 公共配置生成与校验辅助函数（供 POST 与 PUT 共用）
- */
-async function buildAndValidateConfigContent(params: {
-  skeletonContent: string
-  nodeMapping: Record<string, NodeMappingItem[]>
-  rules?: unknown
-  ruleProviders?: unknown
-  dns?: unknown
-}): Promise<
-  | { ok: true; content: string }
-  | { ok: false; status: number; error: string }
-> {
-  const { skeletonContent, nodeMapping, rules, ruleProviders, dns } = params
-
-  const cycle = detectGroupCycle(nodeMapping)
-  if (cycle) {
-    return {
-      ok: false,
-      status: 400,
-      error: `分组引用存在循环: ${cycle.join(' -> ')}`,
-    }
-  }
-
-  let validatedRules: string[] | undefined
-  if (rules !== undefined) {
-    if (!Array.isArray(rules) || !rules.every((r) => typeof r === 'string')) {
-      return { ok: false, status: 400, error: 'rules 必须是字符串数组' }
-    }
-    validatedRules = rules
-  }
-
-  let validatedRuleProviders: Record<string, object> | undefined
-  if (ruleProviders !== undefined) {
-    if (!isPlainObject(ruleProviders)) {
-      return { ok: false, status: 400, error: 'ruleProviders 必须是对象' }
-    }
-    for (const value of Object.values(ruleProviders)) {
-      if (!isPlainObject(value)) {
-        return { ok: false, status: 400, error: 'ruleProviders 每一项必须是对象' }
-      }
-    }
-    validatedRuleProviders = ruleProviders as Record<string, object>
-  }
-
-  let validatedDns: Record<string, unknown> | undefined
-  if (dns !== undefined) {
-    if (!isPlainObject(dns)) {
-      return { ok: false, status: 400, error: 'dns 必须是对象' }
-    }
-    const dnsResult = validateDns(dns as DnsConfig)
-    if (!dnsResult.ok) {
-      return { ok: false, status: 400, error: dnsResult.errors[0] }
-    }
-    validatedDns = dns
-  }
-
-  // 当传入了 rules 或 ruleProviders 时，联合校验规则完整性、provider 合法性及 RULE-SET 引用一致性
-  if (validatedRules !== undefined || validatedRuleProviders !== undefined) {
-    const effectiveRuleItems =
-      validatedRules !== undefined
-        ? parseRulesList(validatedRules)
-        : parseRules(skeletonContent)
-
-    if (validatedRules !== undefined) {
-      for (let i = 0; i < effectiveRuleItems.length; i++) {
-        const r = effectiveRuleItems[i]
-        if (!r.type || !r.target) {
-          return {
-            ok: false,
-            status: 400,
-            error: `第 ${i + 1} 条规则缺少类型或目标`,
-          }
-        }
-        if (!NO_VALUE_TYPES.has(r.type) && !r.value) {
-          return {
-            ok: false,
-            status: 400,
-            error: `第 ${i + 1} 条规则缺少值`,
-          }
-        }
-      }
-    }
-
-    const effectiveProviders =
-      validatedRuleProviders !== undefined
-        ? parseRuleProvidersMap(validatedRuleProviders)
-        : parseRuleProviders(skeletonContent)
-
-    const rpResult = validateRuleProviders(effectiveRuleItems, effectiveProviders)
-    if (!rpResult.ok) {
-      return { ok: false, status: 400, error: rpResult.errors[0] }
-    }
-  }
-
-  // 去重所有被选中的节点 ID 并用 Map 做 O(1) 查找
-  const allNodeIds = Array.from(
-    new Set(
-      Object.values(nodeMapping)
-        .flat()
-        .filter((item): item is string => typeof item === 'string')
-    )
-  )
-
-  const nodes =
-    allNodeIds.length > 0
-      ? await prisma.proxyNode.findMany({
-          where: { id: { in: allNodeIds } },
-        })
-      : []
-
-  const nodeMap = new Map(nodes.map((node) => [node.id, node]))
-
-  const proxies = ClashGenerator.generateProxies(
-    nodes.map((node) => ({
-      name: node.name,
-      type: node.type,
-      server: node.server,
-      port: node.port,
-      config: safeParseJsonObject(node.config, {}),
-    }))
-  )
-
-  const nodeNameMapping: Record<string, string[]> = {}
-  for (const [groupName, items] of Object.entries(nodeMapping)) {
-    nodeNameMapping[groupName] = items
-      .map((item) => {
-        if (typeof item === 'string') {
-          return nodeMap.get(item)?.name
-        }
-        return item.name
-      })
-      .filter((name): name is string => Boolean(name))
-  }
-
-  try {
-    const content = ClashGenerator.generate({
-      template: skeletonContent,
-      proxies,
-      nodeMapping: nodeNameMapping,
-      removeUnusedGroups: true,
-      rules: validatedRules,
-      ruleProviders: validatedRuleProviders,
-      dns: validatedDns,
-    })
-    return { ok: true, content }
-  } catch (error) {
-    return {
-      ok: false,
-      status: 400,
-      error: error instanceof Error ? error.message : '生成配置失败',
-    }
-  }
+function toProvidersMap(items: RuleProviderItem[] | undefined): Record<string, object> | undefined {
+  if (!items) return undefined
+  return serializeRuleProviders(items)
 }
 
 // GET /api/configs - 获取所有配置或单个配置
@@ -312,7 +113,14 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: '配置不存在' }, { status: 404 })
       }
 
-      return NextResponse.json(formatConfigResponse(config))
+      // 懒迁移：旧配置的内联规则集收养进库，并返回实时定义供编辑器使用
+      const resolved = await adoptConfigRuleProviders(config)
+
+      return NextResponse.json({
+        ...formatConfigResponse(config),
+        ruleProviderIds: resolved.ids,
+        ruleProviders: resolved.providers,
+      })
     }
 
     const configs = await prisma.config.findMany({
@@ -390,6 +198,7 @@ export async function POST(request: NextRequest) {
             name: newName,
             templateId: original.templateId,
             nodeMapping: original.nodeMapping,
+            ruleProviderIds: original.ruleProviderIds,
             content: original.content,
           },
         })
@@ -402,7 +211,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(formatConfigResponse(duplicated), { status: 201 })
     }
 
-    const { name, templateId, nodeMapping, rules, ruleProviders, dns } = body
+    const { name, templateId, nodeMapping, rules, ruleProviders, ruleProviderIds, dns } = body
 
     if (typeof name !== 'string' || !name.trim()) {
       return NextResponse.json({ error: '配置名称不能为空' }, { status: 400 })
@@ -424,11 +233,38 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '模板不存在' }, { status: 404 })
     }
 
-    const buildResult = await buildAndValidateConfigContent({
+    // 规则集引用优先；旧客户端显式提交内联定义时收养进库；都未提供时收养模板中的内联定义
+    let nextProviderIds: string[] = []
+    let providersMap: Record<string, object> | undefined = undefined
+
+    if (ruleProviderIds !== undefined) {
+      const resolved = await resolveProviderIds(ruleProviderIds)
+      if (!resolved.ok) {
+        return NextResponse.json({ error: resolved.error }, { status: 400 })
+      }
+      nextProviderIds = resolved.ids
+      providersMap = toProvidersMap(resolved.items)
+    } else if (ruleProviders !== undefined) {
+      if (!isPlainObject(ruleProviders)) {
+        return NextResponse.json({ error: 'ruleProviders 必须是对象' }, { status: 400 })
+      }
+      const adopted = await adoptRuleProviderItems(
+        parseRuleProvidersMap(ruleProviders as Record<string, unknown>)
+      )
+      nextProviderIds = adopted.ids
+      providersMap = serializeRuleProviders(adopted.providers)
+    } else {
+      const adopted = await adoptInlineRuleProviders(template.content)
+      nextProviderIds = adopted.ids
+      providersMap =
+        adopted.providers.length > 0 ? serializeRuleProviders(adopted.providers) : undefined
+    }
+
+    const buildResult = await buildConfigContent({
       skeletonContent: template.content,
       nodeMapping: validNodeMapping,
       rules,
-      ruleProviders,
+      ruleProviders: providersMap,
       dns,
     })
     if (!buildResult.ok) {
@@ -440,6 +276,7 @@ export async function POST(request: NextRequest) {
         name: name.trim(),
         templateId: template.id,
         nodeMapping: JSON.stringify(validNodeMapping),
+        ruleProviderIds: JSON.stringify(nextProviderIds),
         content: buildResult.content,
       },
     })
@@ -462,7 +299,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
     }
     const body = parsedBody.data
-    const { id, name, templateId, nodeMapping, rules, ruleProviders, dns } = body
+    const { id, name, templateId, nodeMapping, rules, ruleProviders, ruleProviderIds, dns } = body
 
     if (typeof id !== 'string' || !id.trim()) {
       return NextResponse.json({ error: '缺少配置 ID' }, { status: 400 })
@@ -514,11 +351,50 @@ export async function PUT(request: NextRequest) {
       nextTemplateId = template.id
     }
 
-    const buildResult = await buildAndValidateConfigContent({
+    // 规则集引用：显式提交的引用 > 旧客户端提交的内联定义 > 沿用已保存的引用 > 收养骨架中的内联定义
+    let nextProviderIds = parseProviderIds(existingConfig.ruleProviderIds)
+    let providersMap: Record<string, object> | undefined = undefined
+
+    if (ruleProviderIds !== undefined) {
+      const resolved = await resolveProviderIds(ruleProviderIds)
+      if (!resolved.ok) {
+        return NextResponse.json({ error: resolved.error }, { status: 400 })
+      }
+      nextProviderIds = resolved.ids
+      providersMap = toProvidersMap(resolved.items)
+    } else if (ruleProviders !== undefined) {
+      if (!isPlainObject(ruleProviders)) {
+        return NextResponse.json({ error: 'ruleProviders 必须是对象' }, { status: 400 })
+      }
+      const adopted = await adoptRuleProviderItems(
+        parseRuleProvidersMap(ruleProviders as Record<string, unknown>)
+      )
+      nextProviderIds = adopted.ids
+      providersMap = serializeRuleProviders(adopted.providers)
+    } else if (nextProviderIds.length > 0) {
+      const rows = await resolveRuleProviders(nextProviderIds)
+      if (rows.length > 0) {
+        nextProviderIds = rows.map((row) => row.id)
+        providersMap = serializeRuleProviders(rows.map(toRuleProviderItem))
+      } else {
+        // 引用的规则集已全部删除：回退为收养 content 中的内联定义
+        const adopted = await adoptInlineRuleProviders(skeletonContent)
+        nextProviderIds = adopted.ids
+        providersMap =
+          adopted.providers.length > 0 ? serializeRuleProviders(adopted.providers) : undefined
+      }
+    } else {
+      const adopted = await adoptInlineRuleProviders(skeletonContent)
+      nextProviderIds = adopted.ids
+      providersMap =
+        adopted.providers.length > 0 ? serializeRuleProviders(adopted.providers) : undefined
+    }
+
+    const buildResult = await buildConfigContent({
       skeletonContent,
       nodeMapping: validNodeMapping,
       rules,
-      ruleProviders,
+      ruleProviders: providersMap,
       dns,
     })
     if (!buildResult.ok) {
@@ -531,6 +407,7 @@ export async function PUT(request: NextRequest) {
         name: typeof name === 'string' ? name.trim() : existingConfig.name,
         templateId: nextTemplateId,
         nodeMapping: JSON.stringify(validNodeMapping),
+        ruleProviderIds: JSON.stringify(nextProviderIds),
         content: buildResult.content,
       },
     })

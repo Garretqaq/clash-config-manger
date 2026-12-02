@@ -12,6 +12,7 @@ import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuRadioGroup,
@@ -35,26 +36,9 @@ import {
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import { cn } from "@/lib/utils"
-import type { RuleItem } from "@/lib/clash-rules"
+import { NO_RESOLVE_TYPES, NO_VALUE_TYPES, RULE_TYPE_OPTIONS, type RuleItem } from "@/lib/clash-rules"
+import type { RuleSnippetRecord } from "@/lib/types"
 
-const RULE_TYPES = [
-  "DOMAIN",
-  "DOMAIN-SUFFIX",
-  "DOMAIN-KEYWORD",
-  "GEOSITE",
-  "IP-CIDR",
-  "IP-CIDR6",
-  "SRC-IP-CIDR",
-  "IP-ASN",
-  "GEOIP",
-  "RULE-SET",
-  "DST-PORT",
-  "PROCESS-NAME",
-  "MATCH",
-  "FINAL",
-]
-const NO_VALUE_TYPES = new Set(["MATCH", "FINAL"])
-const NO_RESOLVE_TYPES = new Set(["IP-CIDR", "IP-CIDR6", "IP-ASN", "GEOIP", "RULE-SET"])
 const BUILTIN_TARGETS = ["DIRECT", "REJECT", "REJECT-DROP", "PASS"]
 
 let nextRuleRowId = 1
@@ -67,11 +51,17 @@ export function RulesEditor({
   onChange,
   ruleTargets,
   ruleProviderNames,
+  snippets,
+  onApplySnippet,
+  onSaveSnippet,
 }: {
   rules: RuleItem[]
   onChange: (rules: RuleItem[]) => void
   ruleTargets: string[]
   ruleProviderNames?: string[]
+  snippets?: RuleSnippetRecord[]
+  onApplySnippet?: (snippet: RuleSnippetRecord) => void
+  onSaveSnippet?: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [trackedRules, setTrackedRules] = useState(rules)
@@ -108,6 +98,17 @@ export function RulesEditor({
     () => Array.from(new Set((ruleProviderNames ?? []).map((n) => n.trim()).filter(Boolean))),
     [ruleProviderNames]
   )
+
+  const danglingMatchIndex = useMemo(() => {
+    const index = rules.findIndex((rule) => NO_VALUE_TYPES.has(rule.type))
+    return index >= 0 && index < rules.length - 1 ? index : -1
+  }, [rules])
+
+  const moveMatchToBottom = () => {
+    if (danglingMatchIndex < 0) return
+    const rest = rules.filter((_, i) => i !== danglingMatchIndex)
+    onChange([...rest, rules[danglingMatchIndex]])
+  }
 
   const addRule = () => {
     const nextRules = [...rules, { type: "DOMAIN-SUFFIX", value: "", target: "DIRECT" }]
@@ -175,6 +176,53 @@ export function RulesEditor({
       </button>
       {expanded && (
         <CardContent className="px-4 pb-4">
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            {onApplySnippet && snippets && snippets.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" size="sm">
+                    <ListFilter className="h-3.5 w-3.5" />
+                    应用规则片段
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent className="max-h-64 w-56 overflow-y-auto">
+                  <DropdownMenuLabel className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+                    规则片段
+                  </DropdownMenuLabel>
+                  {snippets.map((snippet) => (
+                    <DropdownMenuItem
+                      key={snippet.id}
+                      className="text-[12px]"
+                      onClick={() => onApplySnippet(snippet)}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{snippet.name}</span>
+                      <span className="ml-2 shrink-0 font-mono text-[10px] text-muted-foreground">
+                        {snippet.rules.length} 条
+                      </span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {onSaveSnippet && (
+              <Button type="button" variant="outline" size="sm" onClick={onSaveSnippet}>
+                <Plus className="h-3.5 w-3.5" />
+                保存为片段
+              </Button>
+            )}
+            {danglingMatchIndex >= 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-warning/40 bg-warning-soft px-2 py-1 text-[11px] text-foreground">
+                MATCH/FINAL 不在末尾，其后的规则不会生效
+                <button
+                  type="button"
+                  className="font-medium underline underline-offset-2"
+                  onClick={moveMatchToBottom}
+                >
+                  移到末尾
+                </button>
+              </span>
+            )}
+          </div>
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -283,7 +331,7 @@ function SortableRuleRow({
             value={rule.type}
             onValueChange={(v) => onUpdate(index, { type: v })}
           >
-            {RULE_TYPES.map((t) => (
+            {RULE_TYPE_OPTIONS.map((t) => (
               <DropdownMenuRadioItem key={t} value={t} className="font-mono text-[11px]">
                 {t}
               </DropdownMenuRadioItem>

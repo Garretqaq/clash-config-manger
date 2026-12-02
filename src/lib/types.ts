@@ -72,9 +72,48 @@ export interface Config {
   name: string
   templateId: string
   nodeMapping: Record<string, NodeMappingItem[]>  // 支持混合节点ID和分组引用
+  ruleProviderIds: string[]  // 引用规则集库的 ID（有序）
   content: string
   createdAt: Date
   updatedAt: Date
+}
+
+export interface RuleProviderRecord {
+  id: string
+  name: string
+  type: string
+  behavior: string
+  format: string
+  url: string
+  path: string
+  interval: number
+  isPreset: boolean
+  presetTag: string | null
+  usageCount?: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface HostedRuleSetRecord {
+  id: string
+  name: string
+  behavior: string
+  format: string
+  content: string
+  token: string
+  url?: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface RuleSnippetRecord {
+  id: string
+  name: string
+  description: string | null
+  rules: string[]
+  providerIds: string[]
+  createdAt?: string
+  updatedAt?: string
 }
 
 // Clash 原始配置类型

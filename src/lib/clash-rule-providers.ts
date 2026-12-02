@@ -1,18 +1,53 @@
 import yaml from 'js-yaml'
 import type { ClashConfig } from './types'
-import type { RuleItem } from './clash-rules'
+import { validateRules, type RuleItem } from './clash-rules'
 
 export type RuleProviderItem = {
+  id?: string // 规则集库 ID；来自库的条目才有
   name: string // YAML 中的键名，必须唯一
   type: string // 'http' | 'file'
   behavior: string // 'domain' | 'ipcidr' | 'classical'
+  format?: string // 'yaml' | 'text' | 'mrs'；yaml 为默认值时不输出
   url: string // type=http 时必填
   path: string
   interval: string // 存字符串方便 UI；序列化时 Number() 转 YAML 数字
-  extra?: Record<string, unknown> // 仅存在未知透传字段时附加（format/proxy/size-limit 等）
+  extra?: Record<string, unknown> // 仅存在未知透传字段时附加（proxy/size-limit 等）
 }
 
-const KNOWN_PROVIDER_KEYS = new Set(['type', 'behavior', 'url', 'path', 'interval'])
+/** 规则集库记录 → 编辑器条目（保留未知透传键） */
+export function ruleProviderRecordToItem(record: {
+  id: string
+  name: string
+  type: string
+  behavior: string
+  format: string
+  url: string
+  path: string
+  interval: number
+  extra?: Record<string, unknown>
+}): RuleProviderItem {
+  const item: RuleProviderItem = {
+    id: record.id,
+    name: record.name,
+    type: record.type,
+    behavior: record.behavior,
+    format: record.format,
+    url: record.url,
+    path: record.path,
+    interval: String(record.interval),
+  }
+  if (record.extra && Object.keys(record.extra).length > 0) {
+    item.extra = record.extra
+  }
+  return item
+}
+
+/** 所有条目都来自规则集库（带 id）时才可按引用 ID 提交 */
+export function hasCompleteProviderIds(providers: RuleProviderItem[]): boolean {
+  return providers.every((p) => typeof p.id === 'string' && p.id.length > 0)
+}
+
+const KNOWN_PROVIDER_KEYS = new Set(['type', 'behavior', 'format', 'url', 'path', 'interval'])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -40,6 +75,11 @@ export function parseRuleProvidersMap(providers: Record<string, unknown>): RuleP
       url: String(p.url ?? ''),
       path: String(p.path ?? ''),
       interval: String(p.interval ?? ''),
+    }
+    // 未显式声明 format 时不带该字段，保持旧数据往返形状不变
+    const format = String(p.format ?? '').trim()
+    if (format !== '') {
+      item.format = format
     }
     if (Object.keys(extra).length > 0) {
       item.extra = extra
@@ -82,6 +122,12 @@ export function serializeRuleProviders(items: RuleProviderItem[]): Record<string
     entry.type = item.type
     entry.behavior = item.behavior
 
+    // format 只在非默认（yaml）时输出，保持生成 YAML 精简
+    const format = typeof item.format === 'string' ? item.format.trim() : ''
+    if (format !== '' && format !== 'yaml') {
+      entry.format = format
+    }
+
     // type=file 或 url 为空时不输出 url 键
     if (item.type !== 'file' && item.url !== '') {
       entry.url = item.url
@@ -112,7 +158,7 @@ export function validateRuleProviders(
 ): { ok: boolean; errors: string[] } {
   const errors: string[] = []
 
-  // 1. provider trim 后名称非空且唯一；校验 type=http / type=file / interval
+  // 1. provider trim 后名称非空且唯一；校验 type=http / type=file / interval / format
   const seen = new Set<string>()
   providers.forEach((p, i) => {
     const trimmedName = typeof p.name === 'string' ? p.name.trim() : ''
@@ -148,6 +194,11 @@ export function validateRuleProviders(
       errors.push(`provider「${label}」类型为 file 但 path 为空`)
     }
 
+    const format = typeof p.format === 'string' ? p.format.trim() : ''
+    if (format !== '' && !['yaml', 'text', 'mrs'].includes(format)) {
+      errors.push(`provider「${label}」format 必须为 yaml、text 或 mrs`)
+    }
+
     const intervalStr = typeof p.interval === 'string' ? p.interval.trim() : String(p.interval ?? '').trim()
     if (intervalStr !== '') {
       const intervalNum = Number(intervalStr)
@@ -157,17 +208,11 @@ export function validateRuleProviders(
     }
   })
 
-  // 2. rules 中 RULE-SET 引用值不能为空且必须存在于 provider name 集合
-  rules.forEach((r, i) => {
-    if (r.type === 'RULE-SET') {
-      const refName = typeof r.value === 'string' ? r.value.trim() : ''
-      if (!refName) {
-        errors.push(`第 ${i + 1} 条 RULE-SET 规则值不能为空`)
-      } else if (!seen.has(refName)) {
-        errors.push(`第 ${i + 1} 条规则引用了不存在的规则集：${refName}`)
-      }
-    }
-  })
+  // 2. RULE-SET 引用校验复用 validateRules 的规则语义校验
+  const ruleResult = validateRules(rules, { providerNames: Array.from(seen) })
+  for (const message of ruleResult.errors) {
+    if (message.includes('规则集')) errors.push(message)
+  }
 
   return { ok: errors.length === 0, errors }
 }

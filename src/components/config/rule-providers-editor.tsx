@@ -1,15 +1,18 @@
 "use client"
 
-import { useState, useRef } from "react"
+import { useMemo, useState } from "react"
+import Link from "next/link"
 import {
   ChevronDown,
   ChevronRight,
   Server,
-  ArrowUp,
-  ArrowDown,
+  GripVertical,
   Trash2,
   Plus,
-  GripVertical,
+  Search,
+  ExternalLink,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react"
 import {
   DndContext,
@@ -32,186 +35,94 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
-import type { RuleProviderItem } from "@/lib/clash-rule-providers"
+import { ruleProviderRecordToItem, type RuleProviderItem } from "@/lib/clash-rule-providers"
+import type { RuleProviderRecord } from "@/lib/types"
 
-const TYPES = ["http", "file"]
-const BEHAVIORS = ["domain", "ipcidr", "classical"]
-const POSITIVE_INT_RE = /^[1-9]\d*$/
-
-let nextProviderRowId = 1
-function createProviderRowId(): string {
-  return `provider-row-${nextProviderRowId++}`
-}
-
-function SortableRuleProviderRow({
-  rowId,
-  provider,
+function SortableProviderRow({
+  item,
   index,
   total,
-  dup,
-  hasDuplicateName,
-  onUpdate,
   onMove,
   onRemove,
-  onCommitRename,
 }: {
-  rowId: string
-  provider: RuleProviderItem
+  item: RuleProviderItem
   index: number
   total: number
-  dup: boolean
-  hasDuplicateName: (candidate: string, selfIndex: number) => boolean
-  onUpdate: (index: number, patch: Partial<RuleProviderItem>) => void
   onMove: (index: number, dir: -1 | 1) => void
   onRemove: (index: number) => void
-  onCommitRename?: (oldName: string, newName: string) => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: rowId,
+    id: item.id ?? `provider-${item.name}`,
   })
   const style = { transform: CSS.Transform.toString(transform), transition }
-
-  const committedNameRef = useRef(provider.name.trim())
-  const uncommittedRef = useRef(false)
-
-  const commitName = (rawValue: string) => {
-    const oldName = committedNameRef.current
-    const newName = rawValue.trim()
-    if (newName !== provider.name) {
-      onUpdate(index, { name: newName })
-    }
-    if (!newName || hasDuplicateName(newName, index)) {
-      return
-    }
-    uncommittedRef.current = false
-    committedNameRef.current = newName
-    if (oldName && oldName !== newName) {
-      onCommitRename?.(oldName, newName)
-    }
-  }
-
-  const trimmedInterval = provider.interval.trim()
-  const isInvalidInterval = trimmedInterval !== "" && !POSITIVE_INT_RE.test(trimmedInterval)
-  const isMissingUrl = provider.type === "http" && provider.url.trim() === ""
-  const isMissingPath = provider.type === "file" && provider.path.trim() === ""
 
   return (
     <div
       ref={setNodeRef}
       style={style}
-      className={cn("rounded-lg border p-2 space-y-1 bg-card", isDragging && "opacity-50")}
-    >
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          aria-label="拖拽排序规则集"
-          {...attributes}
-          {...listeners}
-          className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground shrink-0 px-0.5"
-        >
-          <GripVertical className="h-3.5 w-3.5" />
-        </button>
-        <Input
-          className={cn("flex-1 h-8 font-mono text-xs", dup && "border-destructive")}
-          value={provider.name}
-          onFocus={() => {
-            if (!uncommittedRef.current) {
-              committedNameRef.current = provider.name.trim()
-            }
-          }}
-          onChange={(e) => {
-            uncommittedRef.current = true
-            onUpdate(index, { name: e.target.value })
-          }}
-          onBlur={(e) => commitName(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-              commitName(e.currentTarget.value)
-            }
-          }}
-          placeholder="名称（唯一）"
-        />
-        <select
-          className="flex h-8 w-20 rounded-md border border-input bg-background text-foreground px-2 text-xs shrink-0 focus:outline-none focus:ring-1 focus:ring-ring"
-          value={provider.type}
-          onChange={(e) => onUpdate(index, { type: e.target.value })}
-        >
-          {TYPES.map((t) => (
-            <option key={t} value={t} >
-              {t}
-            </option>
-          ))}
-        </select>
-        <select
-          className="flex h-8 w-28 rounded-md border border-input bg-background text-foreground px-2 text-xs shrink-0 focus:outline-none focus:ring-1 focus:ring-ring"
-          value={provider.behavior}
-          onChange={(e) => onUpdate(index, { behavior: e.target.value })}
-        >
-          {BEHAVIORS.map((b) => (
-            <option key={b} value={b} >
-              {b}
-            </option>
-          ))}
-        </select>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="上移"
-          className="h-7 w-7 shrink-0"
-          onClick={() => onMove(index, -1)}
-          disabled={index === 0}
-        >
-          <ArrowUp className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="下移"
-          className="h-7 w-7 shrink-0"
-          onClick={() => onMove(index, 1)}
-          disabled={index === total - 1}
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="删除规则集"
-          className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
-          onClick={() => onRemove(index)}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </Button>
-      </div>
-      {dup && <p className="text-[11px] text-destructive">名称重复</p>}
-      <Input
-        className={cn("h-8 font-mono text-xs", isMissingUrl && "border-amber-500/70")}
-        value={provider.url}
-        disabled={provider.type === "file"}
-        onChange={(e) => onUpdate(index, { url: e.target.value })}
-        placeholder={provider.type === "file" ? "file 类型无需 url" : "https://..."}
-      />
-      <div className="grid grid-cols-2 gap-1.5">
-        <Input
-          className={cn("h-8 font-mono text-xs", isMissingPath && "border-amber-500/70")}
-          value={provider.path}
-          onChange={(e) => onUpdate(index, { path: e.target.value })}
-          placeholder="path: ./ruleset/xx.yaml"
-        />
-        <Input
-          className={cn("h-8 font-mono text-xs", isInvalidInterval && "border-destructive")}
-          value={provider.interval}
-          onChange={(e) => onUpdate(index, { interval: e.target.value })}
-          placeholder="interval: 86400"
-        />
-      </div>
-      {isInvalidInterval && (
-        <p className="text-[11px] text-destructive">interval 非空时必须为正整数（如 86400）</p>
+      className={cn(
+        "flex items-center gap-2 rounded-md border bg-card px-2.5 py-2",
+        isDragging && "opacity-50"
       )}
+    >
+      <button
+        type="button"
+        aria-label="拖拽排序规则集"
+        {...attributes}
+        {...listeners}
+        className="shrink-0 cursor-grab px-0.5 text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-mono text-[12px] font-medium text-foreground">
+            {item.name}
+          </span>
+          <Badge variant="mono">{item.type}</Badge>
+          <Badge variant="mono">{item.behavior}</Badge>
+          {item.format && item.format !== "yaml" && (
+            <Badge variant="warning">{item.format}</Badge>
+          )}
+        </div>
+        <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80">
+          {item.type === "file" ? item.path : item.url}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => onMove(index, -1)}
+        disabled={index === 0}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+        aria-label="上移"
+      >
+        <ArrowUp className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onMove(index, 1)}
+        disabled={index === total - 1}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+        aria-label="下移"
+      >
+        <ArrowDown className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onRemove(index)}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+        aria-label={`移除规则集 ${item.name}`}
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
     </div>
   )
 }
@@ -219,101 +130,61 @@ function SortableRuleProviderRow({
 export function RuleProvidersEditor({
   providers,
   onChange,
-  onRenameProvider,
+  library,
 }: {
   providers: RuleProviderItem[]
   onChange: (providers: RuleProviderItem[]) => void
-  onRenameProvider?: (oldName: string, newName: string) => void
+  library: RuleProviderRecord[]
 }) {
   const [expanded, setExpanded] = useState(false)
-  const [trackedProviders, setTrackedProviders] = useState(providers)
-  const [rowIds, setRowIds] = useState<string[]>(() => providers.map(() => createProviderRowId()))
-
-  if (providers !== trackedProviders) {
-    setTrackedProviders(providers)
-    const used = new Set<string>()
-    const sameOrderRef =
-      providers.length === trackedProviders.length &&
-      providers.some((item, i) => item === trackedProviders[i])
-    setRowIds(
-      providers.map((item, i) => {
-        const prevIdx = trackedProviders.indexOf(item)
-        if (prevIdx !== -1 && prevIdx < rowIds.length && !used.has(rowIds[prevIdx])) {
-          used.add(rowIds[prevIdx])
-          return rowIds[prevIdx]
-        }
-        if (sameOrderRef && i < rowIds.length && !used.has(rowIds[i])) {
-          used.add(rowIds[i])
-          return rowIds[i]
-        }
-        const fresh = createProviderRowId()
-        used.add(fresh)
-        return fresh
-      })
-    )
-  }
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [query, setQuery] = useState("")
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   )
 
-  const add = () => {
-    const nextProviders = [
-      ...providers,
-      { name: "", type: "http", behavior: "domain", url: "", path: "", interval: "86400" },
-    ]
-    setRowIds([...rowIds, createProviderRowId()])
-    setTrackedProviders(nextProviders)
-    onChange(nextProviders)
+  const selectedIds = useMemo(
+    () => new Set(providers.map((p) => p.id).filter((id): id is string => Boolean(id))),
+    [providers]
+  )
+
+  const filteredLibrary = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    if (!keyword) return library
+    return library.filter(
+      (record) =>
+        record.name.toLowerCase().includes(keyword) ||
+        record.url.toLowerCase().includes(keyword) ||
+        (record.presetTag ?? '').toLowerCase().includes(keyword)
+    )
+  }, [library, query])
+
+  const addProvider = (record: RuleProviderRecord) => {
+    if (selectedIds.has(record.id)) return
+    onChange([...providers, ruleProviderRecordToItem(record)])
   }
 
-  const update = (index: number, patch: Partial<RuleProviderItem>) => {
-    const nextProviders = providers.map((p, i) => (i === index ? { ...p, ...patch } : p))
-    setTrackedProviders(nextProviders)
-    onChange(nextProviders)
+  const removeProvider = (index: number) => {
+    onChange(providers.filter((_, i) => i !== index))
   }
 
-  const remove = (index: number) => {
-    const nextProviders = providers.filter((_, i) => i !== index)
-    setRowIds(rowIds.filter((_, i) => i !== index))
-    setTrackedProviders(nextProviders)
-    onChange(nextProviders)
-  }
-
-  const move = (index: number, dir: -1 | 1) => {
-    const j = index + dir
-    if (index < 0 || j < 0 || index >= providers.length || j >= providers.length) return
-    const nextProviders = arrayMove(providers, index, j)
-    setRowIds(arrayMove(rowIds, index, j))
-    setTrackedProviders(nextProviders)
-    onChange(nextProviders)
+  const moveProvider = (index: number, dir: -1 | 1) => {
+    const target = index + dir
+    if (target < 0 || target >= providers.length) return
+    onChange(arrayMove(providers, index, target))
   }
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
-    const oldIndex = rowIds.indexOf(String(active.id))
-    const newIndex = rowIds.indexOf(String(over.id))
-    if (oldIndex < 0 || newIndex < 0 || oldIndex >= providers.length || newIndex >= providers.length) {
-      return
-    }
-    const nextProviders = arrayMove(providers, oldIndex, newIndex)
-    setRowIds(arrayMove(rowIds, oldIndex, newIndex))
-    setTrackedProviders(nextProviders)
-    onChange(nextProviders)
+    const ids = providers.map((p) => p.id ?? `provider-${p.name}`)
+    const oldIndex = ids.indexOf(String(active.id))
+    const newIndex = ids.indexOf(String(over.id))
+    if (oldIndex < 0 || newIndex < 0) return
+    onChange(arrayMove(providers, oldIndex, newIndex))
   }
-
-  const nameCounts = new Map<string, number>()
-  providers.forEach((p) => {
-    const trimmed = p.name.trim()
-    if (trimmed) {
-      nameCounts.set(trimmed, (nameCounts.get(trimmed) ?? 0) + 1)
-    }
-  })
-
-  const hasDuplicateName = (candidate: string, selfIndex: number) =>
-    providers.some((p, i) => i !== selfIndex && p.name.trim() === candidate)
 
   return (
     <Card>
@@ -331,47 +202,128 @@ export function RuleProvidersEditor({
         <Server className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="text-[13px] font-semibold text-foreground">规则集</span>
         <Badge variant="mono">{providers.length}</Badge>
-        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">rule-providers 定义</span>
+        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">
+          引用规则集库
+        </span>
       </button>
       {expanded && (
         <CardContent className="space-y-2 px-4 pb-4">
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
-            onDragCancel={() => {}}
-          >
-            <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
-              <div className="space-y-2">
-                {providers.map((p, index) => {
-                  const rowId = rowIds[index] ?? `fallback-provider-${index}`
-                  const trimmed = p.name.trim()
-                  const dup = trimmed !== "" && (nameCounts.get(trimmed) ?? 0) > 1
-                  return (
-                    <SortableRuleProviderRow
-                      key={rowId}
-                      rowId={rowId}
-                      provider={p}
+          {providers.length === 0 ? (
+            <div className="rounded-md border border-dashed py-6 text-center text-[12px] text-muted-foreground">
+              尚未引用任何规则集。规则中的 RULE-SET 需要先在这里引用对应规则集。
+            </div>
+          ) : (
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+              <SortableContext
+                items={providers.map((p) => p.id ?? `provider-${p.name}`)}
+                strategy={verticalListSortingStrategy}
+              >
+                <div className="space-y-1.5">
+                  {providers.map((item, index) => (
+                    <SortableProviderRow
+                      key={item.id ?? `provider-${item.name}`}
+                      item={item}
                       index={index}
                       total={providers.length}
-                      dup={dup}
-                      hasDuplicateName={hasDuplicateName}
-                      onUpdate={update}
-                      onMove={move}
-                      onRemove={remove}
-                      onCommitRename={onRenameProvider}
+                      onMove={moveProvider}
+                      onRemove={removeProvider}
                     />
-                  )
-                })}
-              </div>
-            </SortableContext>
-          </DndContext>
-          <Button type="button" variant="outline" size="sm" className="w-full" onClick={add}>
-            <Plus className="h-3.5 w-3.5" />
-            添加 provider
-          </Button>
+                  ))}
+                </div>
+              </SortableContext>
+            </DndContext>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="flex-1"
+              onClick={() => setPickerOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              从规则集库添加
+            </Button>
+            <Link
+              href="/rule-sets"
+              className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              管理库
+              <ExternalLink className="h-3 w-3" />
+            </Link>
+          </div>
         </CardContent>
       )}
+
+      <Dialog
+        open={pickerOpen}
+        onOpenChange={(open) => {
+          setPickerOpen(open)
+          if (!open) setQuery("")
+        }}
+      >
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>从规则集库添加</DialogTitle>
+          </DialogHeader>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              className="h-8 pl-8 text-[12px]"
+              placeholder="搜索名称、URL 或标签"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="max-h-[360px] space-y-1 overflow-y-auto pr-1">
+            {filteredLibrary.length === 0 ? (
+              <p className="py-8 text-center text-[12px] text-muted-foreground">
+                {library.length === 0 ? "规则集库为空，请先到规则集库页面添加" : "没有匹配的规则集"}
+              </p>
+            ) : (
+              filteredLibrary.map((record) => {
+                const selected = selectedIds.has(record.id)
+                return (
+                  <div
+                    key={record.id}
+                    className="flex items-center gap-2 rounded-md border px-2.5 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate font-mono text-[12px] font-medium">
+                          {record.name}
+                        </span>
+                        <Badge variant="mono">{record.type}</Badge>
+                        <Badge variant="mono">{record.behavior}</Badge>
+                        {record.format !== "yaml" && <Badge variant="warning">{record.format}</Badge>}
+                        {record.presetTag && <Badge variant="secondary">{record.presetTag}</Badge>}
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80">
+                        {record.type === "file" ? record.path : record.url}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant={selected ? "ghost" : "outline"}
+                      size="sm"
+                      disabled={selected}
+                      onClick={() => addProvider(record)}
+                    >
+                      {selected ? "已添加" : "添加"}
+                    </Button>
+                  </div>
+                )
+              })
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPickerOpen(false)}>
+              完成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   )
 }

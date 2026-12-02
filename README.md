@@ -152,14 +152,14 @@ token 不对、链接过期、或 `shareId` 不存在都会被拒绝。
 
 ```
 clash-config-manage/
-├── prisma/schema.prisma        # 数据模型（provider: sqlite）
+├── prisma/schema.prisma        # 数据模型（provider: sqlite；mysql/sqlite 变体同目录）
 ├── data/                       # 运行时数据：config.json + clash.db
 ├── src/
 │   ├── middleware.ts           # 认证拦截、公开路径放行、初始化重定向
 │   ├── app/
 │   │   ├── (setup)/setup/      # 首次初始化向导
 │   │   ├── (auth)/login/       # 登录页
-│   │   ├── (dashboard)/        # 节点 / 订阅 / 模板 / 配置 / 生成结果 / 分享
+│   │   ├── (dashboard)/        # 节点 / 订阅 / 模板 / 规则集库 / 配置 / 生成结果 / 分享
 │   │   ├── (public)/share/     # 分享链接的公开访问页
 │   │   └── api/                # 见下方「API 接口」
 │   ├── components/             # ui / layout / nodes / groups / config / share
@@ -172,8 +172,12 @@ clash-config-manage/
 │   │   ├── rate-limit.ts       # 内存限流
 │   │   ├── clash-parser.ts     # 订阅 YAML → 节点
 │   │   ├── clash-generator.ts  # 节点 + 模板 → Clash YAML
-│   │   ├── clash-rules.ts      # rules 解析 / 序列化
+│   │   ├── clash-rules.ts      # rules 解析 / 序列化 / 语义校验
 │   │   ├── clash-rule-providers.ts  # rule-providers 解析 / 校验
+│   │   ├── rule-provider-service.ts # 规则集库：预设、收养、引用解析、联动重生成
+│   │   ├── config-build.ts     # 服务端配置生成唯一入口
+│   │   ├── rule-snippet-utils.ts    # 规则片段合并
+│   │   ├── base-url.ts         # 受控站点基地址（分享 / 托管规则集链接）
 │   │   └── services/connectivity.ts # 节点连通性测试
 │   └── hooks/ contexts/
 └── Dockerfile
@@ -233,7 +237,37 @@ clash-config-manage/
 | name | String | 配置名称 |
 | templateId | String | 使用的模板 ID |
 | nodeMapping | String | 节点映射 `{ groupId: [nodeIds] }`（JSON 字符串） |
-| content | String | 生成的 YAML 内容 |
+| ruleProviderIds | String | 引用的规则集 ID 列表（有序，JSON 字符串） |
+| content | String | 生成的 YAML 内容（`rule-providers` 段由引用解析注入） |
+
+### RuleProvider（规则集库）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | String | 唯一标识 |
+| name | String | `rule-providers` 键名，`RULE-SET` 引用此名 |
+| type / behavior / format | String | `http`/`file`、`domain`/`ipcidr`/`classical`、`yaml`/`text`/`mrs` |
+| url / path | String | 远程地址 / 本地缓存路径 |
+| interval | Int | 刷新间隔（秒） |
+| extra | String | 未知透传键（`proxy` / `size-limit` 等，JSON 字符串） |
+| isPreset / presetTag | Boolean / String? | 内置预设标记与来源标签（loyalsoldier / metacubex） |
+
+### HostedRuleSet（托管规则集）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| name | String | 名称（唯一） |
+| behavior / format | String | `domain`/`ipcidr`/`classical`、`yaml`/`text` |
+| content | String | 规则内容 |
+| token | String | 公开链接凭证（唯一），链接为 `/api/ruleset/{token}/{name}` |
+
+### RuleSnippet（规则片段）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| name / description | String / String? | 片段名称与描述 |
+| rules | String | 规则行数组（JSON 字符串） |
+| providerIds | String | 依赖的规则集 ID（JSON 字符串） |
 
 ### ShareLink（分享链接）
 
@@ -251,7 +285,7 @@ clash-config-manage/
 
 ## 🔌 API 接口
 
-除 `/login`、`/api/auth/*`、`/api/setup/status`、`/api/setup/initialize`、`/share`、`/api/share/*` 外，其余路径都需要携带 `clash-auth-token` cookie，由 `src/middleware.ts` 统一拦截。
+除 `/login`、`/api/auth/*`、`/api/setup/status`、`/api/setup/initialize`、`/share`、`/api/share/*`、`GET /api/ruleset/*` 外，其余路径都需要携带 `clash-auth-token` cookie，由 `src/middleware.ts` 统一拦截。
 
 | 资源 | 接口 |
 |------|------|
@@ -259,7 +293,10 @@ clash-config-manage/
 | 分组 | `GET/POST/PUT /api/groups`、`DELETE /api/groups?id=xxx` |
 | 订阅 | `GET/POST /api/subscriptions`、`PUT /api/subscriptions`（传 `{ id, action: "sync" }` 同步）、`DELETE /api/subscriptions?id=xxx` |
 | 模板 | `GET/POST/PUT /api/templates`、`DELETE /api/templates?id=xxx` |
-| 配置 | `GET/POST/PUT /api/configs`、`DELETE /api/configs?id=xxx` |
+| 配置 | `GET/POST/PUT /api/configs`、`DELETE /api/configs?id=xxx`（读写 `ruleProviderIds`，单条 GET 会收养旧配置的内联规则集） |
+| 规则集库 | `GET/POST/PUT /api/rule-providers`、`DELETE /api/rule-providers?id=xxx[&force=1]`、`POST /api/rule-providers/adopt` |
+| 托管规则集 | `GET/POST/PUT /api/hosted-rule-sets`、`DELETE /api/hosted-rule-sets?id=xxx`、`GET /api/ruleset/[token]/[name]` — **公开接口** |
+| 规则片段 | `GET/POST/PUT /api/rule-snippets`、`DELETE /api/rule-snippets?id=xxx` |
 | 分享 | `GET /api/share`（支持 `?q=` 搜索、`?status=` 过滤）、`POST /api/share`、`DELETE /api/share?shareId=xxx`、`POST /api/share/batch-delete` |
 | 分享内容 | `GET /api/share/[shareId]?token=xxx` — **公开接口**，客户端订阅地址 |
 | 认证 | `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/status`、`GET /api/auth/captcha` |

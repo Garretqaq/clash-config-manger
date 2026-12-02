@@ -68,6 +68,7 @@ model Config {
   name        String
   templateId  String
   nodeMapping Json     // { groupId: [nodeIds] }
+  ruleProviderIds String   @default("[]") @db.VarChar(4096) // JSON string[]，有序
   content     String   @db.LongText
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -92,4 +93,43 @@ model ShareLink {
 
   @@index([expiresAt])
   @@index([configId])
+}
+
+model RuleProvider {
+  id        String   @id @default(cuid())
+  name      String
+  type      String   @default("http")
+  behavior  String   @default("domain")
+  format    String   @default("yaml")
+  url       String   @default("")
+  path      String   @default("")
+  interval  Int      @default(86400)
+  isPreset  Boolean  @default(false)
+  presetTag String?
+  extra     String   @default("{}") @db.VarChar(2048) // 未知透传键（proxy/size-limit 等），JSON 字符串
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+}
+
+model HostedRuleSet {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  behavior  String   @default("domain")
+  format    String   @default("yaml")
+  content   String   @db.LongText
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model RuleSnippet {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  rules       String   @db.LongText
+  providerIds String   @default("[]") @db.VarChar(4096)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
