@@ -11,6 +11,7 @@ import {
   Settings2,
   FileText,
   Share2,
+  LayoutDashboard,
   LogOut,
   Menu,
   X,
@@ -117,8 +118,8 @@ export function AppSidebar() {
       href="/nodes"
       className="flex items-center gap-2.5 rounded-md px-1 py-1 transition-opacity hover:opacity-80"
     >
-      <span className="flex h-7 w-7 items-center justify-center rounded-md bg-foreground text-[13px] font-semibold text-background">
-        C
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <LayoutDashboard className="h-5 w-5" />
       </span>
       <span className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">
         Clash Manager

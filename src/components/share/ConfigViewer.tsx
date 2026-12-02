@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Copy, Check, Download, AlertCircle, Loader2, KeyRound } from "lucide-react"
+import { Copy, Check, Download, AlertCircle, Loader2, KeyRound, LayoutDashboard } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { copyToClipboard, sanitizeFilename } from "@/lib/utils"
 
@@ -193,8 +193,8 @@ export function ConfigViewer({ shareId, initialConfigName, initialToken = "" }: 
       <div className="flex min-h-screen items-center justify-center bg-background px-4">
         <div className="w-full max-w-[380px]">
           <div className="mb-6 text-center">
-            <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-lg bg-foreground text-sm font-semibold text-background">
-              C
+            <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <LayoutDashboard className="h-6 w-6" />
             </span>
             <h1 className="mt-3 text-[17px] font-semibold tracking-[-0.02em] text-foreground">
               需要访问令牌

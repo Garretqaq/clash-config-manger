@@ -897,8 +897,8 @@ export default function SetupPage() {
       <main className="relative z-10 flex flex-1 items-center justify-center px-4 py-12">
         <div className="w-full max-w-[460px]">
           <div className="mb-7 flex flex-col items-center text-center">
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-foreground text-sm font-semibold text-background shadow-sm">
-              C
+            <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <Settings className="h-6 w-6" />
             </span>
             <h1 className="mt-4 text-[19px] font-semibold tracking-[-0.02em] text-foreground">
               系统初始化
