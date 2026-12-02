@@ -1,13 +1,35 @@
-import { createRequire } from "module";
+import * as nodeModule from "module";
 import * as path from "path";
 import { PrismaClient as StaticPrismaClient } from "@prisma/client";
 import type { PrismaClient as PrismaClientType } from "@prisma/client";
 import { getDatabaseUrl, isInitialized } from "./config";
 
+declare const __non_webpack_require__: NodeRequire | undefined;
+
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClientType | undefined;
   prismaClientClass: (new () => PrismaClientType) | undefined;
 };
+
+function getNativeRequire(): NodeRequire | null {
+  try {
+    // 通过 Reflect 读取 createRequire，避免 Webpack 静态解析动态路径参数并误替换为 void 0
+    const createRequireFn = Reflect.get(nodeModule, "createRequire") as
+      | ((filename: string) => NodeRequire)
+      | undefined;
+    if (typeof createRequireFn === "function") {
+      return createRequireFn(path.join(process.cwd(), "package.json"));
+    }
+  } catch {
+    // 忽略不支持 createRequire 的运行环境
+  }
+
+  if (typeof __non_webpack_require__ === "function") {
+    return __non_webpack_require__;
+  }
+
+  return null;
+}
 
 function clearPrismaRequireCache(req: NodeRequire): void {
   try {
@@ -29,13 +51,15 @@ function getPrismaClientClass(): new () => PrismaClientType {
   }
 
   try {
-    const req = createRequire(path.join(process.cwd(), "package.json"));
-    const loaded = req("@prisma/client") as {
-      PrismaClient?: new () => PrismaClientType;
-    };
-    if (loaded?.PrismaClient) {
-      globalForPrisma.prismaClientClass = loaded.PrismaClient;
-      return loaded.PrismaClient;
+    const req = getNativeRequire();
+    if (req) {
+      const loaded = req("@prisma/client") as {
+        PrismaClient?: new () => PrismaClientType;
+      };
+      if (loaded?.PrismaClient) {
+        globalForPrisma.prismaClientClass = loaded.PrismaClient;
+        return loaded.PrismaClient;
+      }
     }
   } catch {
     // 某些运行环境下回退到静态导入的 PrismaClient
@@ -65,8 +89,10 @@ export async function resetPrismaClient(): Promise<void> {
   globalForPrisma.prismaClientClass = undefined;
 
   try {
-    const req = createRequire(path.join(process.cwd(), "package.json"));
-    clearPrismaRequireCache(req);
+    const req = getNativeRequire();
+    if (req) {
+      clearPrismaRequireCache(req);
+    }
   } catch {
     // 忽略缓存清理错误
   }

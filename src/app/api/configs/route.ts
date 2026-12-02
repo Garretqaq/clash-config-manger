@@ -130,7 +130,7 @@ function detectGroupCycle(
     return null
   }
 
-  for (const group of groupNames) {
+  for (const group of Object.keys(nodeMapping)) {
     if ((state.get(group) ?? 0) === 0) {
       const cycle = dfs(group, [group])
       if (cycle) return cycle
