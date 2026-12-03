@@ -1,5 +1,11 @@
 import yaml from 'js-yaml'
 import type { ClashConfig } from './types'
+import {
+  dumpYamlSection,
+  formatYamlParseError,
+  isYamlPlainObject,
+  unwrapSingleSectionKey,
+} from './clash-yaml-utils'
 
 // DNS 段中做成一等字段的列表键（每行一条的 Textarea 对应）
 const LIST_KEYS = ['default-nameserver', 'nameserver', 'fallback'] as const
@@ -64,17 +70,7 @@ function toStringList(value: unknown): string[] {
   return raw.map((v) => String(v).trim()).filter((v) => v !== '')
 }
 
-// 从 YAML content 解析出结构化 DNS 配置；无 dns 段/坏 YAML/类型不符一律返回 {}
-export function parseDns(content: string): DnsConfig {
-  let raw: unknown
-  try {
-    const config = yaml.load(content) as ClashConfig
-    raw = config?.dns
-  } catch {
-    return {}
-  }
-  if (!isPlainObject(raw)) return {}
-
+export function normalizeDnsObject(raw: Record<string, unknown>): DnsConfig {
   // 未知子键原样带过（含 fallback-filter 同层的其他键）
   const dns: DnsConfig = { ...raw }
 
@@ -99,6 +95,103 @@ export function parseDns(content: string): DnsConfig {
   }
 
   return dns
+}
+
+// 从 YAML content 解析出结构化 DNS 配置；无 dns 段/坏 YAML/类型不符一律返回 {}
+export function parseDns(content: string): DnsConfig {
+  let raw: unknown
+  try {
+    const config = yaml.load(content) as ClashConfig
+    raw = config?.dns
+  } catch {
+    return {}
+  }
+  if (!isPlainObject(raw)) return {}
+
+  return normalizeDnsObject(raw)
+}
+
+function isScalarOrScalarList(value: unknown): boolean {
+  if (typeof value === 'string' || typeof value === 'number') return true
+  if (Array.isArray(value)) {
+    return value.every((item) => typeof item === 'string' || typeof item === 'number')
+  }
+  return false
+}
+
+/**
+ * 将结构化 DNS 配置序列化为区块 YAML 文本
+ */
+export function serializeDnsYaml(dns: DnsConfig): string {
+  const serialized = serializeDns(dns)
+  if (Object.keys(serialized).length === 0) return ''
+  return dumpYamlSection(serialized)
+}
+
+/**
+ * 解析 DNS 区块 YAML 文本（支持直接键值对或 `dns:` 顶层键包装）
+ */
+export function parseDnsYaml(
+  text: string
+): { ok: true; value: DnsConfig } | { ok: false; error: string } {
+  if (!text.trim()) {
+    return { ok: true, value: {} }
+  }
+
+  let doc: unknown
+  try {
+    doc = yaml.load(text)
+  } catch (error) {
+    return { ok: false, error: formatYamlParseError(error) }
+  }
+
+  if (doc === undefined || doc === null) {
+    return { ok: true, value: {} }
+  }
+
+  const { unwrapped, value: maybeDns } = unwrapSingleSectionKey(doc, 'dns')
+  if (unwrapped && (maybeDns === undefined || maybeDns === null)) {
+    return { ok: true, value: {} }
+  }
+  if (!isYamlPlainObject(maybeDns)) {
+    return { ok: false, error: 'DNS YAML 必须是键值对映射对象' }
+  }
+
+  for (const key of BOOL_KEYS) {
+    const val = maybeDns[key]
+    if (val !== undefined && val !== null && typeof val !== 'boolean') {
+      return { ok: false, error: `dns.${key} 必须是布尔值（true 或 false）` }
+    }
+  }
+
+  for (const key of LIST_KEYS) {
+    const val = maybeDns[key]
+    if (val !== undefined && val !== null && !isScalarOrScalarList(val)) {
+      return { ok: false, error: `dns.${key} 必须是字符串或字符串列表` }
+    }
+  }
+
+  for (const key of STRING_KEYS) {
+    const val = maybeDns[key]
+    if (val !== undefined && val !== null && typeof val !== 'string' && typeof val !== 'number') {
+      return { ok: false, error: `dns.${key} 必须是字符串` }
+    }
+  }
+
+  if ('fallback-filter' in maybeDns && maybeDns['fallback-filter'] !== undefined && maybeDns['fallback-filter'] !== null) {
+    const ff = maybeDns['fallback-filter']
+    if (!isYamlPlainObject(ff)) {
+      return { ok: false, error: 'dns.fallback-filter 必须是映射对象' }
+    }
+    if ('geoip' in ff && ff.geoip !== undefined && ff.geoip !== null && typeof ff.geoip !== 'boolean') {
+      return { ok: false, error: 'dns.fallback-filter.geoip 必须是布尔值（true 或 false）' }
+    }
+    if ('ipcidr' in ff && ff.ipcidr !== undefined && ff.ipcidr !== null && !isScalarOrScalarList(ff.ipcidr)) {
+      return { ok: false, error: 'dns.fallback-filter.ipcidr 必须是字符串或字符串列表' }
+    }
+  }
+
+  return { ok: true, value: normalizeDnsObject(maybeDns) }
 }
 
 // 结构化 DNS 配置序列化为可注入 YAML 的对象：丢弃空值/空列表/空字符串

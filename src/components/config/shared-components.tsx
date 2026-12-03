@@ -41,6 +41,7 @@ import {
   getLatencyTone,
   getMethodLabel,
 } from "@/lib/node-test-utils"
+import { RESERVED_GROUP_NAMES } from "./shared-utils"
 
 function NodeLastTestHint({ node }: { node: ProxyNode }) {
   const result = extractNodeTestResult(node)
@@ -180,7 +181,8 @@ export function NestedGroupItem({
   onRemove: () => void
 }) {
   const [isExpanded, setIsExpanded] = useState(false)
-  const hasDetails = nodes.length > 0 || providerNames.length > 0
+  const isBuiltinPolicy = RESERVED_GROUP_NAMES.has(groupName)
+  const hasDetails = !isBuiltinPolicy && (nodes.length > 0 || providerNames.length > 0)
 
   return (
     <div className="mb-1.5 rounded-md border bg-muted/30 p-2">
@@ -188,18 +190,22 @@ export function NestedGroupItem({
         <FolderTree className="h-3 w-3 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">{groupName}</span>
         <Badge variant="mono" className="shrink-0">
-          {providerNames.length > 0
-            ? `${providerNames.length}订阅${nodes.length > 0 ? `+${nodes.length}` : ""}`
-            : nodes.length}
+          {isBuiltinPolicy
+            ? "内置策略"
+            : providerNames.length > 0
+              ? `${providerNames.length}订阅${nodes.length > 0 ? `+${nodes.length}` : ""}`
+              : nodes.length}
         </Badge>
-        <button
-          type="button"
-          onClick={() => setIsExpanded(!isExpanded)}
-          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          aria-label={isExpanded ? "折叠嵌套分组" : "展开嵌套分组"}
-        >
-          {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-        </button>
+        {!isBuiltinPolicy && (
+          <button
+            type="button"
+            onClick={() => setIsExpanded(!isExpanded)}
+            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            aria-label={isExpanded ? "折叠嵌套分组" : "展开嵌套分组"}
+          >
+            {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </button>
+        )}
         <button
           type="button"
           onClick={onRemove}

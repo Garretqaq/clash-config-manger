@@ -3,8 +3,10 @@ import type { ClashConfig, ClashProxyConfig, ClashProxyGroup } from './types'
 import {
   DEFAULT_HEALTH_CHECK_INTERVAL,
   DEFAULT_HEALTH_CHECK_URL,
+  KNOWN_PROXY_GROUP_KEYS,
   type ProxyGroupMeta,
 } from './clash-proxy-providers'
+import { MANAGED_SECTION_KEYS } from './clash-general'
 
 interface GenerateOptions {
   template: string
@@ -17,6 +19,7 @@ interface GenerateOptions {
   rules?: string[] // 覆盖模板 rules；未传则维持模板原样
   ruleProviders?: Record<string, object> // 覆盖模板 rule-providers；未传则维持原样（前端已 serializeRuleProviders）
   dns?: Record<string, unknown> // 覆盖模板 dns；空对象 = 删除已有 dns 段（源无该段则不注入）
+  general?: Record<string, unknown> // 覆盖模板顶层基础配置（非托管段）；未传则维持源原样
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -30,42 +33,43 @@ function applyGroupFields(
   hasUseMapping: boolean,
   meta?: ProxyGroupMeta
 ): ClashProxyGroup {
-  const nextGroup: ClashProxyGroup = { ...baseGroup }
+  let nextGroup: ClashProxyGroup
 
   if (meta) {
-    nextGroup.type = meta.type
-    if (meta.type === 'select') {
-      delete nextGroup.url
-      delete nextGroup.interval
-      delete nextGroup.tolerance
-      delete nextGroup.strategy
-    } else {
+    nextGroup = {
+      name: baseGroup.name,
+      type: meta.type,
+    }
+    if (!hasUseMapping && baseGroup.use !== undefined) {
+      nextGroup.use = baseGroup.use
+    }
+    if (meta.type !== 'select') {
       nextGroup.url = meta.url?.trim() || DEFAULT_HEALTH_CHECK_URL
       nextGroup.interval =
         meta.interval && meta.interval > 0 ? meta.interval : DEFAULT_HEALTH_CHECK_INTERVAL
       if (meta.type === 'url-test' && meta.tolerance !== undefined) {
         nextGroup.tolerance = meta.tolerance
-      } else {
-        delete nextGroup.tolerance
       }
       if (meta.type === 'load-balance' && meta.strategy?.trim()) {
         nextGroup.strategy = meta.strategy.trim()
-      } else {
-        delete nextGroup.strategy
       }
     }
 
     if (meta.filter?.trim()) {
       nextGroup.filter = meta.filter.trim()
-    } else {
-      delete nextGroup.filter
     }
-
     if (meta.excludeFilter?.trim()) {
       nextGroup['exclude-filter'] = meta.excludeFilter.trim()
-    } else {
-      delete nextGroup['exclude-filter']
     }
+    if (meta.extra) {
+      for (const [k, v] of Object.entries(meta.extra)) {
+        if (!KNOWN_PROXY_GROUP_KEYS.has(k) && v !== undefined) {
+          nextGroup[k] = v
+        }
+      }
+    }
+  } else {
+    nextGroup = { ...baseGroup }
   }
 
   if (hasUseMapping) {
@@ -78,11 +82,15 @@ function applyGroupFields(
 
   const effectiveUse = Array.isArray(nextGroup.use) ? nextGroup.use : []
   const proxiesList = Array.isArray(mappedProxies) ? mappedProxies : []
+  const hasIncludeAll =
+    nextGroup['include-all'] === true ||
+    nextGroup['include-all-proxies'] === true ||
+    nextGroup['include-all-providers'] === true
 
   if (proxiesList.length > 0) {
     nextGroup.proxies = proxiesList
-  } else if (effectiveUse.length > 0) {
-    // 仅通过 use 引用 proxy-providers 时省略 proxies，避免生成空 proxies: []
+  } else if (effectiveUse.length > 0 || hasIncludeAll) {
+    // 仅通过 use 或 include-all 动态加载节点时省略 proxies，避免生成空 proxies: []
     delete nextGroup.proxies
   } else {
     // Clash / Mihomo 要求策略组 proxies 与 use 不能同时为空，兜底填入 DIRECT 避免整份配置拒载
@@ -108,6 +116,7 @@ export class ClashGenerator {
       rules,
       ruleProviders,
       dns,
+      general,
     } = options
 
     if (typeof template !== 'string' || !template.trim()) {
@@ -119,7 +128,23 @@ export class ClashGenerator {
     if (!isPlainObject(loaded)) {
       throw new Error('模板根节点必须是有效的 YAML 对象')
     }
-    const config = loaded as ClashConfig
+
+    let config: ClashConfig
+    if (general !== undefined) {
+      config = {}
+      for (const [k, v] of Object.entries(general)) {
+        if (!MANAGED_SECTION_KEYS.has(k) && v !== undefined) {
+          config[k] = v
+        }
+      }
+      for (const [k, v] of Object.entries(loaded)) {
+        if (MANAGED_SECTION_KEYS.has(k) && v !== undefined) {
+          config[k] = v
+        }
+      }
+    } else {
+      config = loaded as ClashConfig
+    }
 
     // 设置代理节点
     config.proxies = proxies
@@ -176,59 +201,34 @@ export class ClashGenerator {
         : undefined
 
     // 更新或构建 proxy-groups
-    if (Array.isArray(config['proxy-groups'])) {
-      const existingGroups = config['proxy-groups']
-      const templateGroupNames = new Set(existingGroups.map((g) => g.name))
-
-      const updatedGroups = existingGroups
-        .filter((group) => {
-          // 如果启用了移除未使用分组，则过滤掉不在 nodeMapping 中的分组
-          if (removeUnusedGroups) {
-            return hasGroupInMapping(group.name)
-          }
-          return true
-        })
-        .map((group) => {
-          if (hasGroupInMapping(group.name)) {
-            return applyGroupFields(
-              group,
-              nodeMapping[group.name],
-              getGroupUse(group.name),
-              hasUseMapping,
-              getGroupMeta(group.name)
-            )
-          }
-          return group
-        })
-
-      // 添加自定义分组（模板中不存在但在 nodeMapping 中的）
-      if (removeUnusedGroups) {
-        const customGroups = nodeMappingGroupNames
-          .filter((name) => !templateGroupNames.has(name))
-          .map((name) =>
-            applyGroupFields(
-              { name, type: 'select' },
-              nodeMapping[name],
-              getGroupUse(name),
-              hasUseMapping,
-              getGroupMeta(name)
-            )
+    if (removeUnusedGroups) {
+      const existingGroups = Array.isArray(config['proxy-groups']) ? config['proxy-groups'] : []
+      if (existingGroups.length > 0 || nodeMappingGroupNames.length > 0) {
+        const existingByName = new Map(existingGroups.map((g) => [g.name, g]))
+        // 严格按 nodeMapping 键顺序生成分组，保证 YAML 编辑重排分组后生效
+        config['proxy-groups'] = nodeMappingGroupNames.map((name) =>
+          applyGroupFields(
+            existingByName.get(name) ?? { name, type: 'select' },
+            nodeMapping[name],
+            getGroupUse(name),
+            hasUseMapping,
+            getGroupMeta(name)
           )
-        config['proxy-groups'] = [...updatedGroups, ...customGroups]
-      } else {
-        config['proxy-groups'] = updatedGroups
-      }
-    } else if (removeUnusedGroups && nodeMappingGroupNames.length > 0) {
-      // 模板无 proxy-groups 时，若开启 removeUnusedGroups 且 nodeMapping 非空，仍构造并写入自定义分组
-      config['proxy-groups'] = nodeMappingGroupNames.map((name) =>
-        applyGroupFields(
-          { name, type: 'select' },
-          nodeMapping[name],
-          getGroupUse(name),
-          hasUseMapping,
-          getGroupMeta(name)
         )
-      )
+      }
+    } else if (Array.isArray(config['proxy-groups'])) {
+      config['proxy-groups'] = config['proxy-groups'].map((group) => {
+        if (hasGroupInMapping(group.name)) {
+          return applyGroupFields(
+            group,
+            nodeMapping[group.name],
+            getGroupUse(group.name),
+            hasUseMapping,
+            getGroupMeta(group.name)
+          )
+        }
+        return group
+      })
     }
 
     return yaml.dump(config, {

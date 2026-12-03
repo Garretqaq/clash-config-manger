@@ -13,6 +13,19 @@ export const DEFAULT_EXCLUDE_FILTER =
 
 export const RESERVED_POLICY_NAMES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'])
 
+export const KNOWN_PROXY_GROUP_KEYS = new Set([
+  'name',
+  'type',
+  'proxies',
+  'use',
+  'url',
+  'interval',
+  'tolerance',
+  'strategy',
+  'filter',
+  'exclude-filter',
+])
+
 const PROXY_GROUP_TYPE_SET = new Set<string>(PROXY_GROUP_TYPES)
 
 export interface ProxyGroupMeta {
@@ -23,6 +36,7 @@ export interface ProxyGroupMeta {
   strategy?: string
   filter?: string
   excludeFilter?: string
+  extra?: Record<string, unknown>
 }
 
 export interface SubscriptionProviderInput {
@@ -169,6 +183,16 @@ export function parseProxyGroupMeta(content: string): Record<string, ProxyGroupM
         meta.excludeFilter = rawGroup['exclude-filter'].trim()
       }
 
+      const extra: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(rawGroup)) {
+        if (!KNOWN_PROXY_GROUP_KEYS.has(k) && v !== undefined) {
+          extra[k] = v
+        }
+      }
+      if (Object.keys(extra).length > 0) {
+        meta.extra = extra
+      }
+
       result[name] = meta
     }
   } catch {
@@ -255,6 +279,21 @@ export function validateProxyGroupMeta(
         return { ok: false, error: `分组「${groupName}」的排除正则无效：${compiled.error}` }
       }
       meta.excludeFilter = pattern
+    }
+
+    if (rawMeta.extra !== undefined && rawMeta.extra !== null) {
+      if (!isPlainObject(rawMeta.extra)) {
+        return { ok: false, error: `分组「${groupName}」的扩展属性必须是对象` }
+      }
+      const cleanExtra: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(rawMeta.extra)) {
+        if (!KNOWN_PROXY_GROUP_KEYS.has(k) && v !== undefined) {
+          cleanExtra[k] = v
+        }
+      }
+      if (Object.keys(cleanExtra).length > 0) {
+        meta.extra = cleanExtra
+      }
     }
 
     result[groupName] = meta

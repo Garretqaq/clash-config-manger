@@ -545,7 +545,10 @@ export function EditGroupMetaDialog({
       showToast({ title: "参数无效", description: validated.error, variant: "destructive" })
       return
     }
-    onSave(groupName, validated.meta)
+    const nextMeta = initialMeta?.extra
+      ? { ...validated.meta, extra: initialMeta.extra }
+      : validated.meta
+    onSave(groupName, nextMeta)
     onOpenChange(false)
   }
 

@@ -1,5 +1,10 @@
 import yaml from 'js-yaml'
 import type { ClashConfig } from './types'
+import {
+  dumpYamlSection,
+  formatYamlParseError,
+  unwrapSingleSectionKey,
+} from './clash-yaml-utils'
 
 export type RuleItem = { type: string; value: string; target: string; noResolve?: boolean }
 
@@ -186,6 +191,54 @@ export function serializeRules(items: RuleItem[]): string[] {
         : `${type},${value},${target}`
       return r.noResolve && NO_RESOLVE_TYPES.has(type) ? `${base},no-resolve` : base
     })
+}
+
+/**
+ * 将结构化规则列表序列化为区块 YAML 文本
+ */
+export function serializeRulesYaml(items: RuleItem[]): string {
+  const serialized = serializeRules(items)
+  if (serialized.length === 0) return ''
+  return dumpYamlSection(serialized)
+}
+
+/**
+ * 解析规则区块 YAML 文本（支持纯字符串列表或 `rules:` 顶层键包装）
+ */
+export function parseRulesYaml(
+  text: string
+): { ok: true; value: RuleItem[] } | { ok: false; error: string } {
+  if (!text.trim()) {
+    return { ok: true, value: [] }
+  }
+
+  let doc: unknown
+  try {
+    doc = yaml.load(text)
+  } catch (error) {
+    return { ok: false, error: formatYamlParseError(error) }
+  }
+
+  if (doc === undefined || doc === null) {
+    return { ok: true, value: [] }
+  }
+
+  const { unwrapped, value: maybeRules } = unwrapSingleSectionKey(doc, 'rules')
+  if (unwrapped && (maybeRules === undefined || maybeRules === null)) {
+    return { ok: true, value: [] }
+  }
+
+  if (!Array.isArray(maybeRules)) {
+    return { ok: false, error: '规则 YAML 必须是字符串数组（或 rules: 列表）' }
+  }
+
+  for (let i = 0; i < maybeRules.length; i++) {
+    if (typeof maybeRules[i] !== 'string') {
+      return { ok: false, error: `第 ${i + 1} 条规则必须是字符串` }
+    }
+  }
+
+  return { ok: true, value: parseRulesList(maybeRules) }
 }
 
 export interface ValidateRulesOptions {

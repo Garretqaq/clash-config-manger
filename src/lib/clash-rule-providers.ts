@@ -1,6 +1,12 @@
 import yaml from 'js-yaml'
 import type { ClashConfig } from './types'
 import { validateRules, type RuleItem } from './clash-rules'
+import {
+  dumpYamlSection,
+  formatYamlParseError,
+  isYamlPlainObject,
+  unwrapSingleSectionKey,
+} from './clash-yaml-utils'
 
 export type RuleProviderItem = {
   id?: string // 规则集库 ID；来自库的条目才有
@@ -215,4 +221,143 @@ export function validateRuleProviders(
   }
 
   return { ok: errors.length === 0, errors }
+}
+
+function canonicalizeExtra(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeExtra)
+  }
+  if (isPlainObject(value)) {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value).sort()) {
+      const v = value[key]
+      if (v !== undefined) {
+        sorted[key] = canonicalizeExtra(v)
+      }
+    }
+    return sorted
+  }
+  return value
+}
+
+/**
+ * 构造规则集定义的规范化指纹（与入库收养逻辑对齐），用于识别 YAML 项是否匹配已有库记录
+ */
+export function providerDefinitionFingerprint(def: {
+  name: string
+  type: string
+  behavior: string
+  format?: string
+  url: string
+  path: string
+  interval: string | number
+  extra?: Record<string, unknown>
+}): string {
+  const intervalNum = Number(String(def.interval ?? '').trim())
+  const normalizedInterval =
+    Number.isFinite(intervalNum) && intervalNum > 0 ? intervalNum : 86400
+  const extraObj =
+    def.extra && isPlainObject(def.extra) && Object.keys(def.extra).length > 0
+      ? (canonicalizeExtra(def.extra) as Record<string, unknown>)
+      : {}
+  return JSON.stringify({
+    name: (def.name || '').trim(),
+    type: (def.type || 'http').trim() || 'http',
+    behavior: (def.behavior || 'domain').trim() || 'domain',
+    format: (def.format || 'yaml').trim() || 'yaml',
+    url: (def.url || '').trim(),
+    path: (def.path || '').trim(),
+    interval: normalizedInterval,
+    extra: extraObj,
+  })
+}
+
+/**
+ * 将结构化规则集列表序列化为区块 YAML 文本
+ */
+export function serializeRuleProvidersYaml(items: RuleProviderItem[]): string {
+  const serialized = serializeRuleProviders(items)
+  if (Object.keys(serialized).length === 0) return ''
+  return dumpYamlSection(serialized)
+}
+
+export interface ParseRuleProvidersYamlOptions {
+  library?: Array<{
+    id: string
+    name: string
+    type: string
+    behavior: string
+    format: string
+    url: string
+    path: string
+    interval: number
+    extra?: Record<string, unknown>
+  }>
+  currentProviders?: RuleProviderItem[]
+}
+
+/**
+ * 解析规则集区块 YAML 文本（支持名称映射对象或 `rule-providers:` 顶层键包装）
+ */
+export function parseRuleProvidersYaml(
+  text: string,
+  options: ParseRuleProvidersYamlOptions = {}
+): { ok: true; value: RuleProviderItem[] } | { ok: false; error: string } {
+  if (!text.trim()) {
+    return { ok: true, value: [] }
+  }
+
+  let doc: unknown
+  try {
+    doc = yaml.load(text)
+  } catch (error) {
+    return { ok: false, error: formatYamlParseError(error) }
+  }
+
+  if (doc === undefined || doc === null) {
+    return { ok: true, value: [] }
+  }
+
+  const { unwrapped, value: maybeProviders } = unwrapSingleSectionKey(doc, 'rule-providers')
+  if (unwrapped && (maybeProviders === undefined || maybeProviders === null)) {
+    return { ok: true, value: [] }
+  }
+
+  if (!isYamlPlainObject(maybeProviders)) {
+    return { ok: false, error: '规则集 YAML 必须是名称到定义对象的映射' }
+  }
+
+  for (const [name, def] of Object.entries(maybeProviders)) {
+    if (!name.trim()) {
+      return { ok: false, error: '规则集名称不能为空' }
+    }
+    if (!isYamlPlainObject(def)) {
+      return { ok: false, error: `规则集「${name}」的定义必须是对象` }
+    }
+  }
+
+  const idByFingerprint = new Map<string, string>()
+  if (options.library) {
+    for (const record of options.library) {
+      const fp = providerDefinitionFingerprint(record)
+      if (!idByFingerprint.has(fp)) {
+        idByFingerprint.set(fp, record.id)
+      }
+    }
+  }
+  if (options.currentProviders) {
+    for (const item of options.currentProviders) {
+      if (typeof item.id === 'string' && item.id) {
+        // 当前已绑定项优先于同定义库记录，避免同定义重复记录导致 ID 跳变产生脏状态
+        idByFingerprint.set(providerDefinitionFingerprint(item), item.id)
+      }
+    }
+  }
+
+  const parsed = parseRuleProvidersMap(maybeProviders).map((item) => {
+    const matchedId = idByFingerprint.get(providerDefinitionFingerprint(item))
+    return matchedId ? { ...item, id: matchedId } : item
+  })
+
+  return { ok: true, value: parsed }
 }

@@ -24,6 +24,7 @@ import {
   type ProxyGroupMeta,
 } from './clash-proxy-providers'
 import { validateDns, type DnsConfig } from './clash-dns'
+import { serializeGeneral, validateGeneral, type GeneralConfig } from './clash-general'
 import type { NodeMappingItem } from './types'
 
 export { findConflictingProxyNames, findDuplicateProxyNames }
@@ -466,6 +467,7 @@ export interface BuildConfigParams {
   rules?: unknown
   ruleProviders?: unknown
   dns?: unknown
+  general?: unknown
 }
 
 export type BuildConfigResult =
@@ -473,11 +475,20 @@ export type BuildConfigResult =
   | { ok: false; status: number; error: string }
 
 /**
- * 服务端配置生成唯一入口：校验分组/规则/规则集/DNS 后合并为成品 YAML。
+ * 服务端配置生成唯一入口：校验分组/规则/规则集/DNS/基础配置后合并为成品 YAML。
  * `/api/configs`、动态分享与规则集联动重生成共用。
  */
 export async function buildConfigContent(params: BuildConfigParams): Promise<BuildConfigResult> {
-  const { skeletonContent, nodeMapping, groupMeta, baseUrl, rules, ruleProviders, dns } = params
+  const {
+    skeletonContent,
+    nodeMapping,
+    groupMeta,
+    baseUrl,
+    rules,
+    ruleProviders,
+    dns,
+    general,
+  } = params
 
   const cycle = detectGroupCycle(nodeMapping)
   if (cycle) {
@@ -528,6 +539,18 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
       return { ok: false, status: 400, error: dnsResult.errors[0] }
     }
     validatedDns = dns
+  }
+
+  let validatedGeneral: Record<string, unknown> | undefined
+  if (general !== undefined) {
+    if (!isPlainObject(general)) {
+      return { ok: false, status: 400, error: 'general 必须是对象' }
+    }
+    const generalResult = validateGeneral(general as GeneralConfig)
+    if (!generalResult.ok) {
+      return { ok: false, status: 400, error: generalResult.errors[0] }
+    }
+    validatedGeneral = serializeGeneral(general as GeneralConfig)
   }
 
   // 当传入了 rules 或 ruleProviders 时，联合校验规则完整性、provider 合法性及 RULE-SET 引用一致性
@@ -593,6 +616,7 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
       rules: validatedRules,
       ruleProviders: validatedRuleProviders,
       dns: validatedDns,
+      general: validatedGeneral,
     })
     return { ok: true, content }
   } catch (error) {

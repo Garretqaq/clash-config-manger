@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useMemo, useState, useCallback } from "react"
 import Link from "next/link"
 import {
   ChevronDown,
@@ -43,8 +43,21 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
-import { ruleProviderRecordToItem, type RuleProviderItem } from "@/lib/clash-rule-providers"
+import {
+  parseRuleProvidersYaml,
+  ruleProviderRecordToItem,
+  serializeRuleProvidersYaml,
+  validateRuleProviders,
+  type RuleProviderItem,
+} from "@/lib/clash-rule-providers"
+import type { RuleItem } from "@/lib/clash-rules"
 import type { RuleProviderRecord } from "@/lib/types"
+import {
+  EditorModeToggle,
+  SectionYamlEditor,
+  useSectionYamlSync,
+  type EditorMode,
+} from "./yaml-section"
 
 function SortableProviderRow({
   item,
@@ -92,6 +105,11 @@ function SortableProviderRow({
           {item.format && item.format !== "yaml" && (
             <Badge variant="warning">{item.format}</Badge>
           )}
+          {!item.id && (
+            <Badge variant="secondary" title="保存配置时将自动收录至规则集库">
+              待收录
+            </Badge>
+          )}
         </div>
         <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80">
           {item.type === "file" ? item.path : item.url}
@@ -131,14 +149,48 @@ export function RuleProvidersEditor({
   providers,
   onChange,
   library,
+  rules,
+  resetEpoch = 0,
+  onYamlErrorChange,
 }: {
   providers: RuleProviderItem[]
   onChange: (providers: RuleProviderItem[]) => void
   library: RuleProviderRecord[]
+  rules?: RuleItem[]
+  resetEpoch?: number
+  onYamlErrorChange?: (error: string | null) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [query, setQuery] = useState("")
+
+  const externalText = useMemo(() => serializeRuleProvidersYaml(providers), [providers])
+  const parseYaml = useCallback(
+    (text: string) =>
+      parseRuleProvidersYaml(text, {
+        library,
+        currentProviders: providers,
+      }),
+    [library, providers]
+  )
+  const yamlSync = useSectionYamlSync<RuleProviderItem[]>({
+    externalText,
+    resetEpoch,
+    serialize: serializeRuleProvidersYaml,
+    parse: parseYaml,
+    onApply: onChange,
+    onYamlErrorChange,
+  })
+
+  const semanticValidation = useMemo(
+    () => validateRuleProviders(rules ?? [], providers),
+    [rules, providers]
+  )
+
+  const handleToggleMode = (nextMode: EditorMode) => {
+    yamlSync.handleModeChange(nextMode)
+    if (!expanded) setExpanded(true)
+  }
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -163,6 +215,7 @@ export function RuleProvidersEditor({
 
   const addProvider = (record: RuleProviderRecord) => {
     if (selectedIds.has(record.id)) return
+    yamlSync.clearDraft()
     onChange([...providers, ruleProviderRecordToItem(record)])
   }
 
@@ -188,27 +241,49 @@ export function RuleProvidersEditor({
 
   return (
     <Card>
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-2 px-4 py-3 text-left"
-      >
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-        )}
-        <Server className="h-3.5 w-3.5 text-muted-foreground" />
-        <span className="text-[13px] font-semibold text-foreground">规则集</span>
-        <Badge variant="mono">{providers.length}</Badge>
-        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">
-          引用规则集库
-        </span>
-      </button>
+      <div className="flex w-full items-center gap-2 px-4 py-3">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="text-[13px] font-semibold text-foreground">规则集</span>
+          <Badge variant="mono">{providers.length}</Badge>
+          <span className="ml-auto hidden truncate text-[11px] text-muted-foreground sm:inline">
+            引用规则集库
+          </span>
+        </button>
+        <EditorModeToggle
+          mode={yamlSync.mode}
+          onChange={handleToggleMode}
+          hasError={Boolean(yamlSync.displayError)}
+        />
+      </div>
       {expanded && (
         <CardContent className="space-y-2 px-4 pb-4">
-          {providers.length === 0 ? (
+          {yamlSync.mode === "yaml" ? (
+            <SectionYamlEditor
+              value={yamlSync.displayText}
+              onChange={yamlSync.handleYamlChange}
+              error={yamlSync.displayError}
+              warnings={semanticValidation.ok ? [] : semanticValidation.errors}
+              onFormat={yamlSync.handleFormat}
+              onReset={yamlSync.handleReset}
+              canFormat={!yamlSync.displayError && yamlSync.hasDraftDiff}
+              canReset={Boolean(yamlSync.displayError) || yamlSync.hasDraftDiff}
+              hint="编辑 rule-providers 映射；修改或新增的定义将在保存配置时自动收录至规则集库"
+              placeholder={
+                "proxy:\n  type: http\n  behavior: domain\n  url: https://example.com/proxy.yaml\n  path: ./ruleset/proxy.yaml\n  interval: 86400"
+              }
+            />
+          ) : providers.length === 0 ? (
             <div className="rounded-md border border-dashed py-6 text-center text-[12px] text-muted-foreground">
               尚未引用任何规则集。规则中的 RULE-SET 需要先在这里引用对应规则集。
             </div>

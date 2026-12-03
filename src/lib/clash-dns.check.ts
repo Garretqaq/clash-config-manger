@@ -1,6 +1,15 @@
 import assert from 'node:assert'
 import yaml from 'js-yaml'
-import { parseDns, serializeDns, validateDns, applyPreset, DNS_PRESET, type DnsConfig } from './clash-dns'
+import {
+  parseDns,
+  parseDnsYaml,
+  serializeDns,
+  serializeDnsYaml,
+  validateDns,
+  applyPreset,
+  DNS_PRESET,
+  type DnsConfig,
+} from './clash-dns'
 import { ClashGenerator } from './clash-generator'
 
 // 用户示例配置（含 geoip-code 与缩进块式序列）
@@ -221,5 +230,33 @@ assert.notStrictEqual(preset.fallback, DNS_PRESET.fallback)
 assert.notStrictEqual(preset['fallback-filter']?.ipcidr, DNS_PRESET['fallback-filter']?.ipcidr)
 preset.nameserver?.push('9.9.9.9')
 assert.strictEqual(DNS_PRESET.nameserver?.includes('9.9.9.9'), false)
+
+// parseDnsYaml / serializeDnsYaml 双向往返、顶层 dns: 包装与严格类型校验
+{
+  const yamlText = serializeDnsYaml(dns)
+  const parsed = parseDnsYaml(yamlText)
+  assert.strictEqual(parsed.ok, true)
+  if (parsed.ok) {
+    assert.deepStrictEqual(serializeDns(parsed.value), serializeDns(dns))
+  }
+
+  // 带顶层 dns: 包装同样可解析且透传未知子键
+  const wrapped = parseDnsYaml(`dns:\n  enable: true\n  nameserver: [1.1.1.1]\n  fake-ip-filter: ['*.lan']`)
+  assert.strictEqual(wrapped.ok, true)
+  if (wrapped.ok) {
+    assert.deepStrictEqual(wrapped.value['fake-ip-filter'], ['*.lan'])
+  }
+
+  // 空白与注释返回 {}
+  assert.deepStrictEqual(parseDnsYaml('  \n# comment'), { ok: true, value: {} })
+  assert.deepStrictEqual(parseDnsYaml('dns:'), { ok: true, value: {} })
+
+  // 语法错误与类型错误报错
+  assert.strictEqual(parseDnsYaml('enable: [').ok, false)
+  assert.strictEqual(parseDnsYaml('- list').ok, false)
+  assert.strictEqual(parseDnsYaml('enable: "yes"').ok, false)
+  assert.strictEqual(parseDnsYaml('nameserver:\n  foo: bar').ok, false)
+  assert.strictEqual(parseDnsYaml('fallback-filter:\n  geoip: "yes"').ok, false)
+}
 
 console.log('clash-dns self-check passed')

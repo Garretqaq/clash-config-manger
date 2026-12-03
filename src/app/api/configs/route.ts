@@ -212,7 +212,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(formatConfigResponse(duplicated), { status: 201 })
     }
 
-    const { name, templateId, nodeMapping, groupMeta, rules, ruleProviders, ruleProviderIds, dns } = body
+    const {
+      name,
+      templateId,
+      nodeMapping,
+      groupMeta,
+      rules,
+      ruleProviders,
+      ruleProviderIds,
+      dns,
+      general,
+    } = body
 
     if (typeof name !== 'string' || !name.trim()) {
       return NextResponse.json({ error: '配置名称不能为空' }, { status: 400 })
@@ -269,6 +279,7 @@ export async function POST(request: NextRequest) {
       rules,
       ruleProviders: providersMap,
       dns,
+      general,
     })
     if (!buildResult.ok) {
       return NextResponse.json({ error: buildResult.error }, { status: buildResult.status })
@@ -302,7 +313,18 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
     }
     const body = parsedBody.data
-    const { id, name, templateId, nodeMapping, groupMeta, rules, ruleProviders, ruleProviderIds, dns } = body
+    const {
+      id,
+      name,
+      templateId,
+      nodeMapping,
+      groupMeta,
+      rules,
+      ruleProviders,
+      ruleProviderIds,
+      dns,
+      general,
+    } = body
 
     if (typeof id !== 'string' || !id.trim()) {
       return NextResponse.json({ error: '缺少配置 ID' }, { status: 400 })
@@ -401,6 +423,7 @@ export async function PUT(request: NextRequest) {
       rules,
       ruleProviders: providersMap,
       dns,
+      general,
     })
     if (!buildResult.ok) {
       return NextResponse.json({ error: buildResult.error }, { status: buildResult.status })

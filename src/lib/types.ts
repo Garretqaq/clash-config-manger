@@ -143,6 +143,7 @@ export interface RuleProviderRecord {
   url: string
   path: string
   interval: number
+  extra?: Record<string, unknown>
   isPreset: boolean
   presetTag: string | null
   usageCount?: number

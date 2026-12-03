@@ -1,5 +1,13 @@
 import assert from 'node:assert'
-import { NO_RESOLVE_TYPES, NO_VALUE_TYPES, parseRules, serializeRules, validateRules } from './clash-rules'
+import {
+  NO_RESOLVE_TYPES,
+  NO_VALUE_TYPES,
+  parseRules,
+  parseRulesYaml,
+  serializeRules,
+  serializeRulesYaml,
+  validateRules,
+} from './clash-rules'
 
 const content = `rules:
   - RULE-SET,google,🚀自动选择
@@ -164,5 +172,33 @@ const missingTarget = validateRules([{ type: 'DOMAIN', value: 'a.com', target: '
 })
 assert.strictEqual(missingTarget.ok, false)
 assert.ok(missingTarget.errors.some((e) => e.includes('Nope')))
+
+// parseRulesYaml / serializeRulesYaml 往返与错误处理
+{
+  const yamlText = serializeRulesYaml(items)
+  const parsed = parseRulesYaml(yamlText)
+  assert.strictEqual(parsed.ok, true)
+  if (parsed.ok) {
+    assert.deepStrictEqual(parsed.value, items)
+  }
+
+  // 支持带 rules: 包装
+  const wrapped = parseRulesYaml(`rules:\n  - DOMAIN,ok.com,DIRECT\n  - MATCH,DIRECT`)
+  assert.strictEqual(wrapped.ok, true)
+  if (wrapped.ok) {
+    assert.strictEqual(wrapped.value.length, 2)
+  }
+
+  // 空白/注释返回空数组
+  assert.deepStrictEqual(parseRulesYaml(''), { ok: true, value: [] })
+  assert.deepStrictEqual(parseRulesYaml('rules:'), { ok: true, value: [] })
+
+  // 非数组、非字符串元素与语法错误报错
+  assert.strictEqual(parseRulesYaml('- [').ok, false)
+  assert.strictEqual(parseRulesYaml('foo: bar').ok, false)
+  const badElem = parseRulesYaml('- DOMAIN,ok.com,DIRECT\n- 123')
+  assert.strictEqual(badElem.ok, false)
+  if (!badElem.ok) assert.ok(badElem.error.includes('第 2 条规则'))
+}
 
 console.log('clash-rules self-check passed')

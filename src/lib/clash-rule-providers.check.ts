@@ -1,6 +1,12 @@
 import assert from 'node:assert'
 import yaml from 'js-yaml'
-import { parseRuleProviders, serializeRuleProviders, validateRuleProviders } from './clash-rule-providers'
+import {
+  parseRuleProviders,
+  parseRuleProvidersYaml,
+  serializeRuleProviders,
+  serializeRuleProvidersYaml,
+  validateRuleProviders,
+} from './clash-rule-providers'
 import type { RuleItem } from './clash-rules'
 import { ClashGenerator } from './clash-generator'
 
@@ -292,5 +298,54 @@ assert.deepStrictEqual(libItems, {
     interval: 86400,
   },
 })
+
+// parseRuleProvidersYaml / serializeRuleProvidersYaml 往返、解包、库 ID 匹配与错误校验
+{
+  const yamlText = serializeRuleProvidersYaml(items)
+  const library = [
+    {
+      id: 'lib_reject',
+      name: 'reject',
+      type: 'http',
+      behavior: 'domain',
+      format: 'yaml',
+      url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt',
+      path: './ruleset/reject.yaml',
+      interval: 86400,
+    },
+  ]
+  const parsed = parseRuleProvidersYaml(yamlText, { library })
+  assert.strictEqual(parsed.ok, true)
+  if (parsed.ok) {
+    assert.strictEqual(parsed.value[0].id, 'lib_reject')
+    assert.strictEqual(parsed.value[1].id, undefined)
+  }
+
+  // 修改定义后不再错误绑定旧 id
+  const modifiedYaml = yamlText.replace('interval: 86400', 'interval: 43200')
+  const parsedModified = parseRuleProvidersYaml(modifiedYaml, {
+    library,
+    currentProviders: parsed.ok ? parsed.value : [],
+  })
+  assert.strictEqual(parsedModified.ok, true)
+  if (parsedModified.ok) {
+    assert.strictEqual(parsedModified.value[0].id, undefined)
+  }
+
+  // 支持带 rule-providers: 包装
+  assert.strictEqual(
+    parseRuleProvidersYaml(`rule-providers:\n${yamlText.replace(/^/gm, '  ')}`).ok,
+    true
+  )
+
+  // 空白与空映射
+  assert.deepStrictEqual(parseRuleProvidersYaml(''), { ok: true, value: [] })
+  assert.deepStrictEqual(parseRuleProvidersYaml('rule-providers:'), { ok: true, value: [] })
+
+  // 语法错误、非对象及定义非对象报错
+  assert.strictEqual(parseRuleProvidersYaml('reject: [').ok, false)
+  assert.strictEqual(parseRuleProvidersYaml('- reject').ok, false)
+  assert.strictEqual(parseRuleProvidersYaml('reject: "not-an-object"').ok, false)
+}
 
 console.log('clash-rule-providers self-check passed')

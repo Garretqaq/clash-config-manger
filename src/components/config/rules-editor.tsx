@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from "react"
 import { ChevronDown, ChevronRight, ListFilter, GripVertical, Trash2, Plus } from "lucide-react"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -36,8 +36,22 @@ import {
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import { cn } from "@/lib/utils"
-import { NO_RESOLVE_TYPES, NO_VALUE_TYPES, RULE_TYPE_OPTIONS, type RuleItem } from "@/lib/clash-rules"
+import {
+  NO_RESOLVE_TYPES,
+  NO_VALUE_TYPES,
+  RULE_TYPE_OPTIONS,
+  parseRulesYaml,
+  serializeRulesYaml,
+  validateRules,
+  type RuleItem,
+} from "@/lib/clash-rules"
 import type { RuleSnippetRecord } from "@/lib/types"
+import {
+  EditorModeToggle,
+  SectionYamlEditor,
+  useSectionYamlSync,
+  type EditorMode,
+} from "./yaml-section"
 
 const BUILTIN_TARGETS = ["DIRECT", "REJECT", "REJECT-DROP", "PASS"]
 
@@ -54,6 +68,8 @@ export function RulesEditor({
   snippets,
   onApplySnippet,
   onSaveSnippet,
+  resetEpoch = 0,
+  onYamlErrorChange,
 }: {
   rules: RuleItem[]
   onChange: (rules: RuleItem[]) => void
@@ -62,6 +78,8 @@ export function RulesEditor({
   snippets?: RuleSnippetRecord[]
   onApplySnippet?: (snippet: RuleSnippetRecord) => void
   onSaveSnippet?: () => void
+  resetEpoch?: number
+  onYamlErrorChange?: (error: string | null) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [trackedRules, setTrackedRules] = useState(rules)
@@ -98,6 +116,30 @@ export function RulesEditor({
     () => Array.from(new Set((ruleProviderNames ?? []).map((n) => n.trim()).filter(Boolean))),
     [ruleProviderNames]
   )
+
+  const externalText = useMemo(() => serializeRulesYaml(rules), [rules])
+  const yamlSync = useSectionYamlSync<RuleItem[]>({
+    externalText,
+    resetEpoch,
+    serialize: serializeRulesYaml,
+    parse: parseRulesYaml,
+    onApply: onChange,
+    onYamlErrorChange,
+  })
+
+  const semanticValidation = useMemo(
+    () =>
+      validateRules(rules, {
+        targets: ruleTargets,
+        providerNames: ruleProviderNames !== undefined ? validProviderNames : undefined,
+      }),
+    [rules, ruleTargets, ruleProviderNames, validProviderNames]
+  )
+
+  const handleToggleMode = (nextMode: EditorMode) => {
+    yamlSync.handleModeChange(nextMode)
+    if (!expanded) setExpanded(true)
+  }
 
   const danglingMatchIndex = useMemo(() => {
     const index = rules.findIndex((rule) => NO_VALUE_TYPES.has(rule.type))
@@ -158,22 +200,31 @@ export function RulesEditor({
 
   return (
     <Card>
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-2 px-4 py-3 text-left"
-      >
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-        )}
-        <ListFilter className="h-3.5 w-3.5 text-muted-foreground" />
-        <span className="text-[13px] font-semibold text-foreground">规则</span>
-        <Badge variant="mono">{rules.length}</Badge>
-        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">按顺序匹配，最后一条为兜底</span>
-      </button>
+      <div className="flex w-full items-center gap-2 px-4 py-3">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <ListFilter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="text-[13px] font-semibold text-foreground">规则</span>
+          <Badge variant="mono">{rules.length}</Badge>
+          <span className="ml-auto hidden truncate text-[11px] text-muted-foreground sm:inline">
+            按顺序匹配，最后一条为兜底
+          </span>
+        </button>
+        <EditorModeToggle
+          mode={yamlSync.mode}
+          onChange={handleToggleMode}
+          hasError={Boolean(yamlSync.displayError)}
+        />
+      </div>
       {expanded && (
         <CardContent className="px-4 pb-4">
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
@@ -193,7 +244,10 @@ export function RulesEditor({
                     <DropdownMenuItem
                       key={snippet.id}
                       className="text-[12px]"
-                      onClick={() => onApplySnippet(snippet)}
+                      onClick={() => {
+                        yamlSync.clearDraft()
+                        onApplySnippet(snippet)
+                      }}
                     >
                       <span className="min-w-0 flex-1 truncate">{snippet.name}</span>
                       <span className="ml-2 shrink-0 font-mono text-[10px] text-muted-foreground">
@@ -205,7 +259,13 @@ export function RulesEditor({
               </DropdownMenu>
             )}
             {onSaveSnippet && (
-              <Button type="button" variant="outline" size="sm" onClick={onSaveSnippet}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onSaveSnippet}
+                disabled={yamlSync.mode === "yaml" && Boolean(yamlSync.displayError)}
+              >
                 <Plus className="h-3.5 w-3.5" />
                 保存为片段
               </Button>
@@ -223,41 +283,58 @@ export function RulesEditor({
               </span>
             )}
           </div>
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
-            onDragCancel={() => {}}
-          >
-            <ScrollArea className="h-[240px] pr-4">
-              <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
-                <div className="space-y-1">
-                  {rules.map((rule, index) => {
-                    const rowId = rowIds[index] ?? `fallback-rule-${index}`
-                    return (
-                      <SortableRuleRow
-                        key={rowId}
-                        rowId={rowId}
-                        rule={rule}
-                        index={index}
-                        policies={policies}
-                        groupTargets={groupTargets}
-                        isDanglingTarget={Boolean(rule.target) && !validTargets.has(rule.target)}
-                        providerNames={validProviderNames}
-                        hasProviderNames={ruleProviderNames !== undefined}
-                        onUpdate={updateRule}
-                        onDelete={deleteRule}
-                      />
-                    )
-                  })}
-                </div>
-              </SortableContext>
-            </ScrollArea>
-          </DndContext>
-          <Button variant="outline" size="sm" className="mt-2 w-full" onClick={addRule}>
-            <Plus />
-            添加规则
-          </Button>
+          {yamlSync.mode === "yaml" ? (
+            <SectionYamlEditor
+              value={yamlSync.displayText}
+              onChange={yamlSync.handleYamlChange}
+              error={yamlSync.displayError}
+              warnings={semanticValidation.ok ? [] : semanticValidation.errors}
+              onFormat={yamlSync.handleFormat}
+              onReset={yamlSync.handleReset}
+              canFormat={!yamlSync.displayError && yamlSync.hasDraftDiff}
+              canReset={Boolean(yamlSync.displayError) || yamlSync.hasDraftDiff}
+              hint="每条一行（- TYPE,VALUE,TARGET），支持直接粘贴带 rules: 的 YAML"
+              placeholder={"- DOMAIN-SUFFIX,google.com,Proxy\n- GEOIP,CN,DIRECT\n- MATCH,Proxy"}
+            />
+          ) : (
+            <>
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCenter}
+                onDragEnd={handleDragEnd}
+                onDragCancel={() => {}}
+              >
+                <ScrollArea className="h-[240px] pr-4">
+                  <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
+                    <div className="space-y-1">
+                      {rules.map((rule, index) => {
+                        const rowId = rowIds[index] ?? `fallback-rule-${index}`
+                        return (
+                          <SortableRuleRow
+                            key={rowId}
+                            rowId={rowId}
+                            rule={rule}
+                            index={index}
+                            policies={policies}
+                            groupTargets={groupTargets}
+                            isDanglingTarget={Boolean(rule.target) && !validTargets.has(rule.target)}
+                            providerNames={validProviderNames}
+                            hasProviderNames={ruleProviderNames !== undefined}
+                            onUpdate={updateRule}
+                            onDelete={deleteRule}
+                          />
+                        )
+                      })}
+                    </div>
+                  </SortableContext>
+                </ScrollArea>
+              </DndContext>
+              <Button variant="outline" size="sm" className="mt-2 w-full" onClick={addRule}>
+                <Plus />
+                添加规则
+              </Button>
+            </>
+          )}
         </CardContent>
       )}
     </Card>

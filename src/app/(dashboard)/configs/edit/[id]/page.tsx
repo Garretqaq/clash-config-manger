@@ -31,7 +31,6 @@ import {
   Save,
   Server,
   Folder,
-  Plus,
   Loader2,
   ArrowLeft,
   AlertCircle,
@@ -60,7 +59,15 @@ import {
 import { RulesEditor } from "@/components/config/rules-editor"
 import { RuleProvidersEditor } from "@/components/config/rule-providers-editor"
 import { DnsEditor } from "@/components/config/dns-editor"
+import { GeneralEditor } from "@/components/config/general-editor"
+import { ProxyGroupsEditor } from "@/components/config/proxy-groups-editor"
 import { parseDns, serializeDns, validateDns, type DnsConfig } from "@/lib/clash-dns"
+import {
+  parseGeneral,
+  serializeGeneral,
+  validateGeneral,
+  type GeneralConfig,
+} from "@/lib/clash-general"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import type {
@@ -75,10 +82,11 @@ import type {
   RuleProviderRecord,
   RuleSnippetRecord,
 } from "@/lib/types"
-import { DroppableNodePool, DraggableGroupCard } from "@/components/config/shared-components"
+import { DroppableNodePool } from "@/components/config/shared-components"
 import { AddGroupDialog, EditGroupMetaDialog } from "@/components/config/group-dialogs"
 import { applySnippetProviders, applySnippetRules } from "@/lib/rule-snippet-utils"
 import {
+  RESERVED_GROUP_NAMES,
   extractGroupNames,
   buildPreviewNodes,
   isSubscriptionProviderMount,
@@ -89,7 +97,6 @@ import {
   createHandleRemoveNestedGroup,
   createHandleRemoveSubscriptionProvider,
   createHandleRemoveMountedGroup,
-  separateNestedGroupsAndNodes,
   convertToSaveFormat,
   generateNodeMappingNames,
   generateUseMapping,
@@ -112,7 +119,8 @@ function buildEditorSnapshot(
   groupMeta: Record<string, ProxyGroupMeta>,
   rules: RuleItem[],
   ruleProviders: RuleProviderItem[],
-  dns: DnsConfig
+  dns: DnsConfig,
+  general: GeneralConfig
 ): string {
   return JSON.stringify({
     name: name.trim(),
@@ -121,6 +129,7 @@ function buildEditorSnapshot(
     rules,
     ruleProviders,
     dns,
+    general,
   })
 }
 
@@ -144,6 +153,8 @@ export default function EditConfigPage() {
   const [rules, setRules] = useState<RuleItem[]>([])
   const [ruleProviders, setRuleProviders] = useState<RuleProviderItem[]>([])
   const [dns, setDns] = useState<DnsConfig>({})
+  const [general, setGeneral] = useState<GeneralConfig>({})
+  const [yamlErrors, setYamlErrors] = useState<Record<string, string | null>>({})
   const [library, setLibrary] = useState<RuleProviderRecord[]>([])
   const [snippets, setSnippets] = useState<RuleSnippetRecord[]>([])
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null)
@@ -258,6 +269,7 @@ export default function EditConfigPage() {
             ? config.ruleProviders
             : parseRuleProviders(config.content)
         const parsedDns = parseDns(config.content)
+        const parsedGeneral = parseGeneral(config.content)
         const groupNames = extractGroupNames(config.content)
         const groupNameSet = new Set(groupNames)
         const nodeMap = new Map(safeNodes.map((n) => [n.id, n]))
@@ -287,7 +299,7 @@ export default function EditConfigPage() {
             const validItems: NodeMappingValue[] = []
             for (const item of rawItems) {
               if (typeof item === "object" && item !== null && item.type === "group") {
-                if (groupNameSet.has(item.name)) {
+                if (groupNameSet.has(item.name) || RESERVED_GROUP_NAMES.has(item.name)) {
                   validItems.push({ type: "group", name: item.name })
                 } else {
                   missingGroupRefCount += 1
@@ -345,6 +357,8 @@ export default function EditConfigPage() {
         setRules(parsedRules)
         setRuleProviders(parsedProviders)
         setDns(parsedDns)
+        setGeneral(parsedGeneral)
+        setYamlErrors({})
         setLibrary(Array.isArray(libraryData) ? libraryData : [])
         setSnippets(Array.isArray(snippetsData) ? snippetsData : [])
         setConfigName(config.name)
@@ -377,7 +391,8 @@ export default function EditConfigPage() {
             parsedGroupMeta,
             parsedRules,
             parsedProviders,
-            parsedDns
+            parsedDns,
+            parsedGeneral
           )
         )
 
@@ -421,14 +436,68 @@ export default function EditConfigPage() {
     setReloadTick((t) => t + 1)
   }
 
+  const handleSectionYamlError = useCallback((section: string, error: string | null) => {
+    setYamlErrors((prev) => {
+      if ((prev[section] ?? null) === error) return prev
+      return { ...prev, [section]: error }
+    })
+  }, [])
+
+  const handleGeneralYamlError = useCallback(
+    (error: string | null) => handleSectionYamlError("基础配置", error),
+    [handleSectionYamlError]
+  )
+  const handleProxyGroupsYamlError = useCallback(
+    (error: string | null) => handleSectionYamlError("分组配置", error),
+    [handleSectionYamlError]
+  )
+  const handleRulesYamlError = useCallback(
+    (error: string | null) => handleSectionYamlError("规则", error),
+    [handleSectionYamlError]
+  )
+  const handleRuleProvidersYamlError = useCallback(
+    (error: string | null) => handleSectionYamlError("规则集", error),
+    [handleSectionYamlError]
+  )
+  const handleDnsYamlError = useCallback(
+    (error: string | null) => handleSectionYamlError("DNS", error),
+    [handleSectionYamlError]
+  )
+
+  const activeYamlErrorEntries = useMemo(
+    () =>
+      Object.entries(yamlErrors).filter(([, err]) => Boolean(err)) as Array<[string, string]>,
+    [yamlErrors]
+  )
+  const hasYamlErrors = activeYamlErrorEntries.length > 0
+
   // Dirty 状态追踪与离开未保存确认
   const isDirty = useMemo(() => {
     if (!savedSnapshot || !configData) return false
+    if (hasYamlErrors) return true
     return (
-      buildEditorSnapshot(configName, nodeMapping, groupMeta, rules, ruleProviders, dns) !==
-      savedSnapshot
+      buildEditorSnapshot(
+        configName,
+        nodeMapping,
+        groupMeta,
+        rules,
+        ruleProviders,
+        dns,
+        general
+      ) !== savedSnapshot
     )
-  }, [savedSnapshot, configData, configName, nodeMapping, groupMeta, rules, ruleProviders, dns])
+  }, [
+    savedSnapshot,
+    configData,
+    hasYamlErrors,
+    configName,
+    nodeMapping,
+    groupMeta,
+    rules,
+    ruleProviders,
+    dns,
+    general,
+  ])
 
   useEffect(() => {
     if (!isDirty) return
@@ -513,6 +582,7 @@ export default function EditConfigPage() {
         rules: serializeRules(rules),
         ruleProviders: serializeRuleProviders(ruleProviders),
         dns: serializeDns(dns),
+        general: serializeGeneral(general),
       })
       return {
         previewContent: preview,
@@ -526,7 +596,7 @@ export default function EditConfigPage() {
         previewWarnings: [] as string[],
       }
     }
-  }, [nodeMapping, groupMeta, subscriptions, selectedTemplate, configData, rules, ruleProviders, dns])
+  }, [nodeMapping, groupMeta, subscriptions, selectedTemplate, configData, rules, ruleProviders, dns, general])
 
   const handleDragStart = (event: DragStartEvent) => {
     const data = event.active.data.current as {
@@ -669,9 +739,29 @@ export default function EditConfigPage() {
   const handleSaveConfig = async () => {
     if (isSaving || !configData) return
 
+    if (activeYamlErrorEntries.length > 0) {
+      const [section, message] = activeYamlErrorEntries[0]
+      showToast({
+        title: `${section} YAML 存在错误`,
+        description: message,
+        variant: "destructive",
+      })
+      return
+    }
+
     const trimmedName = configName.trim()
     if (!trimmedName) {
       showToast({ title: "请输入配置名称", description: "配置名称不能为空", variant: "destructive" })
+      return
+    }
+
+    const generalValidation = validateGeneral(general)
+    if (!generalValidation.ok) {
+      showToast({
+        title: "基础配置校验失败",
+        description: generalValidation.errors[0],
+        variant: "destructive",
+      })
       return
     }
 
@@ -725,12 +815,21 @@ export default function EditConfigPage() {
             ? { ruleProviderIds: ruleProviders.map((p) => p.id as string) }
             : { ruleProviders: serializeRuleProviders(ruleProviders) }),
           dns: serializeDns(dns),
+          general: serializeGeneral(general),
         }),
       })
 
       if (res.ok) {
         setSavedSnapshot(
-          buildEditorSnapshot(trimmedName, nodeMapping, groupMeta, rules, ruleProviders, dns)
+          buildEditorSnapshot(
+            trimmedName,
+            nodeMapping,
+            groupMeta,
+            rules,
+            ruleProviders,
+            dns,
+            general
+          )
         )
         showToast({ title: "更新成功", description: "配置已成功更新", variant: "success" })
         router.push("/generated-configs")
@@ -746,12 +845,25 @@ export default function EditConfigPage() {
     }
   }
 
+  const handleApplyGroupsParsed = useCallback(
+    (
+      nextNodeMapping: Record<string, NodeMappingValue[]>,
+      nextGroupMeta: Record<string, ProxyGroupMeta>
+    ) => {
+      setNodeMapping(nextNodeMapping)
+      setGroupMeta(nextGroupMeta)
+    },
+    []
+  )
+
   const handleApplySnippet = (snippet: RuleSnippetRecord) => {
     const providerResult = applySnippetProviders(ruleProviders, snippet, library)
     const ruleResult = applySnippetRules(rules, snippet.rules)
     const addedProviders = providerResult.providers.length - ruleProviders.length
     setRuleProviders(providerResult.providers)
     setRules(ruleResult.rules)
+    handleSectionYamlError("规则", null)
+    handleSectionYamlError("规则集", null)
 
     const details: string[] = [`新增 ${ruleResult.added} 条规则`]
     if (addedProviders > 0) details.push(`引用 ${addedProviders} 个规则集`)
@@ -913,6 +1025,7 @@ export default function EditConfigPage() {
             <ArrowLeft />
             返回
           </Button>
+          {hasYamlErrors && <Badge variant="destructive">YAML 有误</Badge>}
           {isDirty && <Badge variant="warning">未保存</Badge>}
           <Button
             variant="outline"
@@ -955,54 +1068,30 @@ export default function EditConfigPage() {
             {selectedTemplate?.isDefault && <Badge variant="secondary">默认</Badge>}
           </div>
 
-          {/* 分组区域：不再受 selectedTemplate 存在与否门控，保证已分叉配置独立可编辑 */}
-          <Card>
-            <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
-              <CardTitle className="text-[13px]">分组配置</CardTitle>
-              <Badge variant="mono">{Object.keys(nodeMapping).length}</Badge>
-            </CardHeader>
-            <CardContent className="pt-3">
-              <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
-                {Object.keys(nodeMapping).map((groupName) => {
-                  const items = nodeMapping[groupName] || []
-                  const {
-                    nestedGroups,
-                    subscriptionProviders,
-                    mountedGroups,
-                    nodes: groupNodes,
-                  } = separateNestedGroupsAndNodes(items, nodeMapping)
+          {/* 基础配置 */}
+          <GeneralEditor
+            general={general}
+            onChange={setGeneral}
+            onYamlErrorChange={handleGeneralYamlError}
+          />
 
-                  return (
-                    <DraggableGroupCard
-                      key={groupName}
-                      groupName={groupName}
-                      groupMeta={groupMeta[groupName]}
-                      nodes={groupNodes}
-                      nestedGroups={nestedGroups}
-                      subscriptionProviders={subscriptionProviders}
-                      mountedGroups={mountedGroups}
-                      onRemoveNode={(nodeId) => handleRemoveNode(groupName, nodeId)}
-                      onRemoveGroup={() => handleRemoveGroup(groupName)}
-                      onRemoveNestedGroup={(nestedGroupName) =>
-                        handleRemoveNestedGroup(groupName, nestedGroupName)
-                      }
-                      onRemoveSubscriptionProvider={(subscriptionId, subscriptionName) =>
-                        handleRemoveSubscriptionProvider(groupName, subscriptionId, subscriptionName)
-                      }
-                      onRemoveMountedGroup={(nodeGroupId, nodeGroupName) =>
-                        handleRemoveMountedGroup(groupName, nodeGroupId, nodeGroupName)
-                      }
-                      onEditGroupMeta={() => setEditingMetaGroup(groupName)}
-                    />
-                  )
-                })}
-              </div>
-              <Button variant="outline" size="sm" className="mt-3 w-full" onClick={() => setIsAddGroupOpen(true)}>
-                <Plus />
-                添加分组
-              </Button>
-            </CardContent>
-          </Card>
+          {/* 分组区域：不再受 selectedTemplate 存在与否门控，保证已分叉配置独立可编辑 */}
+          <ProxyGroupsEditor
+            nodeMapping={nodeMapping}
+            groupMeta={groupMeta}
+            nodes={nodes}
+            subscriptions={subscriptions}
+            rules={rules}
+            onApplyParsed={handleApplyGroupsParsed}
+            onAddGroup={() => setIsAddGroupOpen(true)}
+            onRemoveNode={handleRemoveNode}
+            onRemoveGroup={handleRemoveGroup}
+            onRemoveNestedGroup={handleRemoveNestedGroup}
+            onRemoveSubscriptionProvider={handleRemoveSubscriptionProvider}
+            onRemoveMountedGroup={handleRemoveMountedGroup}
+            onEditGroupMeta={(groupName) => setEditingMetaGroup(groupName)}
+            onYamlErrorChange={handleProxyGroupsYamlError}
+          />
 
           {/* 规则配置 */}
           <RulesEditor
@@ -1013,6 +1102,7 @@ export default function EditConfigPage() {
             snippets={snippets}
             onApplySnippet={handleApplySnippet}
             onSaveSnippet={() => setIsSnippetOpen(true)}
+            onYamlErrorChange={handleRulesYamlError}
           />
 
           {/* 规则集（rule-providers） */}
@@ -1020,10 +1110,16 @@ export default function EditConfigPage() {
             providers={ruleProviders}
             onChange={setRuleProviders}
             library={library}
+            rules={rules}
+            onYamlErrorChange={handleRuleProvidersYamlError}
           />
 
           {/* DNS 配置 */}
-          <DnsEditor dns={dns} onChange={setDns} />
+          <DnsEditor
+            dns={dns}
+            onChange={setDns}
+            onYamlErrorChange={handleDnsYamlError}
+          />
 
           {/* 配置预览 */}
           <Card>
