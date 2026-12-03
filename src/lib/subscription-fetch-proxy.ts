@@ -2,11 +2,11 @@ import { prisma } from './db'
 import type { ProxyTarget } from './proxy-agent'
 
 /**
- * 拉取代理模式：direct 直连（默认），node 使用节点管理里的某个节点作为出口
+ * 拉取代理模式：direct 直连（默认）、node 用节点管理里的节点、manual 直接填代理地址
  * @author sgz
  * @since 2026-12-03
  */
-export type SubscriptionFetchProxyMode = 'direct' | 'node'
+export type SubscriptionFetchProxyMode = 'direct' | 'node' | 'manual'
 
 /**
  * 订阅级拉取代理配置（以 JSON 存于 Subscription.fetchProxy）
@@ -16,6 +16,12 @@ export type SubscriptionFetchProxyMode = 'direct' | 'node'
 export interface SubscriptionFetchProxyConfig {
   mode: SubscriptionFetchProxyMode
   nodeId?: string
+  /** manual 模式：直接指定的 http / socks5 代理（如容器访问宿主机的 172.17.0.1:7890） */
+  type?: 'http' | 'socks5'
+  host?: string
+  port?: number
+  username?: string
+  password?: string
 }
 
 /** 能直接当代理出口的节点协议（其余协议需要完整协议栈，不做支持） */
@@ -23,6 +29,10 @@ export const FETCH_PROXY_NODE_TYPES = new Set(['http', 'socks5'])
 
 export function defaultFetchProxyConfig(): SubscriptionFetchProxyConfig {
   return { mode: 'direct' }
+}
+
+function isValidPort(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= 65535
 }
 
 /** 解析数据库里的 JSON 字段（损坏、为空或历史数据一律按直连处理） */
@@ -40,6 +50,22 @@ export function parseFetchProxy(raw: string | null | undefined): SubscriptionFet
   }
 
   const data = parsed as Record<string, unknown>
+
+  if (data.mode === 'manual') {
+    const type = data.type === 'socks5' ? 'socks5' : 'http'
+    const host = typeof data.host === 'string' ? data.host.trim() : ''
+    const port = Number(data.port)
+    if (!host || !isValidPort(port)) return defaultFetchProxyConfig()
+    return {
+      mode: 'manual',
+      type,
+      host,
+      port,
+      ...(typeof data.username === 'string' && data.username ? { username: data.username } : {}),
+      ...(typeof data.password === 'string' && data.password ? { password: data.password } : {}),
+    }
+  }
+
   const nodeId = typeof data.nodeId === 'string' ? data.nodeId.trim() : ''
   // 历史版本的 inherit/direct/custom 统一退化为直连
   if (data.mode !== 'node' || !nodeId) return defaultFetchProxyConfig()
@@ -59,8 +85,33 @@ export function validateFetchProxyInput(
   if (data.mode === 'direct') {
     return { ok: true, value: { mode: 'direct' } }
   }
+  if (data.mode === 'manual') {
+    const type = data.type
+    if (type !== 'http' && type !== 'socks5') {
+      return { ok: false, error: '代理类型必须为 http 或 socks5' }
+    }
+    const host = typeof data.host === 'string' ? data.host.trim() : ''
+    if (!host) return { ok: false, error: '必须填写代理主机地址' }
+    if (/[\s/]/.test(host)) return { ok: false, error: '代理主机地址不能包含空白或斜杠' }
+    const port = Number(data.port)
+    if (!isValidPort(port)) return { ok: false, error: '代理端口必须为 1-65535 的整数' }
+    const username = typeof data.username === 'string' ? data.username.trim() : ''
+    const password = typeof data.password === 'string' ? data.password : ''
+    return {
+      ok: true,
+      value: {
+        mode: 'manual',
+        type,
+        host,
+        port,
+        ...(username ? { username } : {}),
+        ...(password ? { password } : {}),
+      },
+    }
+  }
+
   if (data.mode !== 'node') {
-    return { ok: false, error: '拉取代理模式必须为 direct 或 node' }
+    return { ok: false, error: '拉取代理模式必须为 direct、node 或 manual' }
   }
 
   const nodeId = typeof data.nodeId === 'string' ? data.nodeId.trim() : ''
@@ -104,6 +155,11 @@ export function toFetchProxyPayload(
     nodeName: node?.name ?? '',
     nodeType: node?.type ?? '',
     nodeServer: node ? `${node.server}:${node.port}` : '',
+    type: config.type ?? 'http',
+    host: config.host ?? '',
+    port: config.port ?? 7890,
+    username: config.username ?? '',
+    hasPassword: Boolean(config.password),
   }
 }
 
@@ -125,6 +181,17 @@ function safeParseConfig(raw: string | null): Record<string, unknown> {
 export async function resolveFetchProxy(
   config: SubscriptionFetchProxyConfig
 ): Promise<ProxyTarget | null> {
+  if (config.mode === 'manual') {
+    if (!config.host || !config.port) return null
+    return {
+      type: config.type === 'socks5' ? 'socks5' : 'http',
+      host: config.host,
+      port: config.port,
+      ...(config.username ? { username: config.username } : {}),
+      ...(config.password ? { password: config.password } : {}),
+    }
+  }
+
   if (config.mode !== 'node' || !config.nodeId) return null
 
   const node = await prisma.proxyNode.findUnique({

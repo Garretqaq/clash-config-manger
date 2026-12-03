@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-export type FetchProxyMode = "direct" | "node"
+export type FetchProxyMode = "direct" | "node" | "manual"
 
 export interface FetchProxyValue {
   mode: FetchProxyMode
@@ -19,6 +19,13 @@ export interface FetchProxyValue {
   nodeName?: string
   nodeType?: string
   nodeServer?: string
+  /** manual 模式：直接填写的 http / socks5 代理 */
+  type: "http" | "socks5"
+  host: string
+  port: string
+  username: string
+  password: string
+  hasPassword?: boolean
 }
 
 export interface ProxyNodeOption {
@@ -32,15 +39,37 @@ export interface ProxyNodeOption {
 /** 能直接当代理出口的节点协议 */
 const SUPPORTED_NODE_TYPES = new Set(["http", "socks5"])
 
-export const EMPTY_FETCH_PROXY: FetchProxyValue = { mode: "direct", nodeId: "" }
+export const EMPTY_FETCH_PROXY: FetchProxyValue = {
+  mode: "direct",
+  nodeId: "",
+  type: "http",
+  host: "",
+  port: "7890",
+  username: "",
+  password: "",
+}
 
 /** 服务器返回的配置 → 表单值 */
 export function toFetchProxyValue(raw: unknown): FetchProxyValue {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...EMPTY_FETCH_PROXY }
   const data = raw as Record<string, unknown>
+
+  if (data.mode === "manual") {
+    return {
+      ...EMPTY_FETCH_PROXY,
+      mode: "manual",
+      type: data.type === "socks5" ? "socks5" : "http",
+      host: typeof data.host === "string" ? data.host : "",
+      port: String(data.port ?? EMPTY_FETCH_PROXY.port),
+      username: typeof data.username === "string" ? data.username : "",
+      hasPassword: Boolean(data.hasPassword),
+    }
+  }
+
   const nodeId = typeof data.nodeId === "string" ? data.nodeId : ""
   if (data.mode !== "node" || !nodeId) return { ...EMPTY_FETCH_PROXY }
   return {
+    ...EMPTY_FETCH_PROXY,
     mode: "node",
     nodeId,
     nodeName: typeof data.nodeName === "string" ? data.nodeName : "",
@@ -51,7 +80,18 @@ export function toFetchProxyValue(raw: unknown): FetchProxyValue {
 
 /** 表单值 → 提交给接口的结构 */
 export function toFetchProxyPayload(value: FetchProxyValue) {
-  return value.mode === "node" ? { mode: "node" as const, nodeId: value.nodeId } : { mode: "direct" as const }
+  if (value.mode === "node") return { mode: "node" as const, nodeId: value.nodeId }
+  if (value.mode === "manual") {
+    return {
+      mode: "manual" as const,
+      type: value.type,
+      host: value.host.trim(),
+      port: Number(value.port),
+      username: value.username.trim(),
+      ...(value.password ? { password: value.password } : {}),
+    }
+  }
+  return { mode: "direct" as const }
 }
 
 interface FetchProxyFieldsProps {
@@ -109,7 +149,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
           if (mode === "direct") {
             onChange({ ...EMPTY_FETCH_PROXY })
           } else {
-            onChange({ mode: "node", nodeId: value.nodeId })
+            onChange({ ...EMPTY_FETCH_PROXY, mode: "node", nodeId: value.nodeId })
           }
         }}
       >
@@ -119,6 +159,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
         <SelectContent>
           <SelectItem value="direct">直连（默认）</SelectItem>
           <SelectItem value="node">使用节点管理中的节点</SelectItem>
+          <SelectItem value="manual">手动填写代理地址</SelectItem>
         </SelectContent>
       </Select>
 
@@ -140,6 +181,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
                 onValueChange={(nodeId) => {
                   const node = nodes.find((item) => item.id === nodeId)
                   onChange({
+                    ...EMPTY_FETCH_PROXY,
                     mode: "node",
                     nodeId,
                     nodeName: node?.name ?? "",
@@ -166,6 +208,75 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
               ) : null}
             </>
           )}
+        </div>
+      )}
+
+      {value.mode === "manual" && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-[110px_1fr] gap-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-manual-type`} className="text-[12px]">
+                类型
+              </Label>
+              <Select
+                value={value.type}
+                onValueChange={(type) => onChange({ ...value, type: type as "http" | "socks5" })}
+              >
+                <SelectTrigger id={`${idPrefix}-manual-type`} className="h-8 text-[12px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="http">HTTP</SelectItem>
+                  <SelectItem value="socks5">SOCKS5</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-manual-host`} className="text-[12px]">
+                主机与端口
+              </Label>
+              <div className="flex gap-2">
+                <Input
+                  id={`${idPrefix}-manual-host`}
+                  className="h-8 text-[12px]"
+                  placeholder="172.17.0.1"
+                  value={value.host}
+                  onChange={(e) => onChange({ ...value, host: e.target.value })}
+                />
+                <Input
+                  className="h-8 w-24 text-[12px]"
+                  placeholder="7890"
+                  value={value.port}
+                  onChange={(e) => onChange({ ...value, port: e.target.value })}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1.5">
+              <Label className="text-[12px]">用户名（可选）</Label>
+              <Input
+                className="h-8 text-[12px]"
+                placeholder="留空表示无认证"
+                value={value.username}
+                onChange={(e) => onChange({ ...value, username: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-[12px]">密码（可选）</Label>
+              <Input
+                type="password"
+                className="h-8 text-[12px]"
+                placeholder={value.hasPassword ? "已保存，留空不修改" : "留空表示无认证"}
+                value={value.password}
+                onChange={(e) => onChange({ ...value, password: e.target.value })}
+              />
+            </div>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            容器部署时宿主机上的代理填 172.17.0.1（或 host.docker.internal），填 127.0.0.1 指的是容器自己
+          </p>
         </div>
       )}
 
