@@ -2,6 +2,10 @@ import yaml from 'js-yaml'
 import type { ClashConfig, ClashProxyConfig } from './types'
 import { safeFetchText } from './network-guard'
 
+// 拉取远程订阅时模拟的 Clash 客户端 UA：机场普遍按 UA 决定下发格式，
+// 非 Clash 系列 UA 往往只给 base64 通用订阅（无规则/分组），部分甚至直接拒绝
+const DEFAULT_SUBSCRIPTION_USER_AGENT = 'clash-verge/v2.0.3'
+
 // 支持的 URL 协议（大小写不敏感）
 const SUPPORTED_URI_REGEX = /^(trojan|vless|vmess|ss|ssr|hysteria2|hy2|hysteria|socks5|https?):\/\//i
 
@@ -106,12 +110,21 @@ export class ClashParser {
 
   /**
    * 从 URL 获取并解析 Clash 配置（安全拉取：防 SSRF、超时、字节上限）
+   *
+   * 固定使用 Clash 客户端 UA（可用环境变量 SUBSCRIPTION_USER_AGENT 覆盖），
+   * 否则上游只会返回给通用客户端的 base64 订阅。
    */
   static async fetchFromUrl(url: string): Promise<ClashConfig> {
+    const userAgent =
+      process.env.SUBSCRIPTION_USER_AGENT?.trim() || DEFAULT_SUBSCRIPTION_USER_AGENT
     const content = await safeFetchText(url, {
       timeoutMs: 15000,
       maxBytes: 10 * 1024 * 1024,
       maxRedirects: 5,
+      headers: {
+        'User-Agent': userAgent,
+        Accept: '*/*',
+      },
     })
     return this.parseContent(content)
   }
