@@ -81,7 +81,13 @@ jobs:
         env:
           DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
         run: |
-          if [ -n "$DEPLOY_WEBHOOK_URL" ]; then
-            curl -fsS --max-time 30 -X POST "$DEPLOY_WEBHOOK_URL" \
-              -H "Content-Type: application/json"
+          if [ -z "$DEPLOY_WEBHOOK_URL" ]; then
+            echo "未配置 DEPLOY_WEBHOOK_URL，跳过部署通知"
+            exit 0
+          fi
+          # webhook 只负责通知部署：镜像在上一步已推送成功，
+          # 通知超时/失败不应把整次构建标记为失败（curl exit 28 曾长期误报）
+          if ! curl -fsS --max-time 30 -X POST "$DEPLOY_WEBHOOK_URL" \
+            -H "Content-Type: application/json"; then
+            echo "::warning::部署 webhook 调用失败或超时：镜像已推送，请确认部署是否已触发"
           fi
