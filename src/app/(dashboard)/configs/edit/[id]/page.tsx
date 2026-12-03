@@ -909,6 +909,10 @@ export default function EditConfigPage() {
         description={isDirty ? "有未保存的更改" : "编辑配置的分组、远程订阅代理集、规则与 DNS"}
       >
         <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={handleCancel}>
+            <ArrowLeft />
+            返回
+          </Button>
           {isDirty && <Badge variant="warning">未保存</Badge>}
           <Button
             variant="outline"
@@ -921,10 +925,6 @@ export default function EditConfigPage() {
           >
             <PenLine />
             重命名
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleCancel}>
-            <ArrowLeft />
-            取消
           </Button>
           <Button size="sm" onClick={handleSaveConfig} disabled={isSaving}>
             <Save />
