@@ -161,7 +161,7 @@ export async function GET(
     if (trimmedUrl) {
       try {
         const fetched = await ClashParser.fetchFromUrlWithMeta(trimmedUrl, {
-          proxy: resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
+          proxy: await resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
         })
         upstreamUserinfo = sanitizeUserinfoHeader(fetched.subscriptionUserinfo)
         upstreamUpdateInterval = parsePositiveIntString(fetched.profileUpdateInterval)

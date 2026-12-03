@@ -5,6 +5,8 @@ import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { ClashParser } from '@/lib/clash-parser'
 import {
+  assertFetchProxyNodeUsable,
+  findFetchProxyNode,
   parseFetchProxy,
   resolveFetchProxy,
   serializeFetchProxy,
@@ -287,11 +289,15 @@ export async function GET(request: NextRequest) {
     const withRelayUrls = await Promise.all(
       subscriptions.map(async (sub) => {
         const token = await ensureProviderToken(sub)
+        const fetchProxyConfig = parseFetchProxy(sub.fetchProxy)
         return {
           ...sub,
           providerToken: token,
           relayUrl: buildRelayUrl(baseUrl, token),
-          fetchProxy: toFetchProxyPayload(parseFetchProxy(sub.fetchProxy)),
+          fetchProxy: toFetchProxyPayload(
+            fetchProxyConfig,
+            await findFetchProxyNode(fetchProxyConfig)
+          ),
         }
       })
     )
@@ -328,6 +334,16 @@ export async function POST(request: NextRequest) {
     const optsResult = validateProviderOptions(parsedBody.data, { partial: false })
     if (!optsResult.ok) {
       return NextResponse.json({ error: optsResult.error }, { status: 400 })
+    }
+
+    if (optsResult.value.fetchProxy !== undefined) {
+      const incoming = parseFetchProxy(optsResult.value.fetchProxy)
+      if (incoming.mode === 'node') {
+        const usable = await assertFetchProxyNodeUsable(incoming.nodeId!)
+        if (!usable.ok) {
+          return NextResponse.json({ error: usable.error }, { status: 400 })
+        }
+      }
     }
 
     const trimmedName = name.trim()
@@ -509,7 +525,7 @@ export async function PUT(request: NextRequest) {
       try {
         if (subscription.url) {
           config = await ClashParser.fetchFromUrl(subscription.url, {
-            proxy: resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
+            proxy: await resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
           })
         } else if (subscription.yamlContent) {
           config = ClashParser.parseContent(subscription.yamlContent)
@@ -899,19 +915,15 @@ export async function PUT(request: NextRequest) {
 
     const nextToken = existing.providerToken || nanoid(32)
 
-    // 自定义代理密码不回传前端：前端留空时沿用已保存的密码，避免编辑时被清空
-    const incomingFetchProxy = optsResult.value.fetchProxy
-      ? parseFetchProxy(optsResult.value.fetchProxy)
-      : null
-    const previousFetchProxy = parseFetchProxy(existing.fetchProxy)
-    const nextFetchProxy =
-      incomingFetchProxy &&
-      incomingFetchProxy.mode === 'custom' &&
-      !incomingFetchProxy.password &&
-      previousFetchProxy.mode === 'custom' &&
-      previousFetchProxy.password
-        ? serializeFetchProxy({ ...incomingFetchProxy, password: previousFetchProxy.password })
-        : optsResult.value.fetchProxy
+    if (optsResult.value.fetchProxy !== undefined) {
+      const incoming = parseFetchProxy(optsResult.value.fetchProxy)
+      if (incoming.mode === 'node') {
+        const usable = await assertFetchProxyNodeUsable(incoming.nodeId!)
+        if (!usable.ok) {
+          return NextResponse.json({ error: usable.error }, { status: 400 })
+        }
+      }
+    }
 
     const subscription = await prisma.subscription.update({
       where: { id: subId },
@@ -926,7 +938,9 @@ export async function PUT(request: NextRequest) {
         ...(optsResult.value.excludeFilter !== undefined
           ? { excludeFilter: optsResult.value.excludeFilter }
           : {}),
-        ...(nextFetchProxy !== undefined ? { fetchProxy: nextFetchProxy } : {}),
+        ...(optsResult.value.fetchProxy !== undefined
+          ? { fetchProxy: optsResult.value.fetchProxy }
+          : {}),
         ...(!existing.providerToken ? { providerToken: nextToken } : {}),
       },
     })
@@ -938,10 +952,11 @@ export async function PUT(request: NextRequest) {
       console.error('更新订阅后联动重生成配置失败:', err)
     }
 
+    const updatedFetchProxy = parseFetchProxy(subscription.fetchProxy)
     return NextResponse.json({
       ...subscription,
       relayUrl: buildRelayUrl(baseUrl, nextToken),
-      fetchProxy: toFetchProxyPayload(parseFetchProxy(subscription.fetchProxy)),
+      fetchProxy: toFetchProxyPayload(updatedFetchProxy, await findFetchProxyNode(updatedFetchProxy)),
       configsUpdated: resync.affected,
       configsFailed: resync.failures,
     })

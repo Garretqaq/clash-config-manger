@@ -1,7 +1,12 @@
+import { prisma } from './db'
 import type { ProxyTarget } from './proxy-agent'
 
-/** 订阅拉取代理模式：inherit 沿用全局配置，direct 强制直连，custom 使用订阅自己的代理 */
-export type SubscriptionFetchProxyMode = 'inherit' | 'direct' | 'custom'
+/**
+ * 拉取代理模式：direct 直连（默认），node 使用节点管理里的某个节点作为出口
+ * @author sgz
+ * @since 2026-12-03
+ */
+export type SubscriptionFetchProxyMode = 'direct' | 'node'
 
 /**
  * 订阅级拉取代理配置（以 JSON 存于 Subscription.fetchProxy）
@@ -10,24 +15,17 @@ export type SubscriptionFetchProxyMode = 'inherit' | 'direct' | 'custom'
  */
 export interface SubscriptionFetchProxyConfig {
   mode: SubscriptionFetchProxyMode
-  type: 'http' | 'socks5'
-  host: string
-  port: number
-  username?: string
-  password?: string
+  nodeId?: string
 }
 
-export const DEFAULT_FETCH_PROXY_PORT = 7890
+/** 能直接当代理出口的节点协议（其余协议需要完整协议栈，不做支持） */
+export const FETCH_PROXY_NODE_TYPES = new Set(['http', 'socks5'])
 
 export function defaultFetchProxyConfig(): SubscriptionFetchProxyConfig {
-  return { mode: 'inherit', type: 'http', host: '', port: DEFAULT_FETCH_PROXY_PORT }
+  return { mode: 'direct' }
 }
 
-function isValidPort(value: number): boolean {
-  return Number.isInteger(value) && value >= 1 && value <= 65535
-}
-
-/** 解析数据库里的 JSON 字段（损坏或为空时按「沿用全局」处理） */
+/** 解析数据库里的 JSON 字段（损坏、为空或历史数据一律按直连处理） */
 export function parseFetchProxy(raw: string | null | undefined): SubscriptionFetchProxyConfig {
   if (!raw) return defaultFetchProxyConfig()
 
@@ -42,21 +40,14 @@ export function parseFetchProxy(raw: string | null | undefined): SubscriptionFet
   }
 
   const data = parsed as Record<string, unknown>
-  const mode =
-    data.mode === 'direct' || data.mode === 'custom' ? data.mode : 'inherit'
-  const port = Number(data.port)
+  const nodeId = typeof data.nodeId === 'string' ? data.nodeId.trim() : ''
+  // 历史版本的 inherit/direct/custom 统一退化为直连
+  if (data.mode !== 'node' || !nodeId) return defaultFetchProxyConfig()
 
-  return {
-    mode,
-    type: data.type === 'socks5' ? 'socks5' : 'http',
-    host: typeof data.host === 'string' ? data.host.trim() : '',
-    port: isValidPort(port) ? port : DEFAULT_FETCH_PROXY_PORT,
-    ...(typeof data.username === 'string' && data.username ? { username: data.username } : {}),
-    ...(typeof data.password === 'string' && data.password ? { password: data.password } : {}),
-  }
+  return { mode: 'node', nodeId }
 }
 
-/** 校验前端提交的代理配置 */
+/** 校验前端提交的配置 */
 export function validateFetchProxyInput(
   input: unknown
 ): { ok: true; value: SubscriptionFetchProxyConfig } | { ok: false; error: string } {
@@ -65,46 +56,36 @@ export function validateFetchProxyInput(
   }
 
   const data = input as Record<string, unknown>
-  const mode = data.mode
-  if (mode !== 'inherit' && mode !== 'direct' && mode !== 'custom') {
-    return { ok: false, error: '拉取代理模式必须为 inherit、direct 或 custom' }
+  if (data.mode === 'direct') {
+    return { ok: true, value: { mode: 'direct' } }
   }
-  if (mode !== 'custom') {
-    return { ok: true, value: { ...defaultFetchProxyConfig(), mode } }
-  }
-
-  const type = data.type
-  if (type !== 'http' && type !== 'socks5') {
-    return { ok: false, error: '代理类型必须为 http 或 socks5' }
+  if (data.mode !== 'node') {
+    return { ok: false, error: '拉取代理模式必须为 direct 或 node' }
   }
 
-  const host = typeof data.host === 'string' ? data.host.trim() : ''
-  if (!host) {
-    return { ok: false, error: '自定义代理必须填写主机地址' }
-  }
-  if (/[\s/]/.test(host)) {
-    return { ok: false, error: '代理主机地址不能包含空白或斜杠' }
+  const nodeId = typeof data.nodeId === 'string' ? data.nodeId.trim() : ''
+  if (!nodeId) {
+    return { ok: false, error: '选择节点代理时必须指定节点' }
   }
 
-  const port = Number(data.port)
-  if (!isValidPort(port)) {
-    return { ok: false, error: '代理端口必须为 1-65535 的整数' }
-  }
+  return { ok: true, value: { mode: 'node', nodeId } }
+}
 
-  const username = typeof data.username === 'string' ? data.username.trim() : ''
-  const password = typeof data.password === 'string' ? data.password : ''
-
-  return {
-    ok: true,
-    value: {
-      mode: 'custom',
-      type,
-      host,
-      port,
-      ...(username ? { username } : {}),
-      ...(password ? { password } : {}),
-    },
+/** 校验所选节点存在且协议可直接作为代理出口 */
+export async function assertFetchProxyNodeUsable(
+  nodeId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const node = await prisma.proxyNode.findUnique({
+    where: { id: nodeId },
+    select: { id: true, type: true },
+  })
+  if (!node) {
+    return { ok: false, error: '所选节点不存在' }
   }
+  if (!FETCH_PROXY_NODE_TYPES.has(node.type)) {
+    return { ok: false, error: '只能选择 http 或 socks5 协议的节点作为拉取代理' }
+  }
+  return { ok: true }
 }
 
 /** 序列化到数据库字段 */
@@ -112,34 +93,73 @@ export function serializeFetchProxy(config: SubscriptionFetchProxyConfig): strin
   return JSON.stringify(config)
 }
 
-/** 回传前端的脱敏结构（不含密码） */
-export function toFetchProxyPayload(config: SubscriptionFetchProxyConfig) {
+/** 回传前端的结构（附节点摘要，便于列表回显） */
+export function toFetchProxyPayload(
+  config: SubscriptionFetchProxyConfig,
+  node?: { name: string; type: string; server: string; port: number } | null
+) {
   return {
     mode: config.mode,
-    type: config.type,
-    host: config.host,
-    port: config.port,
-    username: config.username ?? '',
-    hasPassword: Boolean(config.password),
+    nodeId: config.nodeId ?? '',
+    nodeName: node?.name ?? '',
+    nodeType: node?.type ?? '',
+    nodeServer: node ? `${node.server}:${node.port}` : '',
+  }
+}
+
+function safeParseConfig(raw: string | null): Record<string, unknown> {
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
   }
 }
 
 /**
- * 计算本次拉取要用的代理：
- * - null    → 显式直连
- * - undefined → 交给全局配置（data/config.json 的 subscriptionProxy）
+ * 把订阅级配置解析成实际可用的代理目标；返回 null 表示直连
  */
-export function resolveFetchProxy(
+export async function resolveFetchProxy(
   config: SubscriptionFetchProxyConfig
-): ProxyTarget | null | undefined {
-  if (config.mode === 'direct') return null
-  if (config.mode === 'inherit') return undefined
+): Promise<ProxyTarget | null> {
+  if (config.mode !== 'node' || !config.nodeId) return null
+
+  const node = await prisma.proxyNode.findUnique({
+    where: { id: config.nodeId },
+    select: { id: true, name: true, type: true, server: true, port: true, config: true },
+  })
+  if (!node) {
+    console.warn(`[订阅拉取] 代理节点已不存在（${config.nodeId}），本次直连`)
+    return null
+  }
+  if (!FETCH_PROXY_NODE_TYPES.has(node.type)) {
+    console.warn(
+      `[订阅拉取] 节点 ${node.name} 的协议 ${node.type} 不能作为代理出口，本次直连`
+    )
+    return null
+  }
+
+  const extra = safeParseConfig(node.config)
+  const username = typeof extra.username === 'string' ? extra.username : undefined
+  const password = typeof extra.password === 'string' ? extra.password : undefined
 
   return {
-    type: config.type,
-    host: config.host,
-    port: config.port,
-    ...(config.username ? { username: config.username } : {}),
-    ...(config.password ? { password: config.password } : {}),
+    type: node.type === 'http' ? 'http' : 'socks5',
+    host: node.server,
+    port: node.port,
+    ...(username ? { username } : {}),
+    ...(password ? { password } : {}),
   }
+}
+
+/** 读取订阅记录里的 fetchProxy 对应的节点摘要（用于回传前端） */
+export async function findFetchProxyNode(config: SubscriptionFetchProxyConfig) {
+  if (config.mode !== 'node' || !config.nodeId) return null
+  return prisma.proxyNode.findUnique({
+    where: { id: config.nodeId },
+    select: { name: true, type: true, server: true, port: true },
+  })
 }

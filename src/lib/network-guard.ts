@@ -2,7 +2,6 @@ import dns from 'node:dns/promises'
 import net from 'node:net'
 import type https from 'node:https'
 import axios from 'axios'
-import { getSubscriptionProxy } from './config'
 import { createProxyAgent, type ProxyTarget } from './proxy-agent'
 
 export interface SafeFetchOptions {
@@ -10,10 +9,7 @@ export interface SafeFetchOptions {
   maxBytes?: number
   maxRedirects?: number
   headers?: Record<string, string>
-  /**
-   * 本次请求的出口代理：null 强制直连，undefined 用全局配置
-   * （订阅级配置通过它覆盖全局，见 subscription-fetch-proxy）
-   */
+  /** 本次请求的出口代理；不传或传 null 表示直连 */
   proxy?: ProxyTarget | null
 }
 
@@ -416,28 +412,16 @@ function sanitizePreview(raw: string): string {
 }
 
 /**
- * 按本次请求的代理覆盖项（或全局配置）创建 agent，返回 null 表示直连
+ * 按本次请求指定的代理创建 agent，未指定时直连
  */
 function resolveProxyAgent(options: SafeFetchOptions): https.Agent | null {
-  if (options.proxy === null) return null
-  if (options.proxy) {
-    return createProxyAgent({
-      type: options.proxy.type,
-      host: options.proxy.host.trim(),
-      port: options.proxy.port,
-      username: options.proxy.username?.trim() || undefined,
-      password: options.proxy.password,
-    })
-  }
-
-  const proxy = getSubscriptionProxy()
-  if (!proxy) return null
+  if (!options.proxy) return null
   return createProxyAgent({
-    type: proxy.type,
-    host: proxy.host.trim(),
-    port: proxy.port,
-    username: proxy.username?.trim() || undefined,
-    password: proxy.password,
+    type: options.proxy.type,
+    host: options.proxy.host.trim(),
+    port: options.proxy.port,
+    username: options.proxy.username?.trim() || undefined,
+    password: options.proxy.password,
   })
 }
 
@@ -484,7 +468,7 @@ async function readStreamText(
  * 安全拉取文本资源及响应头：
  * - 强制校验 http:/https: 与私网 IP（maxRedirects: 0 逐跳校验 Location）
  * - 超时中断与流式按字节计数防 OOM
- * - 支持经 SUBSCRIPTION_PROXY 指定的 http/https 代理拉取（绕开上游 ASN 封禁）
+ * - 支持按调用方指定的 http / socks5 代理拉取（绕开上游按来源 ASN 的封禁）
  */
 export async function safeFetchResponse(
   url: string,

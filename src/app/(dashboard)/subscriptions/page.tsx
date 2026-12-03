@@ -41,7 +41,6 @@ import {
   Copy,
   KeyRound,
   Check,
-  Network,
 } from "lucide-react"
 import type { Subscription } from "@/lib/types"
 import { copyToClipboard, formatDate } from "@/lib/utils"
@@ -118,20 +117,6 @@ export default function SubscriptionsPage() {
     fetchProxy: { ...EMPTY_FETCH_PROXY },
   })
   const [yamlContent, setYamlContent] = useState("")
-
-  // 拉取代理弹窗状态
-  const [isProxyOpen, setIsProxyOpen] = useState(false)
-  const [isLoadingProxy, setIsLoadingProxy] = useState(false)
-  const [isSavingProxy, setIsSavingProxy] = useState(false)
-  const [proxyHasPassword, setProxyHasPassword] = useState(false)
-  const [proxyForm, setProxyForm] = useState({
-    enabled: false,
-    type: "http" as "http" | "socks5",
-    host: "",
-    port: "7890",
-    username: "",
-    password: "",
-  })
 
   // 编辑订阅弹窗状态
   const [editingSub, setEditingSub] = useState<SubscriptionWithGroups | null>(null)
@@ -217,88 +202,6 @@ export default function SubscriptionsPage() {
         fetchProxy: { ...EMPTY_FETCH_PROXY },
       })
       setYamlContent("")
-    }
-  }
-
-  const handleProxyOpenChange = async (open: boolean) => {
-    setIsProxyOpen(open)
-    if (!open) return
-
-    setIsLoadingProxy(true)
-    try {
-      const res = await fetch("/api/settings/subscription-proxy")
-      if (!res.ok) {
-        throw new Error(await readErrorMessage(res, "读取拉取代理配置失败"))
-      }
-      const data = await res.json()
-      setProxyForm({
-        enabled: Boolean(data?.enabled),
-        type: data?.type === "socks5" ? "socks5" : "http",
-        host: typeof data?.host === "string" ? data.host : "",
-        port: String(data?.port ?? 7890),
-        username: typeof data?.username === "string" ? data.username : "",
-        password: "",
-      })
-      setProxyHasPassword(Boolean(data?.hasPassword))
-    } catch (error) {
-      console.error("读取拉取代理配置失败:", error)
-      showToast({
-        title: "读取拉取代理配置失败",
-        description: error instanceof Error ? error.message : undefined,
-        variant: "destructive",
-      })
-    } finally {
-      setIsLoadingProxy(false)
-    }
-  }
-
-  const handleSaveProxy = async () => {
-    if (isSavingProxy) return
-
-    const port = Number(proxyForm.port)
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      showToast({ title: "代理端口必须为 1-65535 的整数", variant: "destructive" })
-      return
-    }
-    if (proxyForm.enabled && !proxyForm.host.trim()) {
-      showToast({ title: "开启代理时必须填写主机地址", variant: "destructive" })
-      return
-    }
-
-    setIsSavingProxy(true)
-    try {
-      const res = await fetch("/api/settings/subscription-proxy", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          enabled: proxyForm.enabled,
-          type: proxyForm.type,
-          host: proxyForm.host.trim(),
-          port,
-          username: proxyForm.username.trim(),
-          ...(proxyForm.password ? { password: proxyForm.password } : {}),
-        }),
-      })
-      if (!res.ok) {
-        throw new Error(await readErrorMessage(res, "保存拉取代理配置失败"))
-      }
-      showToast({
-        title: "已保存",
-        description: proxyForm.enabled
-          ? "后续拉取订阅与规则集将经该代理"
-          : "已关闭代理，拉取恢复直连",
-        variant: "success",
-      })
-      setIsProxyOpen(false)
-    } catch (error) {
-      console.error("保存拉取代理配置失败:", error)
-      showToast({
-        title: "保存失败",
-        description: error instanceof Error ? error.message : undefined,
-        variant: "destructive",
-      })
-    } finally {
-      setIsSavingProxy(false)
     }
   }
 
@@ -640,10 +543,6 @@ export default function SubscriptionsPage() {
   return (
     <>
       <PageHeader title="订阅管理" description="管理 Clash 订阅链接、代理集拉取模式与节点过滤">
-        <Button size="sm" variant="outline" onClick={() => handleProxyOpenChange(true)}>
-          <Network />
-          拉取代理
-        </Button>
         <Button size="sm" onClick={() => setIsAddOpen(true)}>
           <Plus />
           添加订阅
@@ -796,114 +695,6 @@ export default function SubscriptionsPage() {
           })}
         </div>
       )}
-
-      {/* 拉取代理设置对话框 */}
-      <Dialog open={isProxyOpen} onOpenChange={handleProxyOpenChange}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>拉取代理</DialogTitle>
-            <DialogDescription>
-              机场常按来源 ASN 封禁机房 IP。开启后，同步订阅与拉取规则集都由服务端经该代理发起
-            </DialogDescription>
-          </DialogHeader>
-
-          {isLoadingProxy ? (
-            <PageLoading className="h-32" />
-          ) : (
-            <div className="space-y-3 py-1">
-              <label className="flex cursor-pointer items-center gap-2 text-[13px]">
-                <Checkbox
-                  checked={proxyForm.enabled}
-                  onCheckedChange={(checked) =>
-                    setProxyForm((prev) => ({ ...prev, enabled: checked === true }))
-                  }
-                />
-                启用代理拉取
-              </label>
-
-              <div className="space-y-1.5">
-                <Label className="text-[12px]">代理类型</Label>
-                <Select
-                  value={proxyForm.type}
-                  onValueChange={(value) =>
-                    setProxyForm((prev) => ({ ...prev, type: value as "http" | "socks5" }))
-                  }
-                >
-                  <SelectTrigger className="h-8 text-[12px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="http">HTTP</SelectItem>
-                    <SelectItem value="socks5">SOCKS5</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-[12px]">主机与端口</Label>
-                <div className="flex gap-2">
-                  <Input
-                    className="h-8 text-[12px]"
-                    placeholder="127.0.0.1"
-                    value={proxyForm.host}
-                    onChange={(e) =>
-                      setProxyForm((prev) => ({ ...prev, host: e.target.value }))
-                    }
-                  />
-                  <Input
-                    className="h-8 w-24 text-[12px]"
-                    placeholder="7890"
-                    value={proxyForm.port}
-                    onChange={(e) =>
-                      setProxyForm((prev) => ({ ...prev, port: e.target.value }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-[12px]">用户名（可选）</Label>
-                  <Input
-                    className="h-8 text-[12px]"
-                    placeholder="留空表示无认证"
-                    value={proxyForm.username}
-                    onChange={(e) =>
-                      setProxyForm((prev) => ({ ...prev, username: e.target.value }))
-                    }
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-[12px]">密码（可选）</Label>
-                  <Input
-                    type="password"
-                    className="h-8 text-[12px]"
-                    placeholder={proxyHasPassword ? "已保存，留空不修改" : "留空表示无认证"}
-                    value={proxyForm.password}
-                    onChange={(e) =>
-                      setProxyForm((prev) => ({ ...prev, password: e.target.value }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <p className="text-[11px] text-muted-foreground">
-                仅服务端拉取走代理；关闭时全部直连。配置保存在 data/config.json。
-              </p>
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsProxyOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleSaveProxy} disabled={isSavingProxy || isLoadingProxy}>
-              {isSavingProxy ? <Loader2 className="animate-spin" /> : null}
-              保存
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 添加订阅对话框 */}
       <Dialog open={isAddOpen} onOpenChange={handleAddOpenChange}>
