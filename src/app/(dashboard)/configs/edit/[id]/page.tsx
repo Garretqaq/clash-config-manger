@@ -37,6 +37,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Cloud,
+  PenLine,
 } from "lucide-react"
 import { ClashGenerator } from "@/lib/clash-generator"
 import { parseRules, serializeRules, validateRules, type RuleItem } from "@/lib/clash-rules"
@@ -156,7 +157,8 @@ export default function EditConfigPage() {
   const [activeGroupName, setActiveGroupName] = useState<string | null>(null)
   const [activeSubName, setActiveSubName] = useState<string | null>(null)
 
-  const [isSaveOpen, setIsSaveOpen] = useState(false)
+  const [isRenameOpen, setIsRenameOpen] = useState(false)
+  const [renameValue, setRenameValue] = useState("")
   const [isSaving, setIsSaving] = useState(false)
   const [isAddGroupOpen, setIsAddGroupOpen] = useState(false)
   const [editingMetaGroup, setEditingMetaGroup] = useState<string | null>(null)
@@ -651,6 +653,19 @@ export default function EditConfigPage() {
     [ruleProviders]
   )
 
+  const handleConfirmRename = () => {
+    const trimmed = renameValue.trim()
+    if (!trimmed) {
+      showToast({ title: "请输入配置名称", description: "配置名称不能为空", variant: "destructive" })
+      return
+    }
+    setConfigName(trimmed)
+    setIsRenameOpen(false)
+    if (trimmed !== configData?.name) {
+      showToast({ title: "已重命名", description: `保存后生效：${trimmed}`, variant: "success" })
+    }
+  }
+
   const handleSaveConfig = async () => {
     if (isSaving || !configData) return
 
@@ -717,7 +732,6 @@ export default function EditConfigPage() {
         setSavedSnapshot(
           buildEditorSnapshot(trimmedName, nodeMapping, groupMeta, rules, ruleProviders, dns)
         )
-        setIsSaveOpen(false)
         showToast({ title: "更新成功", description: "配置已成功更新", variant: "success" })
         router.push("/generated-configs")
       } else {
@@ -896,11 +910,23 @@ export default function EditConfigPage() {
       >
         <div className="flex items-center gap-2">
           {isDirty && <Badge variant="warning">未保存</Badge>}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setRenameValue(configName || configData.name)
+              setIsRenameOpen(true)
+            }}
+            disabled={isSaving}
+          >
+            <PenLine />
+            重命名
+          </Button>
           <Button variant="outline" size="sm" onClick={handleCancel}>
             <ArrowLeft />
             取消
           </Button>
-          <Button size="sm" onClick={() => setIsSaveOpen(true)} disabled={isSaving}>
+          <Button size="sm" onClick={handleSaveConfig} disabled={isSaving}>
             <Save />
             保存
           </Button>
@@ -1057,37 +1083,33 @@ export default function EditConfigPage() {
         )}
       </DragOverlay>
 
-      {/* 保存配置对话框 */}
-      <Dialog open={isSaveOpen} onOpenChange={(open) => !isSaving && setIsSaveOpen(open)}>
+      {/* 重命名配置对话框 */}
+      <Dialog open={isRenameOpen} onOpenChange={setIsRenameOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>保存配置</DialogTitle>
+            <DialogTitle>重命名配置</DialogTitle>
           </DialogHeader>
           <div className="space-y-1.5 py-1">
             <div className="space-y-1.5">
               <label className="text-[13px] font-medium" htmlFor="edit-config-name">配置名称</label>
               <Input
                 id="edit-config-name"
-                placeholder="例如: 我的配置"
-                value={configName}
-                disabled={isSaving}
-                onChange={(e) => setConfigName(e.target.value)}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    handleSaveConfig()
+                    handleConfirmRename()
                   }
                 }}
               />
             </div>
+            <p className="text-[11px] text-muted-foreground">重命名后点击「保存」写入配置。</p>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsSaveOpen(false)} disabled={isSaving}>
+            <Button variant="outline" onClick={() => setIsRenameOpen(false)}>
               取消
             </Button>
-            <Button onClick={handleSaveConfig} disabled={isSaving}>
-              {isSaving && <Loader2 className="animate-spin" />}
-              保存更改
-            </Button>
+            <Button onClick={handleConfirmRename}>确定</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
