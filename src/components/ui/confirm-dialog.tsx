@@ -78,7 +78,7 @@ function ConfirmDialogInner({
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         tabIndex={-1}
-        className="relative z-10 w-full max-w-sm animate-dialog-in rounded-lg border bg-card shadow-overlay focus:outline-none"
+        className="relative z-10 max-h-[calc(100dvh-2rem)] w-full max-w-sm animate-dialog-in overflow-y-auto rounded-lg border bg-card shadow-overlay focus:outline-none"
       >
         <div className="flex flex-col gap-1.5 p-5">
           <div className="flex items-start justify-between gap-2">

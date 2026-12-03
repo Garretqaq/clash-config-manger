@@ -83,8 +83,11 @@ export function ResizablePanel({
   )
 
   return (
-    <div className="relative" style={{ width }}>
-      {/* 拖拽手柄区域 */}
+    <div
+      className="relative w-full lg:w-[var(--panel-w)]"
+      style={{ "--panel-w": `${width}px` } as React.CSSProperties}
+    >
+      {/* 拖拽手柄区域（移动端面板整宽堆叠，不做拖拽） */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -94,8 +97,8 @@ export function ResizablePanel({
         aria-valuenow={width}
         tabIndex={0}
         className={cn(
-          "absolute -mr-2 bottom-0 right-0 top-0 z-10 w-4 cursor-col-resize",
-          "flex select-none items-center justify-center rounded-md transition-colors duration-200",
+          "absolute -mr-2 bottom-0 right-0 top-0 z-10 hidden w-4 cursor-col-resize lg:flex",
+          "select-none items-center justify-center rounded-md transition-colors duration-200",
           "focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/35",
           isHovered && !isResizing && "bg-accent",
           isResizing && "bg-primary/10"
@@ -115,7 +118,7 @@ export function ResizablePanel({
       </div>
 
       {/* 子内容 */}
-      <div className={cn("h-full pr-2", isResizing && "select-none")}>
+      <div className={cn("h-full pr-0 lg:pr-2", isResizing && "select-none")}>
         {children}
       </div>
     </div>

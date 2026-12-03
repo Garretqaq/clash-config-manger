@@ -151,7 +151,7 @@ export function GroupCard({
     <div
       ref={setNodeRef}
       className={cn(
-        "rounded-lg border bg-card transition-colors",
+        "min-w-0 rounded-lg border bg-card transition-colors",
         isOver && "border-primary/50 bg-primary/[0.03]"
       )}
     >

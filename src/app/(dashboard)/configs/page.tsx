@@ -777,7 +777,7 @@ export default function ConfigsPage() {
         </Button>
       </PageHeader>
 
-      <div className="flex gap-5">
+      <div className="flex flex-col gap-5 lg:flex-row">
         {/* 左侧：节点与代理集（支持拖回，可调整宽度） */}
         <ResizablePanel
           width={nodePoolWidth}

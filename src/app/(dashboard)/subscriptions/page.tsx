@@ -662,7 +662,7 @@ export default function SubscriptionsPage() {
 
             return (
               <div key={sub.id} className="p-4">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
                     <Rss className="h-3.5 w-3.5 text-muted-foreground" />
                   </span>
@@ -690,7 +690,7 @@ export default function SubscriptionsPage() {
                     </p>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:w-auto sm:justify-start">
                     {sub.lastSyncAt && (
                       <span className="mr-1 hidden text-[11px] text-muted-foreground lg:inline">
                         {formatDate(sub.lastSyncAt)}
@@ -849,7 +849,7 @@ export default function SubscriptionsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label className="text-[12px]">用户名（可选）</Label>
                   <Input
@@ -895,7 +895,7 @@ export default function SubscriptionsPage() {
 
       {/* 添加订阅对话框 */}
       <Dialog open={isAddOpen} onOpenChange={handleAddOpenChange}>
-        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>添加订阅</DialogTitle>
             <DialogDescription>
@@ -950,7 +950,7 @@ export default function SubscriptionsPage() {
               </TabsContent>
             </Tabs>
 
-            <div className="grid grid-cols-2 gap-3 rounded-md border bg-muted/20 p-3">
+            <div className="grid grid-cols-1 gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-[12px]">代理集下发模式</Label>
                 <Select
@@ -1073,7 +1073,7 @@ export default function SubscriptionsPage() {
           if (!open && !isSavingEdit && !isRotatingToken) setEditingSub(null)
         }}
       >
-        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>编辑订阅</DialogTitle>
             <DialogDescription>
@@ -1118,7 +1118,7 @@ export default function SubscriptionsPage() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 rounded-md border bg-muted/20 p-3">
+            <div className="grid grid-cols-1 gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-[12px]">代理集下发模式</Label>
                 <Select
@@ -1151,11 +1151,11 @@ export default function SubscriptionsPage() {
             {(editForm.proxyMode === "relay" || !editForm.url.trim()) && editForm.relayUrl && (
               <div className="space-y-1.5 rounded-md border bg-muted/25 p-3">
                 <Label className="text-[12px]">中转代理集链接（供客户端 proxy-providers 拉取）</Label>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Input
                     value={editForm.relayUrl}
                     readOnly
-                    className="h-8 font-mono text-[11px]"
+                    className="h-8 min-w-0 flex-1 font-mono text-[11px]"
                   />
                   <Button
                     type="button"

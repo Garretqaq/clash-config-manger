@@ -517,17 +517,17 @@ export default function RuleSetsPage() {
       />
 
       <Tabs defaultValue="providers">
-        <TabsList>
-          <TabsTrigger value="providers">
-            <Server className="h-3.5 w-3.5" />
+        <TabsList className="max-w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <TabsTrigger value="providers" className="px-2 text-[12px] sm:px-2.5 sm:text-[13px]">
+            <Server className="hidden h-3.5 w-3.5 sm:block" />
             规则集（{providers.length}）
           </TabsTrigger>
-          <TabsTrigger value="hosted">
-            <Link2 className="h-3.5 w-3.5" />
+          <TabsTrigger value="hosted" className="px-2 text-[12px] sm:px-2.5 sm:text-[13px]">
+            <Link2 className="hidden h-3.5 w-3.5 sm:block" />
             托管规则集（{hosted.length}）
           </TabsTrigger>
-          <TabsTrigger value="snippets">
-            <ListFilter className="h-3.5 w-3.5" />
+          <TabsTrigger value="snippets" className="px-2 text-[12px] sm:px-2.5 sm:text-[13px]">
+            <ListFilter className="hidden h-3.5 w-3.5 sm:block" />
             规则片段（{snippets.length}）
           </TabsTrigger>
         </TabsList>
@@ -737,7 +737,7 @@ export default function RuleSetsPage() {
                 onChange={(e) => setProviderForm((f) => ({ ...f, name: e.target.value }))}
               />
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <div className="space-y-1">
                 <label className="text-[12px] font-medium" htmlFor="rp-type">类型</label>
                 <select
@@ -831,8 +831,8 @@ export default function RuleSetsPage() {
             <DialogTitle>{hostedDialog.editingId ? "编辑托管规则集" : "新建托管规则集"}</DialogTitle>
           </DialogHeader>
           <div className="space-y-2.5">
-            <div className="grid grid-cols-3 gap-2">
-              <div className="col-span-1 space-y-1">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div className="col-span-full space-y-1 sm:col-span-1">
                 <label className="text-[12px] font-medium" htmlFor="hrs-name">名称</label>
                 <Input
                   id="hrs-name"

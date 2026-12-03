@@ -320,12 +320,12 @@ export default function SharesPage() {
                     />
                   </th>
                   <th className="px-3 py-2 text-label">标题</th>
-                  <th className="px-3 py-2 text-label">配置名称</th>
-                  <th className="px-3 py-2 text-label">类型</th>
+                  <th className="hidden px-3 py-2 text-label md:table-cell">配置名称</th>
+                  <th className="hidden px-3 py-2 text-label sm:table-cell">类型</th>
                   <th className="px-3 py-2 text-label">有效期</th>
-                  <th className="px-3 py-2 text-label text-right">浏览</th>
+                  <th className="hidden px-3 py-2 text-label text-right sm:table-cell">浏览</th>
                   <th className="px-3 py-2 text-label">状态</th>
-                  <th className="px-3 py-2 text-label">创建时间</th>
+                  <th className="hidden px-3 py-2 text-label lg:table-cell">创建时间</th>
                   <th className="px-3 py-2 text-label text-right">操作</th>
                 </tr>
               </thead>
@@ -345,10 +345,10 @@ export default function SharesPage() {
                     <td className="max-w-[220px] truncate px-3 py-2 text-[13px] font-medium text-foreground">
                       {link.title || <span className="text-muted-foreground">—</span>}
                     </td>
-                    <td className="max-w-[220px] truncate px-3 py-2 text-[13px] text-muted-foreground">
+                    <td className="hidden max-w-[220px] truncate px-3 py-2 text-[13px] text-muted-foreground md:table-cell">
                       {link.configName || "—"}
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="hidden px-3 py-2 sm:table-cell">
                       <Badge variant={link.isDynamic ? "default" : "outline"}>
                         {link.isDynamic ? "动态" : "静态"}
                       </Badge>
@@ -356,7 +356,7 @@ export default function SharesPage() {
                     <td className="whitespace-nowrap px-3 py-2 text-[12px] text-muted-foreground">
                       {formatExpiryDate(link.expiresAt)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono text-[12px] tabular-nums text-muted-foreground">
+                    <td className="hidden px-3 py-2 text-right font-mono text-[12px] tabular-nums text-muted-foreground sm:table-cell">
                       {link.views}
                     </td>
                     <td className="px-3 py-2">
@@ -364,7 +364,7 @@ export default function SharesPage() {
                         {link.status === "active" ? "有效" : "已过期"}
                       </Badge>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <td className="hidden whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-muted-foreground lg:table-cell">
                       {formatDate(link.createdAt) || "—"}
                     </td>
                     <td className="px-3 py-2">

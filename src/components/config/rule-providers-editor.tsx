@@ -83,7 +83,7 @@ function SortableProviderRow({
         <GripVertical className="h-3.5 w-3.5" />
       </button>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="truncate font-mono text-[12px] font-medium text-foreground">
             {item.name}
           </span>

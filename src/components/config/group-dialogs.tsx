@@ -169,8 +169,8 @@ function GroupMetaFields({
       </div>
 
       {type !== "select" && (
-        <div className="grid grid-cols-2 gap-2.5 rounded-md border bg-muted/25 p-3">
-          <div className="col-span-2 space-y-1">
+        <div className="grid grid-cols-1 gap-2.5 rounded-md border bg-muted/25 p-3 sm:grid-cols-2">
+          <div className="col-span-full space-y-1">
             <Label className="text-[12px]">测速 URL</Label>
             <Input
               value={url}
@@ -393,7 +393,7 @@ export function AddGroupDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+      <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>添加分组</DialogTitle>
           <DialogDescription>
@@ -551,7 +551,7 @@ export function EditGroupMetaDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+      <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>设置分组「{groupName}」</DialogTitle>
           <DialogDescription>

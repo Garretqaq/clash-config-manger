@@ -449,7 +449,7 @@ export default function TemplatesPage() {
               <Label htmlFor="template-content">YAML 配置</Label>
               <textarea
                 id="template-content"
-                className="h-[380px] w-full resize-none whitespace-pre rounded-md border bg-muted/30 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-ring/25"
+                className="h-[45vh] min-h-[200px] w-full resize-none whitespace-pre rounded-md border bg-muted/30 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-ring/25 sm:h-[380px]"
                 placeholder="输入 YAML 配置…"
                 value={formData.content}
                 onChange={(e) => setFormData((prev) => ({ ...prev, content: e.target.value }))}
@@ -468,7 +468,7 @@ export default function TemplatesPage() {
               <span className="text-[13px] text-foreground">设为默认模板</span>
             </label>
           </div>
-          <DialogFooter>
+          <DialogFooter className="sticky bottom-0 -mx-5 -mb-5 mt-1 rounded-b-lg border-t bg-card px-5 py-3">
             <Button variant="outline" onClick={() => handleEditorOpenChange(false)}>
               取消
             </Button>

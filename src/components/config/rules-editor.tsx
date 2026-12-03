@@ -172,7 +172,7 @@ export function RulesEditor({
         <ListFilter className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="text-[13px] font-semibold text-foreground">规则</span>
         <Badge variant="mono">{rules.length}</Badge>
-        <span className="ml-auto text-[11px] text-muted-foreground">按顺序匹配，最后一条为兜底</span>
+        <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">按顺序匹配，最后一条为兜底</span>
       </button>
       {expanded && (
         <CardContent className="px-4 pb-4">
@@ -303,7 +303,7 @@ function SortableRuleRow({
     <div
       ref={setNodeRef}
       style={style}
-      className={cn("flex items-center gap-1.5", isDragging && "opacity-50")}
+      className={cn("flex flex-wrap items-center gap-1.5", isDragging && "opacity-50")}
     >
       <button
         type="button"
@@ -320,7 +320,7 @@ function SortableRuleRow({
             type="button"
             variant="outline"
             size="sm"
-            className="w-32 shrink-0 justify-between px-2 font-mono text-[11px]"
+            className="w-28 shrink-0 justify-between px-2 font-mono text-[11px] sm:w-32"
           >
             <span className="truncate">{rule.type || "选择类型"}</span>
             <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
@@ -340,7 +340,7 @@ function SortableRuleRow({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <div className="flex-1 flex items-center gap-1 min-w-0">
+      <div className="order-last flex w-full min-w-0 items-center gap-1 sm:order-none sm:w-auto sm:flex-1">
         <Input
           className={cn(
             "h-8 flex-1 font-mono text-[11px]",
@@ -395,7 +395,7 @@ function SortableRuleRow({
             type="button"
             variant="outline"
             className={cn(
-              "w-32 shrink-0 justify-between px-2 font-mono text-[11px]",
+              "w-28 shrink-0 justify-between px-2 font-mono text-[11px] sm:w-32",
               isDanglingTarget && "border-destructive text-destructive"
             )}
             title={isDanglingTarget ? `目标分组 "${rule.target}" 不存在` : undefined}

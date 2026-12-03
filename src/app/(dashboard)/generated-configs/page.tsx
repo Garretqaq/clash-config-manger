@@ -269,7 +269,7 @@ export default function GeneratedConfigsPage() {
                 {config.content.slice(0, 150)}
               </pre>
 
-              <div className="flex items-center gap-1 border-t px-2.5 py-2">
+              <div className="flex flex-wrap items-center gap-1 border-t px-2.5 py-2">
                 <Button
                   variant="ghost"
                   size="sm"

@@ -466,8 +466,8 @@ export default function SetupPage() {
       {databaseType === "mysql" && (
         <>
           {/* 主机和端口 */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2 space-y-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="dbHost">主机地址</Label>
               <div className="relative">
                 <Server className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />

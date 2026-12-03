@@ -1649,7 +1649,7 @@ export default function NodesPage() {
 
       {/* 添加节点对话框 */}
       <Dialog open={isAddNodeOpen} onOpenChange={handleAddNodeOpenChange}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>添加节点</DialogTitle>
           </DialogHeader>
@@ -1667,8 +1667,8 @@ export default function NodesPage() {
                   onChange={(e) => setNewNode((prev) => ({ ...prev, name: e.target.value }))}
                 />
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div className={cn("space-y-1.5", newNode.type === "tailscale" && "col-span-3")}>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div className={cn("space-y-1.5", newNode.type === "tailscale" && "col-span-full")}>
                   <Label htmlFor="node-type">类型</Label>
                   <Select
                     value={newNode.type}
@@ -1845,7 +1845,7 @@ export default function NodesPage() {
 
       {/* 编辑节点对话框 */}
       <Dialog open={isEditNodeOpen} onOpenChange={handleEditNodeOpenChange}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>编辑节点</DialogTitle>
           </DialogHeader>
@@ -1863,8 +1863,8 @@ export default function NodesPage() {
                   onChange={(e) => setEditNode((prev) => ({ ...prev, name: e.target.value }))}
                 />
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div className={cn("space-y-1.5", editNode.type === "tailscale" && "col-span-3")}>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div className={cn("space-y-1.5", editNode.type === "tailscale" && "col-span-full")}>
                   <Label htmlFor="edit-node-type">类型</Label>
                   <Select
                     value={editNode.type}

@@ -665,7 +665,7 @@ export function DroppableNodePool({
     <Card
       ref={setNodeRef}
       className={cn(
-        "h-fit max-h-[calc(100vh-200px)] transition-all",
+        "h-fit max-h-[55vh] transition-all lg:max-h-[calc(100vh-200px)]",
         canDropBack && "ring-2 ring-primary border-primary bg-primary/5"
       )}
     >
@@ -676,7 +676,7 @@ export function DroppableNodePool({
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <ScrollArea className="h-[calc(100vh-280px)] pr-4">
+        <ScrollArea className="h-[45vh] pr-4 lg:h-[calc(100vh-280px)]">
           <div className="space-y-3">
             {subscriptions.length > 0 && (
               <div className="space-y-1.5">
