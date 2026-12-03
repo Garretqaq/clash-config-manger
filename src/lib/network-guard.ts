@@ -3,13 +3,18 @@ import net from 'node:net'
 import type https from 'node:https'
 import axios from 'axios'
 import { getSubscriptionProxy } from './config'
-import { createProxyAgent } from './proxy-agent'
+import { createProxyAgent, type ProxyTarget } from './proxy-agent'
 
 export interface SafeFetchOptions {
   timeoutMs?: number
   maxBytes?: number
   maxRedirects?: number
   headers?: Record<string, string>
+  /**
+   * 本次请求的出口代理：null 强制直连，undefined 用全局配置
+   * （订阅级配置通过它覆盖全局，见 subscription-fetch-proxy）
+   */
+  proxy?: ProxyTarget | null
 }
 
 export interface SafeResolvedTarget {
@@ -411,9 +416,20 @@ function sanitizePreview(raw: string): string {
 }
 
 /**
- * 按界面里配置的订阅拉取代理创建 agent（http / socks5），未启用时返回 null 走直连
+ * 按本次请求的代理覆盖项（或全局配置）创建 agent，返回 null 表示直连
  */
-function resolveProxyAgent(): https.Agent | null {
+function resolveProxyAgent(options: SafeFetchOptions): https.Agent | null {
+  if (options.proxy === null) return null
+  if (options.proxy) {
+    return createProxyAgent({
+      type: options.proxy.type,
+      host: options.proxy.host.trim(),
+      port: options.proxy.port,
+      username: options.proxy.username?.trim() || undefined,
+      password: options.proxy.password,
+    })
+  }
+
   const proxy = getSubscriptionProxy()
   if (!proxy) return null
   return createProxyAgent({
@@ -487,7 +503,7 @@ export async function safeFetchResponse(
       ? options.maxRedirects
       : DEFAULT_MAX_REDIRECTS
 
-  const proxyAgent = resolveProxyAgent()
+  const proxyAgent = resolveProxyAgent(options)
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => {

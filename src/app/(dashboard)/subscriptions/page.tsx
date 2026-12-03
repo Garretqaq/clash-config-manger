@@ -51,6 +51,12 @@ import {
   compileClashRegex,
 } from "@/lib/clash-proxy-providers"
 import { retryDeleteWithReferenceGuard } from "@/lib/reference-guard"
+import {
+  EMPTY_FETCH_PROXY,
+  FetchProxyFields,
+  toFetchProxyPayload,
+  toFetchProxyValue,
+} from "@/components/subscription/FetchProxyFields"
 
 interface SubscriptionGroup {
   id: string
@@ -109,6 +115,7 @@ export default function SubscriptionsPage() {
     namePrefix: "",
     filter: "",
     excludeFilter: DEFAULT_EXCLUDE_FILTER,
+    fetchProxy: { ...EMPTY_FETCH_PROXY },
   })
   const [yamlContent, setYamlContent] = useState("")
 
@@ -140,6 +147,7 @@ export default function SubscriptionsPage() {
     filter: "",
     excludeFilter: "",
     relayUrl: "",
+    fetchProxy: { ...EMPTY_FETCH_PROXY },
   })
 
   const fetchData = useCallback(async () => {
@@ -206,6 +214,7 @@ export default function SubscriptionsPage() {
         namePrefix: "",
         filter: "",
         excludeFilter: DEFAULT_EXCLUDE_FILTER,
+        fetchProxy: { ...EMPTY_FETCH_PROXY },
       })
       setYamlContent("")
     }
@@ -346,6 +355,7 @@ export default function SubscriptionsPage() {
         namePrefix: newSub.namePrefix,
         filter: newSub.filter.trim(),
         excludeFilter: newSub.excludeFilter.trim(),
+        fetchProxy: toFetchProxyPayload(newSub.fetchProxy),
       }
       if (addTab === "url") {
         payload.url = trimmedUrl
@@ -396,6 +406,7 @@ export default function SubscriptionsPage() {
       filter: sub.filter ?? "",
       excludeFilter: sub.excludeFilter ?? "",
       relayUrl: sub.relayUrl ?? "",
+      fetchProxy: toFetchProxyValue(sub.fetchProxy),
     })
   }
 
@@ -450,6 +461,7 @@ export default function SubscriptionsPage() {
           namePrefix: editForm.namePrefix,
           filter: editForm.filter.trim(),
           excludeFilter: editForm.excludeFilter.trim(),
+          fetchProxy: toFetchProxyPayload(editForm.fetchProxy),
         }),
       })
 
@@ -989,6 +1001,12 @@ export default function SubscriptionsPage() {
               </div>
             </div>
 
+            <FetchProxyFields
+              idPrefix="add-sub"
+              value={newSub.fetchProxy}
+              onChange={(value) => setNewSub((prev) => ({ ...prev, fetchProxy: value }))}
+            />
+
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label htmlFor="sub-prefix" className="text-[12px]">
@@ -1190,6 +1208,12 @@ export default function SubscriptionsPage() {
                 </div>
               </div>
             )}
+
+            <FetchProxyFields
+              idPrefix="edit-sub"
+              value={editForm.fetchProxy}
+              onChange={(value) => setEditForm((prev) => ({ ...prev, fetchProxy: value }))}
+            />
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">

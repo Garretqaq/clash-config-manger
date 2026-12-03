@@ -64,6 +64,7 @@ model Subscription {
   enabled       Boolean     @default(true)
   providerToken String?     @unique
   proxyMode     String      @default("direct")
+  fetchProxy    String?
   interval      Int         @default(3600)
   namePrefix    String      @default("")
   filter        String      @default("")

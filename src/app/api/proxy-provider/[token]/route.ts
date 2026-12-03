@@ -5,6 +5,7 @@ import { publicLimiter, getClientIp } from '@/lib/rate-limit'
 import { ClashParser } from '@/lib/clash-parser'
 import { ClashGenerator } from '@/lib/clash-generator'
 import { applyProxyFiltersAndPrefix } from '@/lib/clash-proxy-providers'
+import { parseFetchProxy, resolveFetchProxy } from '@/lib/subscription-fetch-proxy'
 import type { ClashProxyConfig } from '@/lib/types'
 
 export const runtime = 'nodejs'
@@ -118,6 +119,7 @@ export async function GET(
         namePrefix: true,
         filter: true,
         excludeFilter: true,
+        fetchProxy: true,
         updatedAt: true,
       },
     })
@@ -158,7 +160,9 @@ export async function GET(
     const trimmedUrl = subscription.url.trim()
     if (trimmedUrl) {
       try {
-        const fetched = await ClashParser.fetchFromUrlWithMeta(trimmedUrl)
+        const fetched = await ClashParser.fetchFromUrlWithMeta(trimmedUrl, {
+          proxy: resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
+        })
         upstreamUserinfo = sanitizeUserinfoHeader(fetched.subscriptionUserinfo)
         upstreamUpdateInterval = parsePositiveIntString(fetched.profileUpdateInterval)
         const validated = ClashParser.extractProxies(fetched.config).filter(

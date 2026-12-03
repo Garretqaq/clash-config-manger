@@ -78,6 +78,15 @@ export interface Subscription {
   filter?: string
   excludeFilter?: string
   relayUrl?: string
+  /** 拉取代理（服务端下发时已脱敏，不含密码） */
+  fetchProxy?: {
+    mode: 'inherit' | 'direct' | 'custom'
+    type: 'http' | 'socks5'
+    host: string
+    port: number
+    username: string
+    hasPassword: boolean
+  }
   nodes?: ProxyNode[]
   lastSyncAt?: Date | null
   createdAt: Date

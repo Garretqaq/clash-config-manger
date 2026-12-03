@@ -1,6 +1,7 @@
 import yaml from 'js-yaml'
 import type { ClashConfig, ClashProxyConfig } from './types'
 import { safeFetchResponse, UpstreamHttpError } from './network-guard'
+import type { ProxyTarget } from './proxy-agent'
 import { DEFAULT_SUBSCRIPTION_UA } from './clash-proxy-providers'
 
 // 可回退的 Clash 客户端 UA：部分服务商按 UA 白名单放行，
@@ -117,8 +118,13 @@ export class ClashParser {
    *
    * 固定使用 Clash 客户端 UA（可用环境变量 SUBSCRIPTION_USER_AGENT 覆盖），
    * 否则上游只会返回给通用客户端的 base64 订阅。
+   *
+   * options.proxy 为订阅级覆盖：null 强制直连，undefined 用全局代理配置。
    */
-  static async fetchFromUrlWithMeta(url: string): Promise<{
+  static async fetchFromUrlWithMeta(
+    url: string,
+    options: { proxy?: ProxyTarget | null } = {}
+  ): Promise<{
     config: ClashConfig
     subscriptionUserinfo?: string
     profileUpdateInterval?: string
@@ -133,6 +139,7 @@ export class ClashParser {
           timeoutMs: 15000,
           maxBytes: 10 * 1024 * 1024,
           maxRedirects: 5,
+          proxy: options.proxy,
           headers: {
             'User-Agent': userAgent,
             Accept: '*/*',
@@ -160,8 +167,11 @@ export class ClashParser {
   /**
    * 从 URL 获取并解析 Clash 配置
    */
-  static async fetchFromUrl(url: string): Promise<ClashConfig> {
-    const { config } = await this.fetchFromUrlWithMeta(url)
+  static async fetchFromUrl(
+    url: string,
+    options: { proxy?: ProxyTarget | null } = {}
+  ): Promise<ClashConfig> {
+    const { config } = await this.fetchFromUrlWithMeta(url, options)
     return config
   }
 

@@ -5,6 +5,13 @@ import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { ClashParser } from '@/lib/clash-parser'
 import {
+  parseFetchProxy,
+  resolveFetchProxy,
+  serializeFetchProxy,
+  toFetchProxyPayload,
+  validateFetchProxyInput,
+} from '@/lib/subscription-fetch-proxy'
+import {
   DEFAULT_PROVIDER_INTERVAL,
   applyProxyFiltersAndPrefix,
   compileClashRegex,
@@ -93,6 +100,7 @@ interface ParsedProviderOptions {
   namePrefix?: string
   filter?: string
   excludeFilter?: string
+  fetchProxy?: string
 }
 
 function validateProviderOptions(
@@ -179,6 +187,17 @@ function validateProviderOptions(
     value.excludeFilter = ''
   }
 
+  if (data.fetchProxy !== undefined) {
+    const result = validateFetchProxyInput(data.fetchProxy)
+    if (!result.ok) {
+      return { ok: false, error: result.error }
+    }
+    value.fetchProxy = serializeFetchProxy(result.value)
+  } else if (!partial) {
+    // 未提交时按「沿用全局配置」处理
+    value.fetchProxy = serializeFetchProxy(parseFetchProxy(null))
+  }
+
   return { ok: true, value }
 }
 
@@ -254,6 +273,7 @@ export async function GET(request: NextRequest) {
         filter: true,
         excludeFilter: true,
         lastSyncAt: true,
+        fetchProxy: true,
         _count: { select: { nodes: true } },
         groups: {
           select: { id: true, name: true, _count: { select: { nodes: true } } },
@@ -271,6 +291,7 @@ export async function GET(request: NextRequest) {
           ...sub,
           providerToken: token,
           relayUrl: buildRelayUrl(baseUrl, token),
+          fetchProxy: toFetchProxyPayload(parseFetchProxy(sub.fetchProxy)),
         }
       })
     )
@@ -327,6 +348,7 @@ export async function POST(request: NextRequest) {
     const namePrefix = optsResult.value.namePrefix ?? ''
     const filter = optsResult.value.filter ?? ''
     const excludeFilter = optsResult.value.excludeFilter ?? ''
+    const fetchProxy = optsResult.value.fetchProxy ?? serializeFetchProxy(parseFetchProxy(null))
 
     // 先在事务外解析并校验节点内容，避免失败时留下孤儿订阅与空分组
     let normalizedProxies: ReturnType<typeof ClashParser.normalizeProxy>[] = []
@@ -366,6 +388,7 @@ export async function POST(request: NextRequest) {
           namePrefix,
           filter,
           excludeFilter,
+          fetchProxy,
         },
       })
 
@@ -473,6 +496,7 @@ export async function PUT(request: NextRequest) {
           namePrefix: true,
           filter: true,
           excludeFilter: true,
+          fetchProxy: true,
         },
       })
 
@@ -484,7 +508,9 @@ export async function PUT(request: NextRequest) {
       let config
       try {
         if (subscription.url) {
-          config = await ClashParser.fetchFromUrl(subscription.url)
+          config = await ClashParser.fetchFromUrl(subscription.url, {
+            proxy: resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
+          })
         } else if (subscription.yamlContent) {
           config = ClashParser.parseContent(subscription.yamlContent)
         } else {
@@ -859,7 +885,7 @@ export async function PUT(request: NextRequest) {
 
     const existing = await prisma.subscription.findUnique({
       where: { id: subId },
-      select: { id: true, url: true, proxyMode: true, providerToken: true },
+      select: { id: true, url: true, proxyMode: true, providerToken: true, fetchProxy: true },
     })
     if (!existing) {
       return NextResponse.json({ error: '订阅不存在' }, { status: 404 })
@@ -872,6 +898,21 @@ export async function PUT(request: NextRequest) {
     }
 
     const nextToken = existing.providerToken || nanoid(32)
+
+    // 自定义代理密码不回传前端：前端留空时沿用已保存的密码，避免编辑时被清空
+    const incomingFetchProxy = optsResult.value.fetchProxy
+      ? parseFetchProxy(optsResult.value.fetchProxy)
+      : null
+    const previousFetchProxy = parseFetchProxy(existing.fetchProxy)
+    const nextFetchProxy =
+      incomingFetchProxy &&
+      incomingFetchProxy.mode === 'custom' &&
+      !incomingFetchProxy.password &&
+      previousFetchProxy.mode === 'custom' &&
+      previousFetchProxy.password
+        ? serializeFetchProxy({ ...incomingFetchProxy, password: previousFetchProxy.password })
+        : optsResult.value.fetchProxy
+
     const subscription = await prisma.subscription.update({
       where: { id: subId },
       data: {
@@ -885,6 +926,7 @@ export async function PUT(request: NextRequest) {
         ...(optsResult.value.excludeFilter !== undefined
           ? { excludeFilter: optsResult.value.excludeFilter }
           : {}),
+        ...(nextFetchProxy !== undefined ? { fetchProxy: nextFetchProxy } : {}),
         ...(!existing.providerToken ? { providerToken: nextToken } : {}),
       },
     })
@@ -899,6 +941,7 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({
       ...subscription,
       relayUrl: buildRelayUrl(baseUrl, nextToken),
+      fetchProxy: toFetchProxyPayload(parseFetchProxy(subscription.fetchProxy)),
       configsUpdated: resync.affected,
       configsFailed: resync.failures,
     })
