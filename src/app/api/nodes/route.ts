@@ -188,9 +188,9 @@ export async function GET(request: NextRequest) {
     // include subscription 会把订阅完整 yamlContent 复制进每个节点，网络传输爆炸。
     const nodes = await prisma.proxyNode.findMany({
       where,
-      orderBy: {
-        createdAt: 'desc',
-      },
+      // 加 id 次级排序：订阅同步是 createMany 批量写入，createdAt 可能相同，
+      // 没有次级排序时整组引用的展开顺序会与后端服务端查询不一致
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     })
 
     const nodesWithConfig = nodes.map((node) => ({

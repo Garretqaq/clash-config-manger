@@ -230,7 +230,7 @@ export default function EditConfigPage() {
         let missingGroupRefCount = 0
         let missingNodeGroupCount = 0
 
-        // 节点池分组 id → 名称与节点快照，用于把整体引用还原成可渲染的挂载项
+        // 节点池分组 id → 名称与节点快照，用于把整组引用还原成可渲染的挂载项
         const nodesByGroupId = new Map<string, ProxyNode[]>()
         for (const node of safeNodes) {
           if (!node.groupId) continue

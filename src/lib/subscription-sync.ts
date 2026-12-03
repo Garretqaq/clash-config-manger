@@ -1,29 +1,15 @@
 import { prisma } from './db'
-import { isNodeGroupRef, regenerateConfigContent, safeParseJsonObject, validateNodeMapping } from './config-build'
+import { regenerateConfigContent, safeParseJsonObject, validateNodeMapping } from './config-build'
+import { mappingReferencesGroups } from './node-group-references'
 import { getConfigRuleProviders } from './rule-provider-service'
-import type { NodeMappingItem } from './types'
 
 export interface NodeGroupResyncResult {
   affected: number
   failures: string[]
 }
 
-function mappingReferencesGroups(
-  nodeMapping: Record<string, NodeMappingItem[]>,
-  groupIds: Set<string>
-): boolean {
-  for (const items of Object.values(nodeMapping)) {
-    for (const item of items) {
-      if (typeof item !== 'string' && isNodeGroupRef(item) && groupIds.has(item.id)) {
-        return true
-      }
-    }
-  }
-  return false
-}
-
 /**
- * 上游节点变更后，重算所有「整体引用了这些分组」的配置 content。
+ * 上游节点变更后，重算所有整组引用了这些分组的配置 content。
  * 单份配置失败只记录，不阻断同步本身。
  */
 export async function regenerateConfigsReferencingGroups(
@@ -56,23 +42,4 @@ export async function regenerateConfigsReferencingGroups(
   }
 
   return { affected, failures }
-}
-
-/**
- * 统计有多少份配置整体引用了给定分组（删除前的预警查询）
- */
-export async function countConfigsReferencingGroups(groupIds: string[]): Promise<string[]> {
-  if (groupIds.length === 0) return []
-
-  const groupIdSet = new Set(groupIds)
-  const configs = await prisma.config.findMany({
-    select: { name: true, nodeMapping: true },
-  })
-
-  return configs
-    .filter((config) => {
-      const nodeMapping = validateNodeMapping(safeParseJsonObject(config.nodeMapping, {}))
-      return nodeMapping ? mappingReferencesGroups(nodeMapping, groupIdSet) : false
-    })
-    .map((config) => config.name)
 }

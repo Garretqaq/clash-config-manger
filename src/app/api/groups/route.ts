@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
-import { countConfigsReferencingGroups } from '@/lib/subscription-sync'
+import { findConfigsReferencingGroups } from '@/lib/node-group-references'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
@@ -171,13 +171,13 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: '缺少分组 ID' }, { status: 400 })
     }
 
-    // 删除前预警：分组可能被配置整体引用，删除会让那些挂载失效
+    // 删除前预警：分组可能被配置整组引用，删除会让那些引用失效
     if (!force) {
-      const referencedConfigs = await countConfigsReferencingGroups([id])
+      const referencedConfigs = await findConfigsReferencingGroups([id])
       if (referencedConfigs.length > 0) {
         return NextResponse.json(
           {
-            error: `有 ${referencedConfigs.length} 份配置整体引用了该分组，删除后这些挂载会失效`,
+            error: `有 ${referencedConfigs.length} 份配置整组引用了该分组，删除后这些引用会失效`,
             referencedConfigs,
           },
           { status: 409 }

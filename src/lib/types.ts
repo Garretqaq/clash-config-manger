@@ -57,17 +57,17 @@ export interface Subscription {
   updatedAt: Date
 }
 
-// 节点映射项:可以是节点ID、YAML 分组引用，或节点池分组的整体引用
+// 节点映射项:可以是节点ID、YAML 分组引用，或节点池分组的整组引用
 export type NodeMappingItem =
   | string                            // 节点ID
   | { type: 'group'; name: string }   // 分组引用（YAML proxy-group 嵌套）
-  | { type: 'nodeGroup'; id: string } // 节点池分组整体引用（展开为该分组的全部节点）
+  | { type: 'nodeGroup'; id: string } // 节点池分组整组引用（展开为该分组的全部节点）
 
 // 前端状态管理使用的增强类型（nodeGroup 携带展示所需的名称与节点快照）
 export type NodeMappingValue =
   | ProxyNode                        // 普通节点
   | { type: 'group'; name: string }  // 分组引用
-  | NodeGroupMount                   // 节点池分组整体引用
+  | NodeGroupMount                   // 节点池分组整组引用
 
 export interface NodeGroupMount {
   type: 'nodeGroup'

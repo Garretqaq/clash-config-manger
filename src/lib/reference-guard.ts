@@ -1,11 +1,20 @@
-import type { ConfirmOptions } from "@/components/ui/confirm-dialog"
+/**
+ * 与 confirm-dialog 的 ConfirmOptions 结构一致；不直接引入 UI 层的类型，避免 lib 反向依赖组件
+ */
+interface ReferenceConfirmOptions {
+  title: string
+  description: string
+  confirmText?: string
+  cancelText?: string
+  variant?: "default" | "destructive"
+}
 
 interface ReferenceConflictPayload {
   error?: string
   referencedConfigs?: string[]
 }
 
-type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>
+type ConfirmFn = (options: ReferenceConfirmOptions) => Promise<boolean>
 
 function formatReferencedConfigs(names: string[]): string {
   if (names.length === 0) return ""
@@ -15,7 +24,7 @@ function formatReferencedConfigs(names: string[]): string {
 }
 
 /**
- * 删除分组/订阅时的引用保护：服务端返回 409 表示仍有配置整体引用它。
+ * 删除分组/订阅时的引用保护：服务端返回 409 表示仍有配置整组引用它。
  * 此时提示受影响的配置名，用户确认后带 force=true 重试。
  *
  * 返回最终响应；用户在二次确认里取消时返回 null。
@@ -32,7 +41,7 @@ export async function retryDeleteWithReferenceGuard(params: {
   const payload = (await response.json().catch(() => null)) as ReferenceConflictPayload | null
   const forced = await confirm({
     title,
-    description: `${payload?.error ?? "删除后这些挂载会失效"}${formatReferencedConfigs(
+    description: `${payload?.error ?? "删除后这些引用会失效"}${formatReferencedConfigs(
       payload?.referencedConfigs ?? []
     )}`,
     confirmText: "仍然删除",

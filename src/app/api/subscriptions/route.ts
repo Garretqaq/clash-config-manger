@@ -2,10 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { ClashParser } from '@/lib/clash-parser'
-import {
-  countConfigsReferencingGroups,
-  regenerateConfigsReferencingGroups,
-} from '@/lib/subscription-sync'
+import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
+import { findConfigsReferencingGroups } from '@/lib/node-group-references'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
@@ -42,6 +40,15 @@ async function parseJsonBody(
   } catch {
     return { ok: false }
   }
+}
+
+/** 订阅名下的全部分组 ID（同步后的联动重生成与删除前预警都要用） */
+async function listSubscriptionGroupIds(subscriptionId: string): Promise<string[]> {
+  const groups = await prisma.group.findMany({
+    where: { subscriptionId },
+    select: { id: true },
+  })
+  return groups.map((group) => group.id)
 }
 
 function isValidHttpUrl(raw: string): boolean {
@@ -542,14 +549,10 @@ export async function PUT(request: NextRequest) {
         `[订阅同步] ${subscription.name}: 完成同步 (总计 ${normalizedProxies.length}, 新增 ${syncResult.stats.created}, 更新 ${syncResult.stats.updated}, 删除 ${syncResult.stats.deleted})`
       )
 
-      // 节点变更后，联动重算整体引用了本订阅分组的配置（失败不阻断同步本身）
+      // 节点变更后，联动重算整组引用了本订阅分组的配置（失败不阻断同步本身）
       let resync = { affected: 0, failures: [] as string[] }
       try {
-        const linkedGroups = await prisma.group.findMany({
-          where: { subscriptionId: subId },
-          select: { id: true },
-        })
-        resync = await regenerateConfigsReferencingGroups(linkedGroups.map((group) => group.id))
+        resync = await regenerateConfigsReferencingGroups(await listSubscriptionGroupIds(subId))
       } catch (error) {
         console.error(`[订阅同步] ${subscription.name}: 联动重生成配置失败`, error)
       }
@@ -619,17 +622,15 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 })
     }
 
-    // 删除前预警：本订阅的分组可能被配置整体引用，删除会让那些挂载失效
+    // 删除前预警：本订阅的分组可能被配置整组引用，删除会让那些引用失效
     if (!force) {
-      const groups = await prisma.group.findMany({
-        where: { subscriptionId: id },
-        select: { id: true },
-      })
-      const referencedConfigs = await countConfigsReferencingGroups(groups.map((group) => group.id))
+      const referencedConfigs = await findConfigsReferencingGroups(
+        await listSubscriptionGroupIds(id)
+      )
       if (referencedConfigs.length > 0) {
         return NextResponse.json(
           {
-            error: `有 ${referencedConfigs.length} 份配置整体引用了该订阅的分组，删除后这些挂载会失效`,
+            error: `有 ${referencedConfigs.length} 份配置整组引用了该订阅的分组，删除后这些引用会失效`,
             referencedConfigs,
           },
           { status: 409 }

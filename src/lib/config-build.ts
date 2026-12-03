@@ -72,7 +72,7 @@ export function validateNodeMapping(
   return result
 }
 
-/** 节点池分组的整体引用（展开后是该分组的全部节点） */
+/** 节点池分组的整组引用（展开后是该分组的全部节点） */
 export function isNodeGroupRef(
   item: NodeMappingItem
 ): item is { type: 'nodeGroup'; id: string } {
@@ -200,7 +200,7 @@ export function formatDuplicateNamesMessage(names: string[]): string {
 }
 
 /**
- * 按 nodeMapping（分组名 → 节点 ID / 子分组 / 节点池分组整体引用）从数据库加载节点并展开为生成器输入
+ * 按 nodeMapping（分组名 → 节点 ID / 子分组 / 节点池分组整组引用）从数据库加载节点并展开为生成器输入
  */
 export async function resolveProxies(
   nodeMapping: Record<string, NodeMappingItem[]>
@@ -239,7 +239,7 @@ export async function resolveProxies(
     ])
   )
 
-  // 去重所有被选中的节点 ID（含整体引用分组展开出的节点）
+  // 去重所有被选中的节点 ID（含整组引用分组展开出的节点）
   const allNodeIds = Array.from(
     new Set([
       ...explicitNodeIds,

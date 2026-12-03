@@ -166,7 +166,7 @@ export function SortableGroupNode({
   )
 }
 
-// ============== 整组挂载项（节点池分组整体引用） ==============
+// ============== 整组挂载项（节点池分组整组引用） ==============
 export function MountedGroupItem({
   mount,
   onRemove,
@@ -190,7 +190,7 @@ export function MountedGroupItem({
           type="button"
           onClick={() => setIsExpanded(!isExpanded)}
           className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          aria-label={isExpanded ? "折叠整体引用分组" : "展开整体引用分组"}
+          aria-label={isExpanded ? "折叠整组引用分组" : "展开整组引用分组"}
         >
           {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
         </button>
@@ -198,8 +198,8 @@ export function MountedGroupItem({
           type="button"
           onClick={onRemove}
           className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-          title="移除整体引用分组"
-          aria-label={`移除整体引用分组 ${mount.name}`}
+          title="移除整组引用分组"
+          aria-label={`移除整组引用分组 ${mount.name}`}
         >
           <Trash2 className="h-3 w-3" />
         </button>
@@ -303,7 +303,7 @@ export function DraggableGroupCard({
             />
           ))}
 
-          {/* 整组挂载优先显示（位于嵌套分组之后） */}
+          {/* 整组引用显示在嵌套分组之后 */}
           {mountedGroups.map((mount) => (
             <MountedGroupItem
               key={mount.id}
@@ -347,7 +347,7 @@ export function NodePoolGroup({
 }) {
   const [isExpanded, setIsExpanded] = useState(true)
 
-  // 只有真实分组能被整体挂载（"未分组"是伪分组）
+  // 只有真实分组能被整组引用（"未分组"是伪分组）
   const mount: NodeGroupMount | null =
     groupId && groupId !== "ungrouped"
       ? { type: "nodeGroup", id: groupId, name: groupName, nodes }

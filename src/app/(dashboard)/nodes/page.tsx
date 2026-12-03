@@ -853,7 +853,7 @@ export default function NodesPage() {
           response: initial,
           forceUrl: `/api/groups?id=${encodeURIComponent(id)}&force=true`,
           confirm,
-          title: "该分组仍被配置整体引用",
+          title: "该分组仍被配置整组引用",
         })
         if (!res) return
 
