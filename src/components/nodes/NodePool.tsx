@@ -1,21 +1,24 @@
 "use client"
 
 import { useDroppable } from "@dnd-kit/core"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo } from "react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Inbox, Wifi, Loader2, Trash2 } from "lucide-react"
-import type { ProxyNode } from "@/lib/types"
+import type { NodeTestResultInfo, ProxyNode } from "@/lib/types"
+import { summarizeNodeTestResults } from "@/lib/node-test-utils"
 import { NodeCard } from "./NodeCard"
 
 interface NodePoolProps {
   nodes: ProxyNode[]
+  totalCount?: number
   onDeleteNode?: (id: string) => void
   onBatchDelete?: (ids: string[]) => void
+  onBatchTest?: (ids: string[]) => void
   onEditNode?: (node: ProxyNode) => void
   onTestNodes?: (ids: string[]) => Promise<void> | void
-  connections?: Record<string, { connected: boolean; port: number }>
+  testResults?: Record<string, NodeTestResultInfo>
   testingNodes?: Set<string>
   selectionMode?: boolean
   selectedNodes?: Set<string>
@@ -25,11 +28,13 @@ interface NodePoolProps {
 
 export function NodePool({
   nodes,
+  totalCount,
   onDeleteNode,
   onBatchDelete,
+  onBatchTest,
   onEditNode,
   onTestNodes,
-  connections = {},
+  testResults = {},
   testingNodes = new Set(),
   selectionMode = false,
   selectedNodes = new Set(),
@@ -41,22 +46,19 @@ export function NodePool({
     data: { isPool: true },
   })
 
-  const [isBatchTesting, setIsBatchTesting] = useState(false)
-
   const isContainerTesting = useMemo(
-    () => isBatchTesting || nodes.some((n) => testingNodes.has(n.id)),
-    [isBatchTesting, nodes, testingNodes]
+    () => nodes.some((n) => testingNodes.has(n.id)),
+    [nodes, testingNodes]
   )
 
-  const handleBatchTest = useCallback(async () => {
-    if (!onTestNodes || nodes.length === 0) return
+  const summary = useMemo(
+    () => summarizeNodeTestResults(nodes, testResults),
+    [nodes, testResults]
+  )
 
-    setIsBatchTesting(true)
-    try {
-      await onTestNodes(nodes.map((n) => n.id))
-    } finally {
-      setIsBatchTesting(false)
-    }
+  const handleBatchTest = useCallback(() => {
+    if (!onTestNodes || nodes.length === 0) return
+    onTestNodes(nodes.map((n) => n.id))
   }, [nodes, onTestNodes])
 
   // 只统计属于节点池的已选节点
@@ -117,12 +119,24 @@ export function NodePool({
     }
   }
 
+  const handleBatchTestSelected = () => {
+    if (selectedIdsInPool.length === 0) return
+    const handler = onBatchTest ?? onTestNodes
+    handler?.(selectedIdsInPool)
+  }
+
   const handleSingleTest = useCallback(
     (id: string) => {
       onTestNodes?.([id])
     },
     [onTestNodes]
   )
+
+  const isFilteredEmpty = nodes.length === 0 && (totalCount ?? 0) > 0
+  const countBadgeText =
+    totalCount !== undefined && totalCount !== nodes.length
+      ? `${nodes.length}/${totalCount}`
+      : nodes.length
 
   return (
     <div
@@ -136,8 +150,19 @@ export function NodePool({
         <div className="flex items-center gap-2">
           <Inbox className="h-4 w-4 text-muted-foreground" />
           <h3 className="text-[13px] font-semibold text-foreground">节点池</h3>
-          <Badge variant="mono">{nodes.length}</Badge>
+          <Badge variant="mono">{countBadgeText}</Badge>
           <span className="text-[11px] text-muted-foreground">未分组的节点</span>
+          {(summary.connected > 0 || summary.failed > 0) && (
+            <span className="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground sm:inline-flex">
+              {summary.connected > 0 && (
+                <span className="text-success">{summary.connected} 正常</span>
+              )}
+              {summary.connected > 0 && summary.failed > 0 && <span>·</span>}
+              {summary.failed > 0 && (
+                <span className="text-destructive">{summary.failed} 失败</span>
+              )}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -151,6 +176,16 @@ export function NodePool({
               <span className="mr-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {selectedCount}/{nodes.length}
               </span>
+              {selectedCount > 0 && (onBatchTest || onTestNodes) && (
+                <button
+                  type="button"
+                  onClick={handleBatchTestSelected}
+                  className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent"
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  测试 {selectedCount}
+                </button>
+              )}
               {selectedCount > 0 && (
                 <button
                   type="button"
@@ -187,8 +222,14 @@ export function NodePool({
         {nodes.length === 0 ? (
           <div className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-md border border-dashed text-center">
             <Inbox className="h-4 w-4 text-muted-foreground/60" />
-            <p className="text-[13px] text-muted-foreground">暂无节点</p>
-            <p className="text-[11px] text-muted-foreground/70">添加订阅或手动添加节点后这里会显示</p>
+            <p className="text-[13px] text-muted-foreground">
+              {isFilteredEmpty ? "当前筛选条件下暂无节点" : "暂无节点"}
+            </p>
+            {!isFilteredEmpty && (
+              <p className="text-[11px] text-muted-foreground/70">
+                添加订阅或手动添加节点后这里会显示
+              </p>
+            )}
           </div>
         ) : (
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -198,8 +239,7 @@ export function NodePool({
                 node={node}
                 onDelete={selectionMode ? undefined : onDeleteNode}
                 onEdit={selectionMode ? undefined : onEditNode}
-                connected={connections[node.id]?.connected}
-                testPort={connections[node.id]?.port}
+                testResult={testResults[node.id]}
                 isTesting={testingNodes.has(node.id)}
                 onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
                 selectable={selectionMode}

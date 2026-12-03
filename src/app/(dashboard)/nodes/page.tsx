@@ -23,13 +23,48 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { showToast } from "@/components/ui/toast"
 import { PageLoading } from "@/components/ui/states"
-import { FolderPlus, Plus, ChevronDown, ChevronRight, Eye, Code, Wifi, Loader2, CheckSquare, Square } from "lucide-react"
-import type { ProxyNode, Group, ProxyType } from "@/lib/types"
+import {
+  FolderPlus,
+  Plus,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Code,
+  Wifi,
+  CheckSquare,
+  Square,
+  SlidersHorizontal,
+  StopCircle,
+  ArrowUpDown,
+  RefreshCw,
+  Trash2,
+} from "lucide-react"
+import type { ProxyNode, Group, ProxyType, NodeTestMode, NodeTestResultInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { retryDeleteWithReferenceGuard } from "@/lib/reference-guard"
+import {
+  DEFAULT_NODE_TEST_SETTINGS,
+  extractNodeTestResult,
+  loadNodeTestSettings,
+  normalizeStreamTestResult,
+  saveNodeTestSettings,
+  sortNodesByTestResult,
+  summarizeNodeTestResults,
+  type NodeTestSettings,
+} from "@/lib/node-test-utils"
 import yaml from "js-yaml"
 
 const NODE_TYPES: { value: ProxyType; label: string }[] = [
@@ -179,7 +214,8 @@ const OBJECT_MARKER = "__is_object__"
 const ARRAY_MARKER = "__is_array__"
 const NUMBER_MARKER = "__is_number__"
 const CORE_KEYS = new Set(["name", "type", "server", "port"])
-const TEST_BATCH_SIZE = 20
+const TEST_BATCH_SIZE = 500
+type TestStatusFilter = "all" | "connected" | "failed" | "unsupported" | "untested"
 
 function isMetaKey(key: string): boolean {
   return (
@@ -361,16 +397,39 @@ export default function NodesPage() {
   const [newGroupName, setNewGroupName] = useState("")
   const [newNode, setNewNode] = useState<NewNodeForm>(EMPTY_NODE_FORM)
   const [loading, setLoading] = useState(true)
-  const [connections, setConnections] = useState<Record<string, { connected: boolean; port: number }>>({})
+  const [testResults, setTestResults] = useState<Record<string, NodeTestResultInfo>>({})
   const [testingCounts, setTestingCounts] = useState<Map<string, number>>(new Map())
+  const [testSettings, setTestSettings] = useState<NodeTestSettings>(DEFAULT_NODE_TEST_SETTINGS)
+  const [statusFilter, setStatusFilter] = useState<TestStatusFilter>("all")
+  const [sortByLatency, setSortByLatency] = useState(false)
+  const [testProgress, setTestProgress] = useState<{ total: number; completed: number } | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set())
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
   const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null)
   const lastSelectedIdRef = useRef<string | null>(null)
+  const activeControllersRef = useRef<Set<AbortController>>(new Set())
+  const userAbortedControllersRef = useRef<WeakSet<AbortController>>(new WeakSet())
   const { confirm } = useConfirmDialog()
 
   const testingNodes = useMemo(() => new Set(testingCounts.keys()), [testingCounts])
+
+  useEffect(() => {
+    setTestSettings(loadNodeTestSettings())
+    const controllers = activeControllersRef.current
+    return () => {
+      controllers.forEach((c) => c.abort())
+      controllers.clear()
+    }
+  }, [])
+
+  const updateTestSettings = useCallback((patch: Partial<NodeTestSettings>) => {
+    setTestSettings((prev) => {
+      const next = { ...prev, ...patch }
+      saveNodeTestSettings(next)
+      return next
+    })
+  }, [])
 
   const { poolNodes, nodesByGroup } = useMemo(() => {
     const pool: ProxyNode[] = []
@@ -386,6 +445,44 @@ export default function NodesPage() {
     }
     return { poolNodes: pool, nodesByGroup: byGroup }
   }, [nodes])
+
+  const overallSummary = useMemo(
+    () => summarizeNodeTestResults(nodes, testResults),
+    [nodes, testResults]
+  )
+
+  const hasAnyResults =
+    overallSummary.connected > 0 || overallSummary.failed > 0 || overallSummary.unsupported > 0
+
+  const failedNodeIds = useMemo(
+    () => nodes.filter((n) => testResults[n.id]?.status === "failed").map((n) => n.id),
+    [nodes, testResults]
+  )
+
+  const transformNodes = useCallback(
+    (list: ProxyNode[]) => {
+      const filtered =
+        statusFilter === "all"
+          ? list
+          : list.filter((n) => {
+              const res = testResults[n.id]
+              if (statusFilter === "untested") return !res
+              return res?.status === statusFilter
+            })
+      return sortByLatency ? sortNodesByTestResult(filtered, testResults) : filtered
+    },
+    [statusFilter, sortByLatency, testResults]
+  )
+
+  const visiblePoolNodes = useMemo(() => transformNodes(poolNodes), [poolNodes, transformNodes])
+
+  const visibleNodesByGroup = useMemo(() => {
+    const map = new Map<string, ProxyNode[]>()
+    for (const group of groups) {
+      map.set(group.id, transformNodes(nodesByGroup.get(group.id) || []))
+    }
+    return map
+  }, [groups, nodesByGroup, transformNodes])
 
   const fetchData = useCallback(async () => {
     try {
@@ -412,6 +509,14 @@ export default function NodesPage() {
 
       setNodes(nodesData)
       setGroups(groupsData)
+      const hydratedResults: Record<string, NodeTestResultInfo> = {}
+      for (const node of nodesData as ProxyNode[]) {
+        const extracted = extractNodeTestResult(node)
+        if (extracted) {
+          hydratedResults[node.id] = extracted
+        }
+      }
+      setTestResults(hydratedResults)
     } catch (error) {
       console.error("获取数据失败:", error)
       showToast({
@@ -776,6 +881,17 @@ export default function NodesPage() {
             : n
         )
       )
+      setTestResults((prev) => {
+        const next = { ...prev }
+        if (updatedNode && typeof updatedNode.id === "string") {
+          const extracted = extractNodeTestResult(updatedNode as ProxyNode)
+          if (extracted) next[updatedNode.id] = extracted
+          else delete next[updatedNode.id]
+        } else {
+          delete next[editingNode.id]
+        }
+        return next
+      })
 
       handleEditNodeOpenChange(false)
       showToast({ title: "更新成功", description: `节点 "${trimmedName}" 已更新`, variant: "success" })
@@ -901,6 +1017,11 @@ export default function NodesPage() {
 
         const deleteSet = new Set(idsToDelete)
         setNodes((prev) => prev.filter((n) => !deleteSet.has(n.id)))
+        setTestResults((prev) => {
+          const next = { ...prev }
+          idsToDelete.forEach((id) => delete next[id])
+          return next
+        })
         setSelectedNodes((prev) => {
           const next = new Set(prev)
           idsToDelete.forEach((id) => next.delete(id))
@@ -951,90 +1072,236 @@ export default function NodesPage() {
     setLastSelectedId(null)
   }
 
-  const handleTestNodes = useCallback(async (nodeIds: string[]) => {
-    if (nodeIds.length === 0) return
+  const handleStopTest = useCallback(() => {
+    activeControllersRef.current.forEach((controller) => {
+      userAbortedControllersRef.current.add(controller)
+      controller.abort()
+    })
+  }, [])
 
-    const uniqueIds = Array.from(new Set(nodeIds))
-    const remainingIds = new Set(uniqueIds)
+  const handleTestNodes = useCallback(
+    async (nodeIds: string[]) => {
+      if (nodeIds.length === 0) return
 
-    const adjustTestingCounts = (ids: string[], delta: number) => {
-      setTestingCounts((prev) => {
-        const next = new Map(prev)
-        for (const id of ids) {
-          const updated = (next.get(id) || 0) + delta
-          if (updated <= 0) next.delete(id)
-          else next.set(id, updated)
-        }
-        return next
-      })
-    }
+      const uniqueIds = Array.from(new Set(nodeIds))
+      const remainingIds = new Set(uniqueIds)
+      const controller = new AbortController()
+      activeControllersRef.current.add(controller)
 
-    adjustTestingCounts(uniqueIds, 1)
-
-    let totalSuccess = 0
-    let totalTested = 0
-
-    try {
-      for (let i = 0; i < uniqueIds.length; i += TEST_BATCH_SIZE) {
-        const batchIds = uniqueIds.slice(i, i + TEST_BATCH_SIZE)
-        try {
-          const res = await fetch("/api/nodes/test", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              nodeIds: batchIds,
-              options: { concurrency: 5, timeout: 3000 },
-            }),
-          })
-
-          if (!res.ok) {
-            throw new Error(await readErrorMessage(res, "测试失败"))
+      const adjustTestingCounts = (ids: string[], delta: number) => {
+        if (ids.length === 0) return
+        setTestingCounts((prev) => {
+          const next = new Map(prev)
+          for (const id of ids) {
+            const updated = (next.get(id) || 0) + delta
+            if (updated <= 0) next.delete(id)
+            else next.set(id, updated)
           }
+          return next
+        })
+      }
 
-          const data = await res.json()
-          const results: Array<{ nodeId: string; connected: boolean; port: number }> = Array.isArray(data?.results)
-            ? data.results
-            : []
+      adjustTestingCounts(uniqueIds, 1)
+      setTestProgress((prev) => ({
+        total: (prev?.total ?? 0) + uniqueIds.length,
+        completed: prev?.completed ?? 0,
+      }))
 
-          setConnections((prev) => {
-            const updated = { ...prev }
-            for (const result of results) {
-              if (result && typeof result.nodeId === "string") {
-                updated[result.nodeId] = {
-                  connected: Boolean(result.connected),
-                  port: typeof result.port === "number" ? result.port : 0,
+      let totalSuccess = 0
+      let totalFailed = 0
+      let totalUnsupported = 0
+      let totalCompleted = 0
+      let lastSingleError: string | null = null
+
+      try {
+        for (let i = 0; i < uniqueIds.length; i += TEST_BATCH_SIZE) {
+          if (controller.signal.aborted) break
+          const batchIds = uniqueIds.slice(i, i + TEST_BATCH_SIZE)
+
+          try {
+            const res = await fetch("/api/nodes/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                nodeIds: batchIds,
+                options: {
+                  concurrency: testSettings.concurrency,
+                  timeout: testSettings.timeout,
+                  mode: testSettings.mode,
+                  stream: true,
+                  persist: true,
+                },
+              }),
+            })
+
+            if (!res.ok) {
+              throw new Error(await readErrorMessage(res, "测试失败"))
+            }
+
+            const contentType = res.headers.get("content-type") || ""
+            if (contentType.includes("application/x-ndjson") && res.body) {
+              const reader = res.body.getReader()
+              const decoder = new TextDecoder()
+              let buffer = ""
+
+              const processEventLine = (line: string) => {
+                const trimmed = line.trim()
+                if (!trimmed) return
+                let event: Record<string, unknown>
+                try {
+                  event = JSON.parse(trimmed) as Record<string, unknown>
+                } catch {
+                  return
+                }
+                if (event.type === "result") {
+                  const normalized = normalizeStreamTestResult(event.result)
+                  if (!normalized) return
+                  const { nodeId, info } = normalized
+                  if (info.error === "测试已取消") return
+
+                  if (remainingIds.has(nodeId)) {
+                    remainingIds.delete(nodeId)
+                    adjustTestingCounts([nodeId], -1)
+                  }
+                  setTestResults((prev) => ({ ...prev, [nodeId]: info }))
+                  setTestProgress((prev) =>
+                    prev
+                      ? { ...prev, completed: Math.min(prev.total, prev.completed + 1) }
+                      : null
+                  )
+                  if (info.status === "connected") totalSuccess += 1
+                  else if (info.status === "unsupported") totalUnsupported += 1
+                  else totalFailed += 1
+                  if (info.status !== "connected" && info.error) {
+                    lastSingleError = info.error
+                  }
+                  totalCompleted += 1
+                } else if (event.type === "error" && typeof event.error === "string") {
+                  throw new Error(event.error)
                 }
               }
-            }
-            return updated
-          })
 
-          totalSuccess += results.filter((r) => r.connected).length
-          totalTested += results.length
-        } finally {
-          batchIds.forEach((id) => remainingIds.delete(id))
-          adjustTestingCounts(batchIds, -1)
+              while (true) {
+                const { done, value } = await reader.read()
+                if (done) break
+                buffer += decoder.decode(value, { stream: true })
+                const lines = buffer.split("\n")
+                buffer = lines.pop() ?? ""
+                for (const line of lines) {
+                  processEventLine(line)
+                }
+              }
+              buffer += decoder.decode()
+              if (buffer.trim()) {
+                processEventLine(buffer)
+              }
+            } else {
+              const data = await res.json()
+              const rawResults: unknown[] = Array.isArray(data?.results) ? data.results : []
+              const updates: Record<string, NodeTestResultInfo> = {}
+              for (const raw of rawResults) {
+                const normalized = normalizeStreamTestResult(raw)
+                if (!normalized || normalized.info.error === "测试已取消") continue
+                updates[normalized.nodeId] = normalized.info
+                if (normalized.info.status === "connected") totalSuccess += 1
+                else if (normalized.info.status === "unsupported") totalUnsupported += 1
+                else totalFailed += 1
+                if (normalized.info.status !== "connected" && normalized.info.error) {
+                  lastSingleError = normalized.info.error
+                }
+                totalCompleted += 1
+              }
+              setTestResults((prev) => ({ ...prev, ...updates }))
+            }
+          } finally {
+            const finishedInBatch = batchIds.filter((id) => remainingIds.has(id))
+            finishedInBatch.forEach((id) => remainingIds.delete(id))
+            adjustTestingCounts(finishedInBatch, -1)
+          }
+        }
+
+        if (userAbortedControllersRef.current.has(controller)) {
+          showToast({
+            title: "已停止测试",
+            description: `已完成 ${totalCompleted} 个节点，其中 ${totalSuccess} 个正常`,
+          })
+          return
+        }
+
+        if (uniqueIds.length === 1 && totalCompleted === 1) {
+          const onlyNode = nodes.find((n) => n.id === uniqueIds[0])
+          const label = onlyNode?.name || "节点"
+          if (totalSuccess === 1) {
+            showToast({ title: "测试通过", description: `${label} 连通正常`, variant: "success" })
+          } else if (totalUnsupported === 1) {
+            showToast({
+              title: "暂不支持直连测试",
+              description: lastSingleError || label,
+            })
+          } else {
+            showToast({
+              title: "连接失败",
+              description: lastSingleError ? `${label}：${lastSingleError}` : label,
+              variant: "destructive",
+            })
+          }
+          return
+        }
+
+        const summaryParts = [`正常 ${totalSuccess}`]
+        if (totalFailed > 0) summaryParts.push(`失败 ${totalFailed}`)
+        if (totalUnsupported > 0) summaryParts.push(`不支持 ${totalUnsupported}`)
+
+        showToast({
+          title: "测试完成",
+          description:
+            totalFailed === 0 && totalUnsupported === 0
+              ? `${totalSuccess}/${totalCompleted} 个节点连通`
+              : `${summaryParts.join(" · ")}（共 ${totalCompleted} 个）`,
+          variant: totalCompleted > 0 && totalSuccess === totalCompleted ? "success" : "default",
+        })
+      } catch (error) {
+        if (userAbortedControllersRef.current.has(controller) || controller.signal.aborted) {
+          showToast({
+            title: "已停止测试",
+            description: `已完成 ${totalCompleted} 个节点，其中 ${totalSuccess} 个正常`,
+          })
+          return
+        }
+        console.error("测试失败:", error)
+        showToast({
+          title: "测试失败",
+          description: error instanceof Error ? error.message : "请稍后重试",
+          variant: "destructive",
+        })
+      } finally {
+        activeControllersRef.current.delete(controller)
+        if (remainingIds.size > 0) {
+          adjustTestingCounts(Array.from(remainingIds), -1)
+        }
+        if (activeControllersRef.current.size === 0) {
+          setTestProgress(null)
         }
       }
+    },
+    [nodes, testSettings]
+  )
 
-      showToast({
-        title: "测试完成",
-        description: `${totalSuccess}/${totalTested} 个节点连通`,
-        variant: totalTested > 0 && totalSuccess === totalTested ? "success" : "default",
-      })
-    } catch (error) {
-      console.error("测试失败:", error)
-      showToast({
-        title: "测试失败",
-        description: error instanceof Error ? error.message : "请稍后重试",
-        variant: "destructive",
-      })
-    } finally {
-      if (remainingIds.size > 0) {
-        adjustTestingCounts(Array.from(remainingIds), -1)
-      }
+  const handleSelectFailedNodes = useCallback(() => {
+    if (failedNodeIds.length === 0) return
+    setSelectionMode(true)
+    setSelectedNodes(new Set(failedNodeIds))
+    lastSelectedIdRef.current = null
+    setLastSelectedId(null)
+    if (statusFilter !== "all" && statusFilter !== "failed") {
+      setStatusFilter("all")
     }
-  }, [])
+    showToast({
+      title: `已选中 ${failedNodeIds.length} 个失败节点`,
+      description: "核对后可点击「删除所选」或「测试所选」",
+    })
+  }, [failedNodeIds, statusFilter])
 
   const updateParam = (key: string, value: string) => {
     setNewNode((prev) => ({
@@ -1052,97 +1319,303 @@ export default function NodesPage() {
 
   const advancedParams = NODE_TYPE_PARAMS[newNode.type] || []
   const editAdvancedParams = NODE_TYPE_PARAMS[editNode.type] || []
+  const isTestingAny = testingNodes.size > 0
+  const progressPercent =
+    testProgress && testProgress.total > 0
+      ? Math.min(100, Math.round((testProgress.completed / testProgress.total) * 100))
+      : 0
+
+  const statusFilterOptions: { key: TestStatusFilter; label: string; count: number }[] = [
+    { key: "all", label: "全部", count: overallSummary.total },
+    { key: "connected", label: "正常", count: overallSummary.connected },
+    { key: "failed", label: "失败", count: overallSummary.failed },
+    ...(overallSummary.unsupported > 0 || statusFilter === "unsupported"
+      ? [{ key: "unsupported" as const, label: "不支持", count: overallSummary.unsupported }]
+      : []),
+    ...(overallSummary.untested > 0 || statusFilter === "untested"
+      ? [{ key: "untested" as const, label: "未测", count: overallSummary.untested }]
+      : []),
+  ]
 
   if (loading) {
     return <PageLoading />
   }
 
   return (
-    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
-      <PageHeader
-        title="节点管理"
-        description={selectionMode ? "选择节点进行批量操作" : "管理代理节点，拖拽节点到分组中"}
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          {selectionMode ? (
-            <Button variant="outline" size="sm" onClick={toggleSelectionMode}>
-              <Square />
-              取消选择
-            </Button>
-          ) : (
-            <>
-              <Button size="sm" onClick={() => setIsAddNodeOpen(true)}>
-                <Plus />
-                添加节点
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => setIsAddGroupOpen(true)}>
-                <FolderPlus />
-                新建分组
-              </Button>
-              {nodes.length > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleTestNodes(nodes.map((n) => n.id))}
-                  disabled={testingNodes.size > 0}
-                >
-                  {testingNodes.size > 0 ? <Loader2 className="animate-spin" /> : <Wifi />}
-                  测试连通
+    <TooltipProvider delayDuration={200}>
+      <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
+        <PageHeader
+          title="节点管理"
+          description={selectionMode ? "选择节点进行批量操作" : "管理代理节点，拖拽节点到分组中"}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {selectionMode ? (
+              <>
+                {selectedNodes.size > 0 && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleTestNodes(Array.from(selectedNodes))}
+                      disabled={isTestingAny}
+                    >
+                      <Wifi />
+                      测试所选 ({selectedNodes.size})
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => handleBatchDeleteNodes(Array.from(selectedNodes))}
+                    >
+                      <Trash2 />
+                      删除所选 ({selectedNodes.size})
+                    </Button>
+                  </>
+                )}
+                <Button variant="outline" size="sm" onClick={toggleSelectionMode}>
+                  <Square />
+                  取消选择
                 </Button>
-              )}
-              {nodes.length > 0 && (
-                <Button variant="ghost" size="sm" onClick={toggleSelectionMode}>
-                  <CheckSquare />
-                  选择
+              </>
+            ) : (
+              <>
+                <Button size="sm" onClick={() => setIsAddNodeOpen(true)}>
+                  <Plus />
+                  添加节点
                 </Button>
+                <Button variant="outline" size="sm" onClick={() => setIsAddGroupOpen(true)}>
+                  <FolderPlus />
+                  新建分组
+                </Button>
+                {nodes.length > 0 && (
+                  <div className="flex items-center gap-1">
+                    {isTestingAny ? (
+                      <Button variant="outline" size="sm" onClick={handleStopTest}>
+                        <StopCircle className="text-destructive" />
+                        停止测试
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleTestNodes(nodes.map((n) => n.id))}
+                      >
+                        <Wifi />
+                        测试连通
+                      </Button>
+                    )}
+
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-8 w-8"
+                          aria-label="测试设置"
+                          title="测试设置"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-52">
+                        <DropdownMenuLabel>探测方式</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={testSettings.mode}
+                          onValueChange={(value) =>
+                            updateTestSettings({ mode: value as NodeTestMode })
+                          }
+                        >
+                          <DropdownMenuRadioItem value="smart">
+                            智能探测 (TCP/TLS/QUIC)
+                          </DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="tcp">仅 TCP 握手</DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel>超时时间</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={String(testSettings.timeout)}
+                          onValueChange={(value) =>
+                            updateTestSettings({ timeout: Number(value) })
+                          }
+                        >
+                          <DropdownMenuRadioItem value="2000">2 秒</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="3000">3 秒（默认）</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="5000">5 秒</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="8000">8 秒</DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel>并发数</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={String(testSettings.concurrency)}
+                          onValueChange={(value) =>
+                            updateTestSettings({ concurrency: Number(value) })
+                          }
+                        >
+                          <DropdownMenuRadioItem value="5">5 并发</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="10">10 并发（默认）</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="15">15 并发</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="20">20 并发</DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                )}
+                {nodes.length > 0 && (
+                  <Button variant="ghost" size="sm" onClick={toggleSelectionMode}>
+                    <CheckSquare />
+                    选择
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </PageHeader>
+
+        <div className="space-y-3">
+          {nodes.length > 0 && (isTestingAny || hasAnyResults) && (
+            <div className="space-y-2 rounded-lg border bg-card px-3.5 py-2.5">
+              {testProgress && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="font-mono tabular-nums text-foreground">
+                      测试中 {testProgress.completed}/{testProgress.total} ({progressPercent}%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleStopTest}
+                      className="text-[12px] font-medium text-destructive hover:underline"
+                    >
+                      停止
+                    </button>
+                  </div>
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full bg-primary transition-all duration-200"
+                      style={{ width: `${progressPercent}%` }}
+                    />
+                  </div>
+                </div>
               )}
-            </>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {statusFilterOptions.map((item) => {
+                    const active = statusFilter === item.key
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setStatusFilter(item.key)}
+                        className={cn(
+                          "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors",
+                          active
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
+                        )}
+                      >
+                        <span>{item.label}</span>
+                        <span
+                          className={cn(
+                            "font-mono text-[11px] tabular-nums",
+                            active ? "text-primary-foreground/85" : "text-muted-foreground"
+                          )}
+                        >
+                          {item.count}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSortByLatency((prev) => !prev)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[12px] font-medium transition-colors",
+                      sortByLatency
+                        ? "border-primary/40 bg-primary/10 text-primary"
+                        : "border-input text-foreground hover:border-foreground/20 hover:bg-accent"
+                    )}
+                  >
+                    <ArrowUpDown className="h-3.5 w-3.5" />
+                    {sortByLatency ? "延迟优先" : "默认顺序"}
+                  </button>
+
+                  {failedNodeIds.length > 0 && !isTestingAny && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleTestNodes(failedNodeIds)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        重测失败 ({failedNodeIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSelectFailedNodes}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-destructive/30 bg-destructive/5 px-2 text-[12px] font-medium text-destructive transition-colors hover:bg-destructive/10"
+                      >
+                        <CheckSquare className="h-3.5 w-3.5" />
+                        选中失效 ({failedNodeIds.length})
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
           )}
+
+          <NodePool
+            nodes={visiblePoolNodes}
+            totalCount={poolNodes.length}
+            onDeleteNode={handleDeleteNode}
+            onBatchDelete={handleBatchDeleteNodes}
+            onBatchTest={handleTestNodes}
+            onEditNode={handleOpenEditNode}
+            onTestNodes={handleTestNodes}
+            testResults={testResults}
+            testingNodes={testingNodes}
+            selectionMode={selectionMode}
+            selectedNodes={selectedNodes}
+            lastSelectedId={lastSelectedId}
+            onSelectionChange={handleSelectionChange}
+          />
+
+          <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+            {groups.map((group) => {
+              const rawGroupNodes = nodesByGroup.get(group.id) || []
+              const visibleGroupNodes = visibleNodesByGroup.get(group.id) || []
+              return (
+                <GroupCard
+                  key={group.id}
+                  group={group}
+                  nodes={visibleGroupNodes}
+                  totalCount={rawGroupNodes.length}
+                  onDeleteGroup={handleDeleteGroup}
+                  onSyncGroup={handleSyncGroup}
+                  isSyncingGroup={syncingGroupId === group.id}
+                  onDeleteNode={handleDeleteNode}
+                  onBatchDelete={handleBatchDeleteNodes}
+                  onBatchTest={handleTestNodes}
+                  onEditNode={handleOpenEditNode}
+                  onTestNodes={handleTestNodes}
+                  testResults={testResults}
+                  testingNodes={testingNodes}
+                  selectionMode={selectionMode}
+                  selectedNodes={selectedNodes}
+                  lastSelectedId={lastSelectedId}
+                  onSelectionChange={handleSelectionChange}
+                />
+              )
+            })}
+          </div>
         </div>
-      </PageHeader>
 
-      <div className="space-y-3">
-        <NodePool
-          nodes={poolNodes}
-          onDeleteNode={handleDeleteNode}
-          onBatchDelete={handleBatchDeleteNodes}
-          onEditNode={handleOpenEditNode}
-          onTestNodes={handleTestNodes}
-          connections={connections}
-          testingNodes={testingNodes}
-          selectionMode={selectionMode}
-          selectedNodes={selectedNodes}
-          lastSelectedId={lastSelectedId}
-          onSelectionChange={handleSelectionChange}
-        />
-
-        <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
-          {groups.map((group) => (
-            <GroupCard
-              key={group.id}
-              group={group}
-              nodes={nodesByGroup.get(group.id) || []}
-              onDeleteGroup={handleDeleteGroup}
-              onSyncGroup={handleSyncGroup}
-              isSyncingGroup={syncingGroupId === group.id}
-              onDeleteNode={handleDeleteNode}
-              onBatchDelete={handleBatchDeleteNodes}
-              onEditNode={handleOpenEditNode}
-              onTestNodes={handleTestNodes}
-              connections={connections}
-              testingNodes={testingNodes}
-              selectionMode={selectionMode}
-              selectedNodes={selectedNodes}
-              lastSelectedId={lastSelectedId}
-              onSelectionChange={handleSelectionChange}
-            />
-          ))}
-        </div>
-      </div>
-
-      <DragOverlay>
-        {activeNode && <NodeCard node={activeNode} />}
-      </DragOverlay>
+        <DragOverlay>
+          {activeNode && <NodeCard node={activeNode} />}
+        </DragOverlay>
 
       {/* 新建分组对话框 */}
       <Dialog open={isAddGroupOpen} onOpenChange={handleAddGroupOpenChange}>
@@ -1566,6 +2039,7 @@ export default function NodesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </DndContext>
+      </DndContext>
+    </TooltipProvider>
   )
 }

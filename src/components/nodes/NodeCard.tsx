@@ -6,6 +6,7 @@ import { CSS } from "@dnd-kit/utilities"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   GripVertical,
   Trash2,
@@ -13,15 +14,21 @@ import {
   WifiOff,
   Loader2,
   Pencil,
+  MinusCircle,
 } from "lucide-react"
-import type { ProxyNode } from "@/lib/types"
+import type { NodeTestResultInfo, ProxyNode } from "@/lib/types"
+import {
+  formatRelativeTestTime,
+  getLatencyTone,
+  getMethodLabel,
+  getShortErrorLabel,
+} from "@/lib/node-test-utils"
 
 interface NodeCardProps {
   node: ProxyNode
   onDelete?: (id: string) => void
   onEdit?: (node: ProxyNode) => void
-  connected?: boolean | null
-  testPort?: number
+  testResult?: NodeTestResultInfo | null
   isTesting?: boolean
   onTest?: (id: string) => void
   selectable?: boolean
@@ -51,8 +58,7 @@ export const NodeCard = memo(function NodeCard({
   node,
   onDelete,
   onEdit,
-  connected,
-  testPort,
+  testResult,
   isTesting = false,
   onTest,
   selectable = false,
@@ -69,16 +75,8 @@ export const NodeCard = memo(function NodeCard({
     transform: CSS.Translate.toString(transform),
   }
 
-  // 确定显示状态
-  let status: "connected" | "disconnected" | "testing" | null = null
-  if (isTesting) {
-    status = "testing"
-  } else if (connected !== undefined && connected !== null) {
-    status = connected ? "connected" : "disconnected"
-  }
-
   // 显示的端口号与节点地址（兼容 Tailscale 无 host/port 场景）
-  const displayPort = testPort || node.port
+  const displayPort = testResult?.port || node.port
   const tailscaleHostname =
     typeof node.config?.hostname === "string" && node.config.hostname.trim()
       ? node.config.hostname.trim()
@@ -94,6 +92,71 @@ export const NodeCard = memo(function NodeCard({
       : displayPort > 0
         ? `:${displayPort}`
         : "—"
+
+  const relativeTime = formatRelativeTestTime(testResult?.testedAt)
+  const methodLabel = getMethodLabel(testResult?.method)
+  const latencyTone = getLatencyTone(testResult?.latency)
+
+  const renderStatusBadge = () => {
+    if (isTesting) {
+      return (
+        <span className="flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          测试中
+        </span>
+      )
+    }
+
+    if (!testResult) return null
+
+    const badgeElement =
+      testResult.status === "connected" ? (
+        <span
+          className={cn(
+            "flex shrink-0 cursor-default items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums",
+            latencyTone === "fast" ? "bg-success-soft" : "bg-warning-soft"
+          )}
+        >
+          <Wifi className="h-3 w-3" />
+          {typeof testResult.latency === "number" ? `${testResult.latency}ms` : "正常"}
+        </span>
+      ) : testResult.status === "unsupported" ? (
+        <span className="flex shrink-0 cursor-default items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+          <MinusCircle className="h-3 w-3" />
+          不支持
+        </span>
+      ) : (
+        <span className="flex shrink-0 cursor-default items-center gap-1 rounded bg-destructive-soft px-1.5 py-0.5 text-[11px] font-medium tabular-nums">
+          <WifiOff className="h-3 w-3" />
+          {getShortErrorLabel(testResult.error)}
+        </span>
+      )
+
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>{badgeElement}</TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs space-y-0.5">
+          <div className="flex items-center gap-2 font-medium">
+            <span>{methodLabel} 探测</span>
+            {testResult.port > 0 && (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                :{testResult.port}
+              </span>
+            )}
+            {testResult.status === "connected" && typeof testResult.latency === "number" && (
+              <span className="font-mono text-[11px]">{testResult.latency} ms</span>
+            )}
+          </div>
+          {testResult.status !== "connected" && testResult.error && (
+            <p className="text-[11px] text-muted-foreground">{testResult.error}</p>
+          )}
+          {relativeTime && (
+            <p className="text-[10px] text-muted-foreground/80">测试于 {relativeTime}</p>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
 
   return (
     <div
@@ -147,25 +210,7 @@ export const NodeCard = memo(function NodeCard({
       </div>
 
       {/* 连通状态：颜色只在这一处出现 */}
-      {status && (
-        <span
-          className={cn(
-            "flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums",
-            status === "connected" && "bg-success-soft",
-            status === "disconnected" && "bg-destructive-soft",
-            status === "testing" && "bg-muted text-muted-foreground"
-          )}
-        >
-          {status === "testing" ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : status === "connected" ? (
-            <Wifi className="h-3 w-3" />
-          ) : (
-            <WifiOff className="h-3 w-3" />
-          )}
-          {status === "testing" ? "测试中" : status === "connected" ? "正常" : "失败"}
-        </span>
-      )}
+      {renderStatusBadge()}
 
       <Badge variant="mono" className="hidden shrink-0 sm:inline-flex">
         {PROTOCOL_LABELS[node.type] || node.type}

@@ -35,6 +35,51 @@ import type {
   SubscriptionProviderMount,
 } from "@/lib/types"
 import type { ProxyGroupMeta } from "@/lib/clash-proxy-providers"
+import {
+  extractNodeTestResult,
+  formatRelativeTestTime,
+  getLatencyTone,
+  getMethodLabel,
+} from "@/lib/node-test-utils"
+
+function NodeLastTestHint({ node }: { node: ProxyNode }) {
+  const result = extractNodeTestResult(node)
+  if (!result) return null
+
+  const relativeTime = formatRelativeTestTime(result.testedAt)
+  const timeSuffix = relativeTime ? `（${relativeTime}）` : ""
+
+  if (result.status === "connected") {
+    const tone = getLatencyTone(result.latency)
+    const label = typeof result.latency === "number" ? `${result.latency}ms` : "正常"
+    const title = `${getMethodLabel(result.method)} 探测 ${label}${timeSuffix}`
+    return (
+      <span
+        className={cn(
+          "shrink-0 font-mono text-[10px] tabular-nums",
+          tone === "fast" ? "text-success" : "text-warning"
+        )}
+        title={title}
+      >
+        {label}
+      </span>
+    )
+  }
+
+  if (result.status === "failed") {
+    const title = `${result.error || "最近测试失败"}${timeSuffix}`
+    return (
+      <span
+        className="shrink-0 text-[10px] font-medium text-destructive"
+        title={title}
+      >
+        失败
+      </span>
+    )
+  }
+
+  return null
+}
 
 // ============== 可拖拽的节点卡片 ==============
 export function DraggablePoolNode({ node }: { node: ProxyNode }) {
@@ -55,6 +100,7 @@ export function DraggablePoolNode({ node }: { node: ProxyNode }) {
     >
       <GripVertical className="h-3 w-3 shrink-0 text-muted-foreground/40" />
       <span className="min-w-0 flex-1 truncate text-foreground">{node.name}</span>
+      <NodeLastTestHint node={node} />
       <Badge variant="mono" className="shrink-0">
         {node.type}
       </Badge>
@@ -282,6 +328,7 @@ export function SortableGroupNode({
         <GripVertical className="h-3 w-3" />
       </button>
       <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">{node.name}</span>
+      <NodeLastTestHint node={node} />
       <button
         type="button"
         aria-label={`从 ${groupName} 移除 ${node.name}`}

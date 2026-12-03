@@ -668,7 +668,19 @@ export async function PUT(request: NextRequest) {
           // 1) 更新发生变更的匹配节点（保留既有 id 与用户自定义 groupId）
           const toUpdate: Array<{
             id: string
-            data: { name: string; type: string; server: string; port: number; config: string }
+            data: {
+              name: string
+              type: string
+              server: string
+              port: number
+              config: string
+              lastTestStatus?: null
+              lastLatency?: null
+              lastTestPort?: null
+              lastTestMethod?: null
+              lastTestError?: null
+              lastTestedAt?: null
+            }
           }> = []
           const toCreate: Array<{
             name: string
@@ -685,13 +697,12 @@ export async function PUT(request: NextRequest) {
             const nextConfigJson = incomingMeta[i].configJson
             const existing = matchedIncoming[i]
             if (existing) {
-              if (
-                existing.name !== p.name ||
+              const connectionChanged =
                 existing.type !== p.type ||
                 existing.server !== p.server ||
                 existing.port !== Number(p.port) ||
                 existing.config !== nextConfigJson
-              ) {
+              if (existing.name !== p.name || connectionChanged) {
                 toUpdate.push({
                   id: existing.id,
                   data: {
@@ -700,6 +711,16 @@ export async function PUT(request: NextRequest) {
                     server: p.server,
                     port: Number(p.port),
                     config: nextConfigJson,
+                    ...(connectionChanged
+                      ? {
+                          lastTestStatus: null,
+                          lastLatency: null,
+                          lastTestPort: null,
+                          lastTestMethod: null,
+                          lastTestError: null,
+                          lastTestedAt: null,
+                        }
+                      : {}),
                   },
                 })
               }

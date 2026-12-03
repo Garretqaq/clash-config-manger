@@ -15,6 +15,12 @@ model ProxyNode {
   server         String
   port           Int
   config         String        // JSON 字符串
+  lastTestStatus String?       // 'connected' | 'failed' | 'unsupported'
+  lastLatency    Int?          // 延迟（毫秒）
+  lastTestPort   Int?          // 实际测试端口
+  lastTestMethod String?       // 'tcp' | 'tls' | 'quic' | 'unsupported'
+  lastTestError  String?       // 失败或不支持原因
+  lastTestedAt   DateTime?
   groupId        String?
   group          Group?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
   subscriptionId String?

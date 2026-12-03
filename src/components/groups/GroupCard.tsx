@@ -6,20 +6,23 @@ import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Folder, Trash2, Wifi, Loader2, RefreshCw } from "lucide-react"
-import type { Group, ProxyNode } from "@/lib/types"
+import type { Group, NodeTestResultInfo, ProxyNode } from "@/lib/types"
+import { summarizeNodeTestResults } from "@/lib/node-test-utils"
 import { NodeCard } from "@/components/nodes/NodeCard"
 
 interface GroupCardProps {
   group: Group
   nodes: ProxyNode[]
+  totalCount?: number
   onDeleteGroup?: (id: string) => void
   onSyncGroup?: (id: string) => void
   isSyncingGroup?: boolean
   onDeleteNode?: (id: string) => void
   onBatchDelete?: (ids: string[]) => void
+  onBatchTest?: (ids: string[]) => void
   onEditNode?: (node: ProxyNode) => void
   onTestNodes?: (ids: string[]) => Promise<void> | void
-  connections?: Record<string, { connected: boolean; port: number }>
+  testResults?: Record<string, NodeTestResultInfo>
   testingNodes?: Set<string>
   selectionMode?: boolean
   selectedNodes?: Set<string>
@@ -30,14 +33,16 @@ interface GroupCardProps {
 export function GroupCard({
   group,
   nodes,
+  totalCount,
   onDeleteGroup,
   onSyncGroup,
   isSyncingGroup = false,
   onDeleteNode,
   onBatchDelete,
+  onBatchTest,
   onEditNode,
   onTestNodes,
-  connections = {},
+  testResults = {},
   testingNodes = new Set(),
   selectionMode = false,
   selectedNodes = new Set(),
@@ -52,6 +57,11 @@ export function GroupCard({
   const isGroupTesting = useMemo(
     () => nodes.some((n) => testingNodes.has(n.id)),
     [nodes, testingNodes]
+  )
+
+  const summary = useMemo(
+    () => summarizeNodeTestResults(nodes, testResults),
+    [nodes, testResults]
   )
 
   const handleGroupTest = () => {
@@ -118,12 +128,24 @@ export function GroupCard({
     }
   }
 
+  const handleBatchTestSelected = () => {
+    if (selectedIdsInGroup.length === 0) return
+    const handler = onBatchTest ?? onTestNodes
+    handler?.(selectedIdsInGroup)
+  }
+
   const handleSingleTest = useCallback(
     (id: string) => {
       onTestNodes?.([id])
     },
     [onTestNodes]
   )
+
+  const isFilteredEmpty = nodes.length === 0 && (totalCount ?? 0) > 0
+  const countBadgeText =
+    totalCount !== undefined && totalCount !== nodes.length
+      ? `${nodes.length}/${totalCount}`
+      : nodes.length
 
   return (
     <div
@@ -137,10 +159,21 @@ export function GroupCard({
         <div className="flex min-w-0 items-center gap-2">
           <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
           <h3 className="truncate text-[13px] font-semibold text-foreground">{group.name}</h3>
-          <Badge variant="mono">{nodes.length}</Badge>
+          <Badge variant="mono">{countBadgeText}</Badge>
           <Badge variant="mono" className="hidden shrink-0 sm:inline-flex">
             {group.type}
           </Badge>
+          {(summary.connected > 0 || summary.failed > 0) && (
+            <span className="hidden shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums text-muted-foreground sm:inline-flex">
+              {summary.connected > 0 && (
+                <span className="text-success">{summary.connected}</span>
+              )}
+              {summary.connected > 0 && summary.failed > 0 && <span>/</span>}
+              {summary.failed > 0 && (
+                <span className="text-destructive">{summary.failed}</span>
+              )}
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -154,6 +187,16 @@ export function GroupCard({
               <span className="mr-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {selectedCount}/{nodes.length}
               </span>
+              {selectedCount > 0 && (onBatchTest || onTestNodes) && (
+                <button
+                  type="button"
+                  onClick={handleBatchTestSelected}
+                  className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent"
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  测试 {selectedCount}
+                </button>
+              )}
               {selectedCount > 0 && (
                 <button
                   type="button"
@@ -217,7 +260,7 @@ export function GroupCard({
       <div className="space-y-2 p-4">
         {nodes.length === 0 ? (
           <div className="flex h-20 items-center justify-center rounded-md border border-dashed text-[12px] text-muted-foreground/70">
-            拖拽节点到此处
+            {isFilteredEmpty ? "当前筛选条件下暂无节点" : "拖拽节点到此处"}
           </div>
         ) : (
           nodes.map((node) => (
@@ -226,8 +269,7 @@ export function GroupCard({
               node={node}
               onDelete={selectionMode ? undefined : onDeleteNode}
               onEdit={selectionMode ? undefined : onEditNode}
-              connected={connections[node.id]?.connected}
-              testPort={connections[node.id]?.port}
+              testResult={testResults[node.id]}
               isTesting={testingNodes.has(node.id)}
               onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
               selectable={selectionMode}

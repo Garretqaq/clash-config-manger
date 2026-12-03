@@ -1,5 +1,19 @@
 export type ProxyType = 'ss' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria' | 'hysteria2' | 'anytls' | 'trusttunnel' | 'openvpn' | 'tailscale' | 'gost-relay'
 
+export type NodeTestStatus = 'connected' | 'failed' | 'unsupported'
+export type NodeTestMethod = 'tcp' | 'tls' | 'quic' | 'unsupported'
+export type NodeTestMode = 'smart' | 'tcp'
+
+export interface NodeTestResultInfo {
+  status: NodeTestStatus
+  connected: boolean
+  latency: number | null
+  port: number
+  method: NodeTestMethod
+  error?: string | null
+  testedAt?: string | null
+}
+
 export const CONNECTION_STATUS_COLORS: Record<'connected' | 'disconnected' | 'testing', string> = {
   connected: 'text-[hsl(var(--success))]',
   disconnected: 'text-destructive',
@@ -19,6 +33,12 @@ export interface ProxyNode {
   server: string
   port: number
   config: Record<string, unknown>
+  lastTestStatus?: NodeTestStatus | string | null
+  lastLatency?: number | null
+  lastTestPort?: number | null
+  lastTestMethod?: NodeTestMethod | string | null
+  lastTestError?: string | null
+  lastTestedAt?: Date | string | null
   groupId?: string | null
   subscriptionId?: string | null
   createdAt: Date

@@ -363,8 +363,15 @@ export async function PUT(request: NextRequest) {
       const targetId = body.id.trim()
       const previousNode = await prisma.proxyNode.findUnique({
         where: { id: targetId },
-        select: { groupId: true },
+        select: { groupId: true, type: true, server: true, port: true, config: true },
       })
+
+      const connectionChanged =
+        !previousNode ||
+        previousNode.type !== type ||
+        previousNode.server !== server ||
+        previousNode.port !== port ||
+        JSON.stringify(safeParseNodeConfig(previousNode.config)) !== JSON.stringify(config)
 
       const updatedNode = await prisma.proxyNode.update({
         where: {
@@ -377,6 +384,16 @@ export async function PUT(request: NextRequest) {
           port,
           config: JSON.stringify(config),
           groupId,
+          ...(connectionChanged
+            ? {
+                lastTestStatus: null,
+                lastLatency: null,
+                lastTestPort: null,
+                lastTestMethod: null,
+                lastTestError: null,
+                lastTestedAt: null,
+              }
+            : {}),
         },
       })
 
