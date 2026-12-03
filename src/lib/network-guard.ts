@@ -1,5 +1,9 @@
 import dns from 'node:dns/promises'
 import net from 'node:net'
+import type https from 'node:https'
+import axios from 'axios'
+import { getSubscriptionProxy } from './config'
+import { createProxyAgent } from './proxy-agent'
 
 export interface SafeFetchOptions {
   timeoutMs?: number
@@ -12,6 +16,22 @@ export interface SafeResolvedTarget {
   address: string
   family: 4 | 6
 }
+
+export interface ResolveHostOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
+const DNS_FAILURE_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ESERVFAIL',
+  'EBADNAME',
+  'EAI_FAIL',
+  'EAI_NONAME',
+  'EAI_NODATA',
+  'ENODATA',
+])
 
 const DEFAULT_TIMEOUT_MS = 15000
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -176,10 +196,94 @@ function stripHostBrackets(hostname: string): string {
   return trimmed
 }
 
+function formatDnsError(cleanHost: string, error: unknown): Error {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : ''
+  if (DNS_FAILURE_CODES.has(code)) {
+    return new Error(`DNS 解析失败: ${cleanHost}`)
+  }
+  return error instanceof Error ? error : new Error(`DNS 解析失败: ${cleanHost}`)
+}
+
+/**
+ * 带超时与 AbortSignal 控制的 DNS 解析（保证定时器与监听清理，并吸收超时后的延迟 rejection）
+ */
+async function lookupWithTimeout(
+  cleanHost: string,
+  timeoutMs?: number,
+  signal?: AbortSignal
+): Promise<Array<{ address: string; family: number }>> {
+  if (signal?.aborted) {
+    throw new Error('测试已取消')
+  }
+
+  const effectiveTimeout =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.max(100, Math.round(timeoutMs))
+      : undefined
+
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+
+    const settleResolve = (records: Array<{ address: string; family: number }>) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(records)
+    }
+
+    const settleReject = (err: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+
+    const onAbort = () => {
+      settleReject(new Error('测试已取消'))
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    if (effectiveTimeout !== undefined) {
+      timer = setTimeout(() => {
+        settleReject(new Error(`DNS 解析超时: ${cleanHost}`))
+      }, effectiveTimeout)
+    }
+
+    dns
+      .lookup(cleanHost, { all: true })
+      .then((records) => {
+        settleResolve(records)
+      })
+      .catch((err) => {
+        settleReject(formatDnsError(cleanHost, err))
+      })
+  })
+}
+
 /**
  * 解析目标主机并校验所有解析结果（非私网/回环/保留段，除非 ALLOW_PRIVATE_NETWORK=true）
  */
-async function resolveAndAssertSafeHost(hostname: string): Promise<SafeResolvedTarget[]> {
+async function resolveAndAssertSafeHost(
+  hostname: string,
+  options: ResolveHostOptions = {}
+): Promise<SafeResolvedTarget[]> {
   const cleanHost = stripHostBrackets(hostname)
   if (!cleanHost || /[\s\x00-\x1f\x7f]/.test(cleanHost)) {
     throw new Error('目标主机不能为空或包含非法字符')
@@ -194,7 +298,7 @@ async function resolveAndAssertSafeHost(hostname: string): Promise<SafeResolvedT
     return [{ address: cleanHost, family: ipVersion as 4 | 6 }]
   }
 
-  const records = await dns.lookup(cleanHost, { all: true })
+  const records = await lookupWithTimeout(cleanHost, options.timeoutMs, options.signal)
   if (!records || records.length === 0) {
     throw new Error(`无法解析主机: ${cleanHost}`)
   }
@@ -241,12 +345,13 @@ async function assertSafeHttpUrl(rawUrl: string): Promise<URL> {
 }
 
 /**
- * 安全校验 TCP 连接目标（host 非空、port 1..65535 整数、IP 非私网）
+ * 安全校验连接目标并返回按 IPv4 优先排序的可用目标地址列表
  */
-export async function assertSafeConnectTarget(
+export async function assertSafeConnectTargets(
   host: string,
-  port: number
-): Promise<SafeResolvedTarget> {
+  port: number,
+  options: ResolveHostOptions = {}
+): Promise<SafeResolvedTarget[]> {
   if (typeof host !== 'string' || !host.trim()) {
     throw new Error('目标主机不能为空')
   }
@@ -254,8 +359,20 @@ export async function assertSafeConnectTarget(
     throw new Error(`无效的目标端口: ${port}`)
   }
 
-  const resolved = await resolveAndAssertSafeHost(host)
-  return resolved[0]
+  const resolved = await resolveAndAssertSafeHost(host, options)
+  return [...resolved].sort((a, b) => (a.family === b.family ? 0 : a.family === 4 ? -1 : 1))
+}
+
+/**
+ * 安全校验 TCP 连接目标（host 非空、port 1..65535 整数、IP 非私网）
+ */
+export async function assertSafeConnectTarget(
+  host: string,
+  port: number,
+  options: ResolveHostOptions = {}
+): Promise<SafeResolvedTarget> {
+  const targets = await assertSafeConnectTargets(host, port, options)
+  return targets[0]
 }
 
 export interface SafeFetchResponse {
@@ -284,34 +401,8 @@ export class UpstreamHttpError extends Error {
   }
 }
 
-/** 读取响应体开头若干字节作为错误摘要（单行、去控制字符） */
-async function readErrorBodyPreview(response: Response): Promise<string> {
-  let raw = ''
-  try {
-    if (!response.body) {
-      raw = await response.text()
-    } else {
-      const reader = response.body.getReader()
-      const chunks: Uint8Array[] = []
-      let total = 0
-      try {
-        while (total < ERROR_BODY_PREVIEW_BYTES) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (!value || value.byteLength === 0) continue
-          chunks.push(value)
-          total += value.byteLength
-        }
-      } finally {
-        await reader.cancel().catch(() => {})
-        reader.releaseLock()
-      }
-      raw = Buffer.concat(chunks).subarray(0, ERROR_BODY_PREVIEW_BYTES).toString('utf8')
-    }
-  } catch {
-    return ''
-  }
-
+/** 清洗上游正文摘要：单行、去控制字符、截断 */
+function sanitizePreview(raw: string): string {
   return raw
     .replace(/[\x00-\x1f\x7f]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -320,9 +411,64 @@ async function readErrorBodyPreview(response: Response): Promise<string> {
 }
 
 /**
+ * 按界面里配置的订阅拉取代理创建 agent（http / socks5），未启用时返回 null 走直连
+ */
+function resolveProxyAgent(): https.Agent | null {
+  const proxy = getSubscriptionProxy()
+  if (!proxy) return null
+  return createProxyAgent({
+    type: proxy.type,
+    host: proxy.host.trim(),
+    port: proxy.port,
+    username: proxy.username?.trim() || undefined,
+    password: proxy.password,
+  })
+}
+
+function toHeaderRecord(headers: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined || value === null) continue
+    out[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value)
+  }
+  return out
+}
+
+/**
+ * 读取响应体：enforce 模式超出上限直接报错，preview 模式只保留开头若干字节
+ */
+async function readStreamText(
+  stream: NodeJS.ReadableStream,
+  limit: number,
+  mode: 'enforce' | 'preview'
+): Promise<string> {
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer | string>) {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      if (total + buf.length > limit) {
+        if (mode === 'enforce') {
+          throw new Error(`响应体积超过限制 (${limit} 字节)`)
+        }
+        chunks.push(buf.subarray(0, limit - total))
+        total = limit
+        break
+      }
+      chunks.push(buf)
+      total += buf.length
+    }
+  } finally {
+    ;(stream as { destroy?: () => void }).destroy?.()
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
+/**
  * 安全拉取文本资源及响应头：
- * - 强制校验 http:/https: 与私网 IP（redirect: 'manual' 逐跳校验 Location）
+ * - 强制校验 http:/https: 与私网 IP（maxRedirects: 0 逐跳校验 Location）
  * - 超时中断与流式按字节计数防 OOM
+ * - 支持经 SUBSCRIPTION_PROXY 指定的 http/https 代理拉取（绕开上游 ASN 封禁）
  */
 export async function safeFetchResponse(
   url: string,
@@ -341,6 +487,8 @@ export async function safeFetchResponse(
       ? options.maxRedirects
       : DEFAULT_MAX_REDIRECTS
 
+  const proxyAgent = resolveProxyAgent()
+
   const controller = new AbortController()
   const timeoutId = setTimeout(() => {
     controller.abort(new Error(`请求超时 (${timeoutMs}ms)`))
@@ -353,22 +501,35 @@ export async function safeFetchResponse(
     while (true) {
       const safeUrl = await assertSafeHttpUrl(currentUrl)
 
-      const response = await fetch(safeUrl.toString(), {
-        redirect: 'manual',
+      const response = await axios.request({
+        url: safeUrl.toString(),
+        method: 'GET',
+        responseType: 'stream',
+        timeout: timeoutMs,
         signal: controller.signal,
+        maxRedirects: 0,
+        decompress: true,
+        validateStatus: () => true,
+        // 不使用 axios 自带的 proxy 逻辑（对 https 目标不走 CONNECT），也避开环境变量代理
+        proxy: false,
+        ...(proxyAgent ? { httpAgent: proxyAgent, httpsAgent: proxyAgent } : {}),
         headers: {
           'User-Agent': 'ClashConfigManager/1.0',
+          Accept: '*/*',
           ...(options.headers || {}),
         },
       })
 
+      const headers = toHeaderRecord(response.headers as unknown as Record<string, unknown>)
+      const stream = response.data as NodeJS.ReadableStream
+
       if (REDIRECT_STATUSES.has(response.status)) {
-        await response.body?.cancel().catch(() => {})
+        ;(stream as { destroy?: () => void }).destroy?.()
         redirectCount += 1
         if (redirectCount > maxRedirects) {
           throw new Error(`重定向次数超过上限 (${maxRedirects})`)
         }
-        const location = response.headers.get('location')
+        const location = headers.location
         if (!location) {
           throw new Error(`重定向响应缺少 Location (${response.status})`)
         }
@@ -376,62 +537,23 @@ export async function safeFetchResponse(
         continue
       }
 
-      if (!response.ok) {
-        const errorHeaders: Record<string, string> = {}
-        response.headers.forEach((value, key) => {
-          errorHeaders[key.toLowerCase()] = value
-        })
-        throw new UpstreamHttpError(
-          response.status,
-          errorHeaders,
-          await readErrorBodyPreview(response)
-        )
+      if (response.status < 200 || response.status >= 300) {
+        const preview = await readStreamText(
+          stream,
+          ERROR_BODY_PREVIEW_BYTES,
+          'preview'
+        ).catch(() => '')
+        throw new UpstreamHttpError(response.status, headers, sanitizePreview(preview))
       }
 
-      const headers: Record<string, string> = {}
-      response.headers.forEach((value, key) => {
-        headers[key.toLowerCase()] = value
-      })
-
-      const contentLengthHeader = response.headers.get('content-length')
-      if (contentLengthHeader) {
-        const declaredLength = Number(contentLengthHeader)
-        if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-          await response.body?.cancel().catch(() => {})
-          throw new Error(`响应体积超过限制 (${maxBytes} 字节)`)
-        }
+      const declaredLength = Number(headers['content-length'])
+      if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+        ;(stream as { destroy?: () => void }).destroy?.()
+        throw new Error(`响应体积超过限制 (${maxBytes} 字节)`)
       }
 
-      if (!response.body) {
-        const text = await response.text()
-        if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-          throw new Error(`响应体积超过限制 (${maxBytes} 字节)`)
-        }
-        return { text, headers }
-      }
-
-      const reader = response.body.getReader()
-      const chunks: Uint8Array[] = []
-      let totalBytes = 0
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (!value || value.byteLength === 0) continue
-
-          totalBytes += value.byteLength
-          if (totalBytes > maxBytes) {
-            await reader.cancel().catch(() => {})
-            throw new Error(`响应体积超过限制 (${maxBytes} 字节)`)
-          }
-          chunks.push(value)
-        }
-      } finally {
-        reader.releaseLock()
-      }
-
-      return { text: Buffer.concat(chunks, totalBytes).toString('utf8'), headers }
+      const text = await readStreamText(stream, maxBytes, 'enforce')
+      return { text, headers }
     }
   } catch (error) {
     if (controller.signal.aborted) {

@@ -9,6 +9,18 @@ const CONFIG_PATH = path.join(DATA_DIR, "config.json");
 // 数据库类型
 export type DatabaseType = "sqlite" | "mysql";
 
+export type SubscriptionProxyType = "http" | "socks5";
+
+/** 订阅拉取代理（保存于 data/config.json，未启用时拉取直连） */
+export interface SubscriptionProxyConfig {
+  enabled: boolean;
+  type: SubscriptionProxyType;
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}
+
 // 配置接口
 export interface AppConfig {
   initialized: boolean;
@@ -34,6 +46,7 @@ export interface AppConfig {
     maxLoginAttempts: number;
     expiryDays: number;
   };
+  subscriptionProxy?: SubscriptionProxyConfig;
 }
 
 // 默认配置（仅用于尚未创建配置文件时的未初始化默认值，不包含任何默认密码或硬编码密钥）
@@ -81,6 +94,36 @@ export function ensureDataDir(): void {
  */
 export function getDataDir(): string {
   return DATA_DIR;
+}
+
+/**
+ * 获取当前生效的订阅拉取代理（未启用、未配置或配置文件不可读时返回 null）
+ */
+export function getSubscriptionProxy(): SubscriptionProxyConfig | null {
+  let config: AppConfig;
+  try {
+    config = getConfig();
+  } catch {
+    return null;
+  }
+
+  const proxy = config.subscriptionProxy;
+  if (!proxy?.enabled) return null;
+  if (!proxy.host?.trim() || !Number.isInteger(proxy.port) || proxy.port < 1 || proxy.port > 65535) {
+    return null;
+  }
+  if (proxy.type !== "http" && proxy.type !== "socks5") return null;
+
+  return proxy;
+}
+
+/**
+ * 保存订阅拉取代理配置
+ */
+export function saveSubscriptionProxy(proxy: SubscriptionProxyConfig): void {
+  const config = getConfig();
+  config.subscriptionProxy = proxy;
+  saveConfig(config);
 }
 
 /**
