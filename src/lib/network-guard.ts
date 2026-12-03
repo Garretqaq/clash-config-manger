@@ -402,6 +402,37 @@ export class UpstreamHttpError extends Error {
   }
 }
 
+// 这些网络层错误通常是瞬时或链路级别的（连接被重置、超时、DNS 抖动），值得重试
+const RETRYABLE_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+])
+
+/**
+ * 网络层失败（连接被重置、超时等）
+ * @author sgz
+ * @since 2026-12-03
+ */
+export class UpstreamNetworkError extends Error {
+  readonly code?: string
+
+  constructor(message: string, code?: string) {
+    super(`网络请求失败: ${message}${code ? `（${code}）` : ''}`)
+    this.name = 'UpstreamNetworkError'
+    this.code = code
+  }
+}
+
+export function isRetryableNetworkError(error: unknown): boolean {
+  return error instanceof UpstreamNetworkError && !!error.code && RETRYABLE_NETWORK_CODES.has(error.code)
+}
+
 /** 清洗上游正文摘要：单行、去控制字符、截断 */
 function sanitizePreview(raw: string): string {
   return raw
@@ -560,6 +591,16 @@ export async function safeFetchResponse(
       const reason = controller.signal.reason
       if (reason instanceof Error) throw reason
       throw new Error(`请求超时 (${timeoutMs}ms)`)
+    }
+    // axios 的网络层错误带 code（ECONNRESET / ETIMEDOUT ...）：统一包装，
+    // 便于上层判断能否重试，也让日志能直接看出是链路问题还是上游拒绝
+    if (error instanceof UpstreamHttpError || error instanceof UpstreamNetworkError) {
+      throw error
+    }
+    const code = (error as { code?: string }).code
+    if (typeof code === 'string' && code !== 'ERR_CANCELED') {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new UpstreamNetworkError(message, code)
     }
     throw error
   } finally {

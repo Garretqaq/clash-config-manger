@@ -1,6 +1,10 @@
 import yaml from 'js-yaml'
 import type { ClashConfig, ClashProxyConfig } from './types'
-import { safeFetchResponse, UpstreamHttpError } from './network-guard'
+import {
+  isRetryableNetworkError,
+  safeFetchResponse,
+  UpstreamHttpError,
+} from './network-guard'
 import type { ProxyTarget } from './proxy-agent'
 import { DEFAULT_SUBSCRIPTION_UA } from './clash-proxy-providers'
 
@@ -8,8 +12,14 @@ import { DEFAULT_SUBSCRIPTION_UA } from './clash-proxy-providers'
 // 被判定为「不支持的客户端」（4xx）时换下一个重试
 const SUBSCRIPTION_UA_FALLBACKS = ['mihomo/v1.18.0', 'Clash/v1.19.0', 'ClashForWindows/0.20.39']
 
-// 只有「上游明确拒绝该客户端」的状态码才值得换 UA 重试；网络类错误直接抛出
+// 「上游明确拒绝该客户端」的状态码，换下一个 UA 重试
 const UA_RETRY_STATUSES = new Set([401, 403, 406, 451])
+
+// 网络类错误（ECONNRESET 等）多为瞬时或链路抖动，同一 UA 重试的次数
+const NETWORK_RETRY_ATTEMPTS = 2
+
+// 一次就解析出多于这个数量的节点，认为上游正常下发，无需再试其它 UA
+const MIN_ACCEPTABLE_PROXIES = 1
 
 // 支持的 URL 协议（大小写不敏感）
 const SUPPORTED_URI_REGEX = /^(trojan|vless|vmess|ss|ssr|hysteria2|hy2|hysteria|socks5|https?):\/\//i
@@ -133,35 +143,71 @@ export class ClashParser {
     const candidates = overrideUa ? [overrideUa] : [DEFAULT_SUBSCRIPTION_UA, ...SUBSCRIPTION_UA_FALLBACKS]
 
     let lastError: unknown
+    let best: {
+      config: ClashConfig
+      subscriptionUserinfo?: string
+      profileUpdateInterval?: string
+      count: number
+    } | null = null
+
     for (const userAgent of candidates) {
-      try {
-        const { text, headers } = await safeFetchResponse(url, {
-          timeoutMs: 15000,
-          maxBytes: 10 * 1024 * 1024,
-          maxRedirects: 5,
-          proxy: options.proxy,
-          headers: {
-            'User-Agent': userAgent,
-            Accept: '*/*',
-          },
-        })
-        console.log(`[订阅拉取] UA=${userAgent} 成功，${text.length} 字节`)
-        return {
-          config: this.parseContent(text),
-          subscriptionUserinfo: headers['subscription-userinfo'],
-          profileUpdateInterval: headers['profile-update-interval'],
+      for (let attempt = 1; attempt <= NETWORK_RETRY_ATTEMPTS; attempt++) {
+        try {
+          const { text, headers } = await safeFetchResponse(url, {
+            timeoutMs: 15000,
+            maxBytes: 10 * 1024 * 1024,
+            maxRedirects: 5,
+            proxy: options.proxy,
+            headers: {
+              'User-Agent': userAgent,
+              Accept: '*/*',
+            },
+          })
+          const config = this.parseContent(text)
+          const count = this.extractProxies(config).length
+          console.log(`[订阅拉取] UA=${userAgent} 成功，${text.length} 字节，${count} 个节点`)
+
+          const result = {
+            config,
+            subscriptionUserinfo: headers['subscription-userinfo'],
+            profileUpdateInterval: headers['profile-update-interval'],
+            count,
+          }
+          if (!best || count > best.count) best = result
+          if (count > MIN_ACCEPTABLE_PROXIES) return result
+
+          // 机场可能按 UA 降级下发（例如只给 1 条备用线路），换下一个 UA 试试
+          console.warn(
+            `[订阅拉取] UA=${userAgent} 只解析出 ${count} 个节点，尝试下一个 UA`
+          )
+          break
+        } catch (err) {
+          lastError = err
+          const message = err instanceof Error ? err.message : String(err)
+
+          if (isRetryableNetworkError(err) && attempt < NETWORK_RETRY_ATTEMPTS) {
+            console.warn(
+              `[订阅拉取] UA=${userAgent} 第 ${attempt} 次失败: ${message}，重试`
+            )
+            continue
+          }
+
+          console.warn(`[订阅拉取] UA=${userAgent} 失败: ${message}`)
+          if (err instanceof UpstreamHttpError && UA_RETRY_STATUSES.has(err.status)) {
+            break
+          }
+          // 网络类错误在最后一次尝试后也换 UA（不同客户端 UA 可能被区别对待）
+          if (isRetryableNetworkError(err)) break
+          throw err
         }
-      } catch (err) {
-        lastError = err
-        const message = err instanceof Error ? err.message : String(err)
-        const retryable =
-          err instanceof UpstreamHttpError && UA_RETRY_STATUSES.has(err.status)
-        console.warn(`[订阅拉取] UA=${userAgent} 失败: ${message}`)
-        if (!retryable) throw err
       }
     }
 
-    throw lastError
+    if (best) {
+      console.warn(`[订阅拉取] 所有 UA 均未拿到完整的节点列表，采用最好的结果（${best.count} 个节点）`)
+      return best
+    }
+        throw lastError
   }
 
   /**
