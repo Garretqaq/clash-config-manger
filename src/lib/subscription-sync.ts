@@ -1,6 +1,9 @@
 import { prisma } from './db'
 import { regenerateConfigContent, safeParseJsonObject, validateNodeMapping } from './config-build'
-import { mappingReferencesGroups } from './node-group-references'
+import {
+  mappingReferencesGroups,
+  mappingReferencesSubscriptions,
+} from './node-group-references'
 import { getConfigRuleProviders } from './rule-provider-service'
 
 export interface NodeGroupResyncResult {
@@ -9,15 +12,19 @@ export interface NodeGroupResyncResult {
 }
 
 /**
- * 上游节点变更后，重算所有整组引用了这些分组的配置 content。
- * 单份配置失败只记录，不阻断同步本身。
+ * 上游节点、分组或订阅变更后，重算所有引用了目标分组或目标订阅的配置 content。
+ * 单份配置失败只记录，不阻断调用方本身。
  */
-export async function regenerateConfigsReferencingGroups(
-  groupIds: string[]
+export async function regenerateConfigsReferencingTargets(
+  targets: { groupIds?: string[]; subscriptionIds?: string[] },
+  baseUrl?: string
 ): Promise<NodeGroupResyncResult> {
-  if (groupIds.length === 0) return { affected: 0, failures: [] }
+  const groupIdSet = new Set(targets.groupIds ?? [])
+  const subscriptionIdSet = new Set(targets.subscriptionIds ?? [])
+  if (groupIdSet.size === 0 && subscriptionIdSet.size === 0) {
+    return { affected: 0, failures: [] }
+  }
 
-  const groupIdSet = new Set(groupIds)
   const configs = await prisma.config.findMany()
 
   let affected = 0
@@ -25,11 +32,15 @@ export async function regenerateConfigsReferencingGroups(
 
   for (const config of configs) {
     const nodeMapping = validateNodeMapping(safeParseJsonObject(config.nodeMapping, {}))
-    if (!nodeMapping || !mappingReferencesGroups(nodeMapping, groupIdSet)) continue
+    if (!nodeMapping) continue
+    const hit =
+      mappingReferencesGroups(nodeMapping, groupIdSet) ||
+      mappingReferencesSubscriptions(nodeMapping, subscriptionIdSet)
+    if (!hit) continue
 
     try {
       const { providers } = await getConfigRuleProviders(config)
-      const content = await regenerateConfigContent({ config, providers })
+      const content = await regenerateConfigContent({ config, providers, baseUrl })
       await prisma.config.update({
         where: { id: config.id },
         data: { content },
@@ -42,4 +53,14 @@ export async function regenerateConfigsReferencingGroups(
   }
 
   return { affected, failures }
+}
+
+/**
+ * 上游节点变更后，重算所有整组引用了这些分组的配置 content。
+ */
+export async function regenerateConfigsReferencingGroups(
+  groupIds: string[],
+  baseUrl?: string
+): Promise<NodeGroupResyncResult> {
+  return regenerateConfigsReferencingTargets({ groupIds }, baseUrl)
 }

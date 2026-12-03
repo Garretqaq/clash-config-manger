@@ -238,7 +238,7 @@ export interface ProviderSyncResult {
  */
 export async function syncConfigsForProvider(
   provider: RuleProviderRow,
-  options: { renamedFrom?: string } = {}
+  options: { renamedFrom?: string; baseUrl?: string } = {}
 ): Promise<ProviderSyncResult> {
   const configs = await prisma.config.findMany({
     where: { ruleProviderIds: { contains: provider.id } },
@@ -263,7 +263,12 @@ export async function syncConfigsForProvider(
         )
       }
 
-      const content = await regenerateConfigContent({ config, providers, rules })
+      const content = await regenerateConfigContent({
+        config,
+        providers,
+        rules,
+        baseUrl: options.baseUrl,
+      })
       await prisma.config.update({
         where: { id: config.id },
         data: {
@@ -284,7 +289,10 @@ export async function syncConfigsForProvider(
 /**
  * 强制删除规则集时清除引用：移除 ID、删除引用该名的 RULE-SET 规则并重生成配置
  */
-export async function removeProviderReferences(provider: RuleProviderRow): Promise<ProviderSyncResult> {
+export async function removeProviderReferences(
+  provider: RuleProviderRow,
+  options: { baseUrl?: string } = {}
+): Promise<ProviderSyncResult> {
   const configs = await prisma.config.findMany({
     where: { ruleProviderIds: { contains: provider.id } },
   })
@@ -307,7 +315,12 @@ export async function removeProviderReferences(provider: RuleProviderRow): Promi
             (rule) => !(rule.type === 'RULE-SET' && rule.value.trim() === provider.name.trim())
           )
 
-      const content = await regenerateConfigContent({ config, providers, rules })
+      const content = await regenerateConfigContent({
+        config,
+        providers,
+        rules,
+        baseUrl: options.baseUrl,
+      })
       await prisma.config.update({
         where: { id: config.id },
         data: { content, ruleProviderIds: JSON.stringify(remainingIds) },

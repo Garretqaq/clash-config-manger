@@ -224,7 +224,8 @@ const emptiedGroupDoc = yaml.load(
     removeUnusedGroups: true,
   })
 ) as { 'proxy-groups': Array<{ name: string; proxies: string[] }> }
-assert.deepStrictEqual(emptiedGroupDoc['proxy-groups'][0].proxies, [])
+// 空分组默认兜底填入 DIRECT，避免产出 proxies: [] 导致 Clash/Mihomo 拒载
+assert.deepStrictEqual(emptiedGroupDoc['proxy-groups'][0].proxies, ['DIRECT'])
 
 const noGroupTemplateDoc = yaml.load(
   ClashGenerator.generate({

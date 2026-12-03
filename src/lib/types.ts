@@ -51,29 +51,47 @@ export interface Subscription {
   name: string
   url: string
   enabled: boolean
+  providerToken?: string | null
+  proxyMode?: 'direct' | 'relay' | string
+  interval?: number
+  namePrefix?: string
+  filter?: string
+  excludeFilter?: string
+  relayUrl?: string
   nodes?: ProxyNode[]
   lastSyncAt?: Date | null
   createdAt: Date
   updatedAt: Date
 }
 
-// 节点映射项:可以是节点ID、YAML 分组引用，或节点池分组的整组引用
+// 节点映射项:可以是节点ID、YAML 分组引用、节点池分组整组引用，或远程订阅代理集
 export type NodeMappingItem =
-  | string                            // 节点ID
-  | { type: 'group'; name: string }   // 分组引用（YAML proxy-group 嵌套）
-  | { type: 'nodeGroup'; id: string } // 节点池分组整组引用（展开为该分组的全部节点）
+  | string                              // 节点ID
+  | { type: 'group'; name: string }     // 分组引用（YAML proxy-group 嵌套）
+  | { type: 'nodeGroup'; id: string }   // 节点池分组整组引用（展开为该分组的全部节点）
+  | { type: 'subscription'; id: string } // 远程订阅（作为 Mihomo proxy-provider，进入 group.use）
 
-// 前端状态管理使用的增强类型（nodeGroup 携带展示所需的名称与节点快照）
+// 前端状态管理使用的增强类型（nodeGroup/subscription 携带展示所需的名称与元信息）
 export type NodeMappingValue =
   | ProxyNode                        // 普通节点
   | { type: 'group'; name: string }  // 分组引用
   | NodeGroupMount                   // 节点池分组整组引用
+  | SubscriptionProviderMount        // 远程订阅代理集
 
 export interface NodeGroupMount {
   type: 'nodeGroup'
   id: string
   name: string
   nodes: ProxyNode[]
+}
+
+export interface SubscriptionProviderMount {
+  type: 'subscription'
+  id: string
+  name: string
+  proxyMode: 'direct' | 'relay'
+  enabled?: boolean
+  namePrefix?: string
 }
 
 export interface Config {
@@ -138,14 +156,20 @@ export interface ClashProxyGroup {
   name: string
   type: string
   proxies?: string[]
+  use?: string[]
   url?: string
   interval?: number
+  tolerance?: number
+  strategy?: string
+  filter?: string
+  'exclude-filter'?: string
   [key: string]: unknown
 }
 
 export interface ClashConfig {
   proxies?: ClashProxyConfig[]
   'proxy-groups'?: ClashProxyGroup[]
+  'proxy-providers'?: Record<string, unknown>
   rules?: string[]
   'rule-providers'?: Record<string, unknown>
   dns?: Record<string, unknown>

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { getTrustedBaseUrl } from '@/lib/base-url'
 import {
   parseRuleProvidersMap,
   serializeRuleProviders,
@@ -211,7 +212,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(formatConfigResponse(duplicated), { status: 201 })
     }
 
-    const { name, templateId, nodeMapping, rules, ruleProviders, ruleProviderIds, dns } = body
+    const { name, templateId, nodeMapping, groupMeta, rules, ruleProviders, ruleProviderIds, dns } = body
 
     if (typeof name !== 'string' || !name.trim()) {
       return NextResponse.json({ error: '配置名称不能为空' }, { status: 400 })
@@ -263,6 +264,8 @@ export async function POST(request: NextRequest) {
     const buildResult = await buildConfigContent({
       skeletonContent: template.content,
       nodeMapping: validNodeMapping,
+      groupMeta,
+      baseUrl: getTrustedBaseUrl(request),
       rules,
       ruleProviders: providersMap,
       dns,
@@ -299,7 +302,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
     }
     const body = parsedBody.data
-    const { id, name, templateId, nodeMapping, rules, ruleProviders, ruleProviderIds, dns } = body
+    const { id, name, templateId, nodeMapping, groupMeta, rules, ruleProviders, ruleProviderIds, dns } = body
 
     if (typeof id !== 'string' || !id.trim()) {
       return NextResponse.json({ error: '缺少配置 ID' }, { status: 400 })
@@ -393,6 +396,8 @@ export async function PUT(request: NextRequest) {
     const buildResult = await buildConfigContent({
       skeletonContent,
       nodeMapping: validNodeMapping,
+      groupMeta,
+      baseUrl: getTrustedBaseUrl(request),
       rules,
       ruleProviders: providersMap,
       dns,

@@ -51,16 +51,22 @@ model Template {
 }
 
 model Subscription {
-  id          String      @id @default(cuid())
-  name        String
-  url         String
-  yamlContent String?
-  enabled     Boolean     @default(true)
-  nodes       ProxyNode[]
-  groups      Group[]
-  lastSyncAt  DateTime?
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  id            String      @id @default(cuid())
+  name          String
+  url           String
+  yamlContent   String?
+  enabled       Boolean     @default(true)
+  providerToken String?     @unique
+  proxyMode     String      @default("direct")
+  interval      Int         @default(3600)
+  namePrefix    String      @default("")
+  filter        String      @default("")
+  excludeFilter String      @default("")
+  nodes         ProxyNode[]
+  groups        Group[]
+  lastSyncAt    DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
 }
 
 model Config {

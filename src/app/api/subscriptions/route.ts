@@ -1,12 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { nanoid } from 'nanoid'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { getTrustedBaseUrl } from '@/lib/base-url'
 import { ClashParser } from '@/lib/clash-parser'
-import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
-import { findConfigsReferencingGroups } from '@/lib/node-group-references'
+import {
+  DEFAULT_PROVIDER_INTERVAL,
+  applyProxyFiltersAndPrefix,
+  compileClashRegex,
+} from '@/lib/clash-proxy-providers'
+import { regenerateConfigsReferencingTargets } from '@/lib/subscription-sync'
+import { findConfigsReferencingTargets } from '@/lib/node-group-references'
 
 // Mark as dynamic route
-export const dynamic = "force-dynamic";
+export const dynamic = 'force-dynamic'
+
+const PROXY_MODES = new Set(['direct', 'relay'])
+const MIN_INTERVAL = 60
+const MAX_INTERVAL = 604800
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -60,6 +71,117 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function buildRelayUrl(baseUrl: string, token: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/api/proxy-provider/${token}`
+}
+
+async function ensureProviderToken(sub: { id: string; providerToken: string | null }): Promise<string> {
+  if (sub.providerToken && sub.providerToken.trim()) {
+    return sub.providerToken.trim()
+  }
+  const token = nanoid(32)
+  await prisma.subscription.update({
+    where: { id: sub.id },
+    data: { providerToken: token },
+  })
+  return token
+}
+
+interface ParsedProviderOptions {
+  proxyMode?: string
+  interval?: number
+  namePrefix?: string
+  filter?: string
+  excludeFilter?: string
+}
+
+function validateProviderOptions(
+  data: Record<string, unknown>,
+  options: { partial?: boolean } = {}
+): { ok: true; value: ParsedProviderOptions } | { ok: false; error: string } {
+  const partial = options.partial === true
+  const value: ParsedProviderOptions = {}
+
+  if (data.proxyMode !== undefined) {
+    if (typeof data.proxyMode !== 'string' || !PROXY_MODES.has(data.proxyMode)) {
+      return { ok: false, error: 'proxyMode 必须为 direct 或 relay' }
+    }
+    value.proxyMode = data.proxyMode
+  }
+
+  if (data.interval !== undefined) {
+    const raw = data.interval
+    const iv =
+      typeof raw === 'number'
+        ? raw
+        : typeof raw === 'string' && raw.trim()
+          ? Number(raw.trim())
+          : NaN
+    if (!Number.isInteger(iv) || iv < MIN_INTERVAL || iv > MAX_INTERVAL) {
+      return {
+        ok: false,
+        error: `刷新间隔必须为 ${MIN_INTERVAL}-${MAX_INTERVAL} 之间的整数（秒）`,
+      }
+    }
+    value.interval = iv
+  } else if (!partial) {
+    value.interval = DEFAULT_PROVIDER_INTERVAL
+  }
+
+  if (data.namePrefix !== undefined) {
+    if (typeof data.namePrefix !== 'string') {
+      return { ok: false, error: '节点前缀格式无效' }
+    }
+    if (data.namePrefix.length > 60) {
+      return { ok: false, error: '节点前缀不能超过 60 个字符' }
+    }
+    // 故意保留尾随空格（例如 "[机场A] "）
+    value.namePrefix = data.namePrefix
+  } else if (!partial) {
+    value.namePrefix = ''
+  }
+
+  if (data.filter !== undefined) {
+    if (typeof data.filter !== 'string') {
+      return { ok: false, error: '包含正则格式无效' }
+    }
+    const trimmed = data.filter.trim()
+    if (trimmed.length > 512) {
+      return { ok: false, error: '包含正则不能超过 512 个字符' }
+    }
+    if (trimmed) {
+      const compiled = compileClashRegex(trimmed)
+      if (!compiled.ok) {
+        return { ok: false, error: `包含正则语法无效：${compiled.error}` }
+      }
+    }
+    value.filter = trimmed
+  } else if (!partial) {
+    value.filter = ''
+  }
+
+  if (data.excludeFilter !== undefined) {
+    if (typeof data.excludeFilter !== 'string') {
+      return { ok: false, error: '排除正则格式无效' }
+    }
+    const trimmed = data.excludeFilter.trim()
+    if (trimmed.length > 512) {
+      return { ok: false, error: '排除正则不能超过 512 个字符' }
+    }
+    if (trimmed) {
+      const compiled = compileClashRegex(trimmed)
+      if (!compiled.ok) {
+        return { ok: false, error: `排除正则语法无效：${compiled.error}` }
+      }
+    }
+    value.excludeFilter = trimmed
+  } else if (!partial) {
+    value.excludeFilter = ''
+  }
+
+  return { ok: true, value }
+}
+
 /**
  * 提取各协议的关键身份参数，用于辅助在改名场景下保持原有节点 id 与分组归属
  */
@@ -93,7 +215,12 @@ function getProtocolKeyParam(type: string, config: Record<string, unknown>): str
   }
 }
 
-function takeFromQueue<T>(map: Map<string, T[]>, key: string, usedIds: Set<string>, getId: (item: T) => string): T | null {
+function takeFromQueue<T>(
+  map: Map<string, T[]>,
+  key: string,
+  usedIds: Set<string>,
+  getId: (item: T) => string
+): T | null {
   const queue = map.get(key)
   if (!queue || queue.length === 0) return null
   while (queue.length > 0) {
@@ -108,9 +235,11 @@ function takeFromQueue<T>(map: Map<string, T[]>, key: string, usedIds: Set<strin
 // GET /api/subscriptions - 获取所有订阅
 export async function GET(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
+    const baseUrl = getTrustedBaseUrl(request)
+
     // ponytail: select 排除 yamlContent —— 列表页不用它，整份 YAML 白传
     const subscriptions = await prisma.subscription.findMany({
       select: {
@@ -118,6 +247,12 @@ export async function GET(request: NextRequest) {
         name: true,
         url: true,
         enabled: true,
+        providerToken: true,
+        proxyMode: true,
+        interval: true,
+        namePrefix: true,
+        filter: true,
+        excludeFilter: true,
         lastSyncAt: true,
         _count: { select: { nodes: true } },
         groups: {
@@ -129,7 +264,18 @@ export async function GET(request: NextRequest) {
       },
     })
 
-    return NextResponse.json(subscriptions)
+    const withRelayUrls = await Promise.all(
+      subscriptions.map(async (sub) => {
+        const token = await ensureProviderToken(sub)
+        return {
+          ...sub,
+          providerToken: token,
+          relayUrl: buildRelayUrl(baseUrl, token),
+        }
+      })
+    )
+
+    return NextResponse.json(withRelayUrls)
   } catch (error) {
     console.error('获取订阅失败:', error)
     return NextResponse.json({ error: '获取订阅失败' }, { status: 500 })
@@ -139,7 +285,7 @@ export async function GET(request: NextRequest) {
 // POST /api/subscriptions - 创建订阅
 export async function POST(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     const parsedBody = await parseJsonBody(request)
@@ -158,6 +304,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'YAML 内容格式无效' }, { status: 400 })
     }
 
+    const optsResult = validateProviderOptions(parsedBody.data, { partial: false })
+    if (!optsResult.ok) {
+      return NextResponse.json({ error: optsResult.error }, { status: 400 })
+    }
+
     const trimmedName = name.trim()
     const trimmedUrl = typeof url === 'string' ? url.trim() : ''
     const hasYaml = typeof yamlContent === 'string' && yamlContent.trim() !== ''
@@ -169,6 +320,13 @@ export async function POST(request: NextRequest) {
     if (trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
       return NextResponse.json({ error: '订阅链接必须为有效的 http 或 https URL' }, { status: 400 })
     }
+
+    // 纯 YAML 导入没有远程链接，强制使用中转模式；有链接时默认直连
+    const proxyMode = trimmedUrl ? (optsResult.value.proxyMode ?? 'direct') : 'relay'
+    const interval = optsResult.value.interval ?? DEFAULT_PROVIDER_INTERVAL
+    const namePrefix = optsResult.value.namePrefix ?? ''
+    const filter = optsResult.value.filter ?? ''
+    const excludeFilter = optsResult.value.excludeFilter ?? ''
 
     // 先在事务外解析并校验节点内容，避免失败时留下孤儿订阅与空分组
     let normalizedProxies: ReturnType<typeof ClashParser.normalizeProxy>[] = []
@@ -184,9 +342,16 @@ export async function POST(request: NextRequest) {
       if (validatedProxies.length === 0) {
         return NextResponse.json({ error: '未解析出有效的代理节点' }, { status: 400 })
       }
-      normalizedProxies = validatedProxies.map(ClashParser.normalizeProxy)
+      normalizedProxies = applyProxyFiltersAndPrefix(
+        validatedProxies.map(ClashParser.normalizeProxy),
+        { filter, excludeFilter, namePrefix, dedupeNames: false }
+      )
+      if (normalizedProxies.length === 0) {
+        return NextResponse.json({ error: '应用过滤规则后未保留任何有效节点' }, { status: 400 })
+      }
     }
 
+    const token = nanoid(32)
     const subscription = await prisma.$transaction(async (tx) => {
       // ponytail: 有 URL 就不存 yamlContent —— 同步时从 URL 拉最新，存整份快照既占空间又会读到旧数据。
       // 仅纯粘贴（无 URL）时保留 yaml 作为唯一的再同步源。
@@ -195,6 +360,12 @@ export async function POST(request: NextRequest) {
           name: trimmedName,
           url: trimmedUrl,
           yamlContent: trimmedUrl ? null : (yamlContent as string) || null,
+          providerToken: token,
+          proxyMode,
+          interval,
+          namePrefix,
+          filter,
+          excludeFilter,
         },
       })
 
@@ -227,9 +398,11 @@ export async function POST(request: NextRequest) {
       return sub
     })
 
+    const baseUrl = getTrustedBaseUrl(request)
     return NextResponse.json(
       {
         ...subscription,
+        relayUrl: buildRelayUrl(baseUrl, token),
         nodeCount: normalizedProxies.length,
       },
       { status: 201 }
@@ -240,10 +413,10 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// PUT /api/subscriptions - 同步订阅或更新信息
+// PUT /api/subscriptions - 同步订阅、轮换中转令牌或更新信息
 export async function PUT(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     const parsedBody = await parseJsonBody(request)
@@ -257,6 +430,37 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 })
     }
     const subId = id.trim()
+    const baseUrl = getTrustedBaseUrl(request)
+
+    if (action === 'rotateToken') {
+      const existing = await prisma.subscription.findUnique({
+        where: { id: subId },
+        select: { id: true },
+      })
+      if (!existing) {
+        return NextResponse.json({ error: '订阅不存在' }, { status: 404 })
+      }
+
+      const nextToken = nanoid(32)
+      const updated = await prisma.subscription.update({
+        where: { id: subId },
+        data: { providerToken: nextToken },
+      })
+
+      let resync = { affected: 0, failures: [] as string[] }
+      try {
+        resync = await regenerateConfigsReferencingTargets({ subscriptionIds: [subId] }, baseUrl)
+      } catch (err) {
+        console.error('重置令牌后联动重生成配置失败:', err)
+      }
+
+      return NextResponse.json({
+        ...updated,
+        relayUrl: buildRelayUrl(baseUrl, nextToken),
+        configsUpdated: resync.affected,
+        configsFailed: resync.failures,
+      })
+    }
 
     if (action === 'sync') {
       const subscription = await prisma.subscription.findUnique({
@@ -266,6 +470,9 @@ export async function PUT(request: NextRequest) {
           name: true,
           url: true,
           yamlContent: true,
+          namePrefix: true,
+          filter: true,
+          excludeFilter: true,
         },
       })
 
@@ -319,7 +526,22 @@ export async function PUT(request: NextRequest) {
         )
       }
 
-      const normalizedProxies = validatedProxies.map(ClashParser.normalizeProxy)
+      const normalizedProxies = applyProxyFiltersAndPrefix(
+        validatedProxies.map(ClashParser.normalizeProxy),
+        {
+          filter: subscription.filter,
+          excludeFilter: subscription.excludeFilter,
+          namePrefix: subscription.namePrefix,
+          dedupeNames: false,
+        }
+      )
+      if (normalizedProxies.length === 0) {
+        return NextResponse.json(
+          { error: '同步中止：过滤后未保留任何有效节点，已保留原有节点' },
+          { status: 400 }
+        )
+      }
+
       console.log(`[订阅同步] ${subscription.name}: 准备增量同步 ${normalizedProxies.length} 个节点`)
 
       const syncResult = await prisma.$transaction(
@@ -333,6 +555,10 @@ export async function PUT(request: NextRequest) {
               where: { subscriptionId: subId },
             }),
           ])
+
+          const previousGroupIds = existingNodes
+            .map((node) => node.groupId)
+            .filter((groupId): groupId is string => Boolean(groupId))
 
           let defaultGroup = existingGroups.find((g) => g.name.endsWith('默认'))
           if (!defaultGroup) {
@@ -534,6 +760,7 @@ export async function PUT(request: NextRequest) {
 
           return {
             defaultGroup,
+            previousGroupIds,
             stats: {
               updated: toUpdate.length,
               created: toCreate.length,
@@ -549,10 +776,14 @@ export async function PUT(request: NextRequest) {
         `[订阅同步] ${subscription.name}: 完成同步 (总计 ${normalizedProxies.length}, 新增 ${syncResult.stats.created}, 更新 ${syncResult.stats.updated}, 删除 ${syncResult.stats.deleted})`
       )
 
-      // 节点变更后，联动重算整组引用了本订阅分组的配置（失败不阻断同步本身）
+      // 节点变更后，联动重算引用了本订阅默认分组或节点曾归属分组的配置（失败不阻断同步本身）
       let resync = { affected: 0, failures: [] as string[] }
       try {
-        resync = await regenerateConfigsReferencingGroups(await listSubscriptionGroupIds(subId))
+        const subGroupIds = await listSubscriptionGroupIds(subId)
+        const affectedGroupIds = Array.from(
+          new Set([...subGroupIds, ...syncResult.previousGroupIds])
+        )
+        resync = await regenerateConfigsReferencingTargets({ groupIds: affectedGroupIds }, baseUrl)
       } catch (error) {
         console.error(`[订阅同步] ${subscription.name}: 联动重生成配置失败`, error)
       }
@@ -568,7 +799,7 @@ export async function PUT(request: NextRequest) {
       })
     }
 
-    // 更新订阅基础信息
+    // 更新订阅基础信息与代理集参数
     const { name, url, enabled } = body
 
     if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
@@ -585,20 +816,67 @@ export async function PUT(request: NextRequest) {
     if (enabled !== undefined && typeof enabled !== 'boolean') {
       return NextResponse.json({ error: 'enabled 必须为布尔值' }, { status: 400 })
     }
-    if (name === undefined && url === undefined && enabled === undefined) {
+
+    const optsResult = validateProviderOptions(body, { partial: true })
+    if (!optsResult.ok) {
+      return NextResponse.json({ error: optsResult.error }, { status: 400 })
+    }
+
+    const hasAnyField =
+      name !== undefined ||
+      url !== undefined ||
+      enabled !== undefined ||
+      Object.keys(optsResult.value).length > 0
+
+    if (!hasAnyField) {
       return NextResponse.json({ error: '没有可更新的字段' }, { status: 400 })
     }
 
+    const existing = await prisma.subscription.findUnique({
+      where: { id: subId },
+      select: { id: true, url: true, proxyMode: true, providerToken: true },
+    })
+    if (!existing) {
+      return NextResponse.json({ error: '订阅不存在' }, { status: 404 })
+    }
+
+    const nextUrl = typeof url === 'string' ? url.trim() : existing.url
+    const nextProxyMode = optsResult.value.proxyMode ?? existing.proxyMode
+    if (nextProxyMode === 'direct' && !nextUrl.trim()) {
+      return NextResponse.json({ error: '直连模式必须填写远程订阅链接' }, { status: 400 })
+    }
+
+    const nextToken = existing.providerToken || nanoid(32)
     const subscription = await prisma.subscription.update({
       where: { id: subId },
       data: {
         ...(typeof name === 'string' ? { name: name.trim() } : {}),
-        ...(typeof url === 'string' ? { url: url.trim() } : {}),
+        ...(typeof url === 'string' ? { url: nextUrl } : {}),
         ...(typeof enabled === 'boolean' ? { enabled } : {}),
+        ...(optsResult.value.proxyMode !== undefined ? { proxyMode: optsResult.value.proxyMode } : {}),
+        ...(optsResult.value.interval !== undefined ? { interval: optsResult.value.interval } : {}),
+        ...(optsResult.value.namePrefix !== undefined ? { namePrefix: optsResult.value.namePrefix } : {}),
+        ...(optsResult.value.filter !== undefined ? { filter: optsResult.value.filter } : {}),
+        ...(optsResult.value.excludeFilter !== undefined
+          ? { excludeFilter: optsResult.value.excludeFilter }
+          : {}),
+        ...(!existing.providerToken ? { providerToken: nextToken } : {}),
       },
     })
 
-    return NextResponse.json(subscription)
+    let resync = { affected: 0, failures: [] as string[] }
+    try {
+      resync = await regenerateConfigsReferencingTargets({ subscriptionIds: [subId] }, baseUrl)
+    } catch (err) {
+      console.error('更新订阅后联动重生成配置失败:', err)
+    }
+
+    return NextResponse.json({
+      ...subscription,
+      relayUrl: buildRelayUrl(baseUrl, nextToken),
+      configsUpdated: resync.affected,
+      configsFailed: resync.failures,
+    })
   } catch (error) {
     if (isPrismaErrorCode(error, 'P2025')) {
       return NextResponse.json({ error: '订阅不存在' }, { status: 404 })
@@ -611,7 +889,7 @@ export async function PUT(request: NextRequest) {
 // DELETE /api/subscriptions - 删除订阅
 export async function DELETE(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     const { searchParams } = new URL(request.url)
@@ -622,15 +900,18 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 })
     }
 
-    // 删除前预警：本订阅的分组可能被配置整组引用，删除会让那些引用失效
+    const groupIds = await listSubscriptionGroupIds(id)
+
+    // 删除前预警：本订阅的分组或代理集可能被配置引用，删除会让那些引用失效
     if (!force) {
-      const referencedConfigs = await findConfigsReferencingGroups(
-        await listSubscriptionGroupIds(id)
-      )
+      const referencedConfigs = await findConfigsReferencingTargets({
+        groupIds,
+        subscriptionIds: [id],
+      })
       if (referencedConfigs.length > 0) {
         return NextResponse.json(
           {
-            error: `有 ${referencedConfigs.length} 份配置整组引用了该订阅的分组，删除后这些引用会失效`,
+            error: `有 ${referencedConfigs.length} 份配置引用了该订阅或其分组，删除后这些引用会失效`,
             referencedConfigs,
           },
           { status: 409 }
@@ -661,6 +942,16 @@ export async function DELETE(request: NextRequest) {
 
     if (!deleted) {
       return NextResponse.json({ error: '订阅不存在' }, { status: 404 })
+    }
+
+    try {
+      const baseUrl = getTrustedBaseUrl(request)
+      await regenerateConfigsReferencingTargets(
+        { groupIds, subscriptionIds: [id] },
+        baseUrl
+      )
+    } catch (err) {
+      console.error('删除订阅后联动重生成配置失败:', err)
     }
 
     return NextResponse.json({ success: true })

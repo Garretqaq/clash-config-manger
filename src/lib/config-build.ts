@@ -1,3 +1,4 @@
+import { nanoid } from 'nanoid'
 import { prisma } from './db'
 import { ClashGenerator } from './clash-generator'
 import {
@@ -14,8 +15,18 @@ import {
   validateRuleProviders,
   type RuleProviderItem,
 } from './clash-rule-providers'
+import {
+  buildProxyProvidersMap,
+  extractRelayBaseUrlFromContent,
+  findConflictingProxyNames,
+  findDuplicateProxyNames,
+  validateProxyGroupMeta,
+  type ProxyGroupMeta,
+} from './clash-proxy-providers'
 import { validateDns, type DnsConfig } from './clash-dns'
 import type { NodeMappingItem } from './types'
+
+export { findConflictingProxyNames, findDuplicateProxyNames }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -62,6 +73,13 @@ export function validateNodeMapping(
         item.id.trim() !== ''
       ) {
         cleanItems.push({ type: 'nodeGroup', id: item.id })
+      } else if (
+        isPlainObject(item) &&
+        item.type === 'subscription' &&
+        typeof item.id === 'string' &&
+        item.id.trim() !== ''
+      ) {
+        cleanItems.push({ type: 'subscription', id: item.id })
       } else {
         return null
       }
@@ -77,6 +95,13 @@ export function isNodeGroupRef(
   item: NodeMappingItem
 ): item is { type: 'nodeGroup'; id: string } {
   return typeof item === 'object' && item !== null && item.type === 'nodeGroup'
+}
+
+/** 远程订阅引用（展开为 Mihomo proxy-provider 键名写入分组的 use） */
+export function isSubscriptionRef(
+  item: NodeMappingItem
+): item is { type: 'subscription'; id: string } {
+  return typeof item === 'object' && item !== null && item.type === 'subscription'
 }
 
 export interface NodeGroupSnapshot {
@@ -128,13 +153,16 @@ export function detectGroupCycle(
 export interface ResolvedProxies {
   proxies: ReturnType<typeof ClashGenerator.generateProxies>
   nodeNameMapping: Record<string, string[]>
+  useMapping: Record<string, string[]>
+  proxyProviders: Record<string, object>
   /** 不同节点使用了相同 name 的情况（生成出的 YAML 会非法） */
-  duplicateNames: string[]
+  duplicateProxyNames: DuplicateProxyName[]
 }
 
 /**
  * 按 nodeMapping 计算每个 proxy-group 的成员名列表。
  * `{type:'nodeGroup'}` 在此展开为该分组的全部节点（按分组内顺序）；
+ * `{type:'subscription'}` 归属 use 段，此处跳过；
  * 同一节点既被单独选中、又被整体分组带入时按节点 id 去重，保留首次出现的位置。
  */
 export function buildNodeNameMapping(
@@ -162,6 +190,10 @@ export function buildNodeNameMapping(
         continue
       }
 
+      if (item.type === 'subscription') {
+        continue
+      }
+
       const snapshot = nodeGroups.get(item.id)
       if (!snapshot) continue
       for (const node of snapshot.nodes) {
@@ -178,32 +210,82 @@ export function buildNodeNameMapping(
   return result
 }
 
-/** 找出被不同节点重复使用的 name */
-export function findDuplicateProxyNames(proxies: Array<{ name: string }>): string[] {
-  const counts = new Map<string, number>()
-  for (const proxy of proxies) {
-    counts.set(proxy.name, (counts.get(proxy.name) ?? 0) + 1)
+/**
+ * 按 nodeMapping 与 providerKeyBySubId 计算每个 proxy-group 的 use 列表（保序去重）
+ */
+export function buildUseMapping(
+  nodeMapping: Record<string, NodeMappingItem[]>,
+  providerKeyBySubId: Map<string, string>
+): Record<string, string[]> {
+  const result: Record<string, string[]> = {}
+
+  for (const [groupName, items] of Object.entries(nodeMapping)) {
+    const keys: string[] = []
+    const seen = new Set<string>()
+
+    for (const item of items) {
+      if (!isSubscriptionRef(item)) continue
+      const key = providerKeyBySubId.get(item.id)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      keys.push(key)
+    }
+
+    result[groupName] = keys
   }
-  return Array.from(counts.entries())
-    .filter(([, count]) => count > 1)
-    .map(([name]) => name)
+
+  return result
 }
 
-/** 将重名列表格式化为可展示的错提示 */
-export function formatDuplicateNamesMessage(names: string[]): string {
-  const preview = names
+export interface DuplicateProxyName {
+  name: string
+  /** 重名节点各自来自的节点池分组名（无归属时为「未分组」） */
+  sources: string[]
+}
+
+/** 将重名列表格式化为可展示的错提示（带来源分组，便于定位改名） */
+export function formatDuplicateNamesMessage(duplicates: DuplicateProxyName[]): string {
+  const preview = duplicates
     .slice(0, 5)
-    .map((name) => `「${name}」`)
+    .map(({ name, sources }) =>
+      sources.length > 0 ? `「${name}」（${sources.join('、')}）` : `「${name}」`
+    )
     .join('、')
-  const suffix = names.length > 5 ? ` 等 ${names.length} 个` : ''
+  const suffix = duplicates.length > 5 ? ` 等 ${duplicates.length} 个` : ''
   return `节点名重复：${preview}${suffix}，请先在节点页改名后再保存`
 }
 
+function resolveEffectiveBaseUrl(baseUrl?: string, existingContent?: string): string {
+  if (baseUrl && baseUrl.trim()) {
+    return baseUrl.trim().replace(/\/+$/, '')
+  }
+
+  const configured = (process.env.APP_URL || process.env.NEXTAUTH_URL || '').trim()
+  if (configured) {
+    try {
+      const parsed = new URL(configured)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin
+      }
+    } catch {
+      // 忽略格式无效的环境变量 URL
+    }
+  }
+
+  const fromContent = extractRelayBaseUrlFromContent(existingContent)
+  if (fromContent) {
+    return fromContent
+  }
+
+  return `http://localhost:${process.env.PORT || '3000'}`
+}
+
 /**
- * 按 nodeMapping（分组名 → 节点 ID / 子分组 / 节点池分组整组引用）从数据库加载节点并展开为生成器输入
+ * 按 nodeMapping（分组名 → 节点 ID / 子分组 / 节点池分组整组引用 / 远程订阅）从数据库加载节点与订阅并展开为生成器输入
  */
 export async function resolveProxies(
-  nodeMapping: Record<string, NodeMappingItem[]>
+  nodeMapping: Record<string, NodeMappingItem[]>,
+  options: { baseUrl?: string; existingContent?: string } = {}
 ): Promise<ResolvedProxies> {
   const items = Object.values(nodeMapping).flat()
 
@@ -215,10 +297,15 @@ export async function resolveProxies(
       items.filter(isNodeGroupRef).map((item) => item.id)
     )
   )
+  const subscriptionIds = Array.from(
+    new Set(
+      items.filter(isSubscriptionRef).map((item) => item.id)
+    )
+  )
 
-  const nodeGroups =
+  const [nodeGroups, subscriptionsRaw] = await Promise.all([
     nodeGroupIds.length > 0
-      ? await prisma.group.findMany({
+      ? prisma.group.findMany({
           where: { id: { in: nodeGroupIds } },
           select: {
             id: true,
@@ -230,7 +317,60 @@ export async function resolveProxies(
             },
           },
         })
-      : []
+      : Promise.resolve([]),
+    subscriptionIds.length > 0
+      ? prisma.subscription.findMany({
+          where: { id: { in: subscriptionIds } },
+          select: {
+            id: true,
+            name: true,
+            url: true,
+            enabled: true,
+            providerToken: true,
+            proxyMode: true,
+            interval: true,
+            namePrefix: true,
+            filter: true,
+            excludeFilter: true,
+          },
+        })
+      : Promise.resolve([]),
+  ])
+
+  // 为处于中转模式（或无 URL）且缺少 providerToken 的历史订阅懒生成令牌并落库
+  const subscriptions = await Promise.all(
+    subscriptionsRaw.map(async (sub) => {
+      const needsRelay = sub.proxyMode === 'relay' || !sub.url.trim()
+      if (needsRelay && !sub.providerToken) {
+        const nextToken = nanoid(32)
+        await prisma.subscription.update({
+          where: { id: sub.id },
+          data: { providerToken: nextToken },
+        })
+        return { ...sub, providerToken: nextToken }
+      }
+      return sub
+    })
+  )
+
+  // 按 nodeMapping 中出现的顺序排列订阅，保证 proxy-providers 输出键顺序稳定
+  const subById = new Map(subscriptions.map((sub) => [sub.id, sub]))
+  const orderedSubscriptions = subscriptionIds
+    .map((id) => subById.get(id))
+    .filter((sub): sub is (typeof subscriptions)[number] => Boolean(sub))
+
+  const effectiveBaseUrl =
+    orderedSubscriptions.length > 0
+      ? resolveEffectiveBaseUrl(options.baseUrl, options.existingContent)
+      : ''
+
+  const { proxyProviders, providerKeyBySubId } = buildProxyProvidersMap(
+    orderedSubscriptions,
+    {
+      baseUrl: effectiveBaseUrl,
+      userAgent: process.env.SUBSCRIPTION_USER_AGENT?.trim(),
+    }
+  )
 
   const nodeGroupSnapshots = new Map<string, NodeGroupSnapshot>(
     nodeGroups.map((group) => [
@@ -266,14 +406,63 @@ export async function resolveProxies(
 
   const nodeNames = new Map(nodes.map((node) => [node.id, node.name]))
   const nodeNameMapping = buildNodeNameMapping(nodeMapping, nodeNames, nodeGroupSnapshots)
-  const duplicateNames = findDuplicateProxyNames(proxies)
+  const useMapping = buildUseMapping(nodeMapping, providerKeyBySubId)
+  const duplicateProxyNames = await describeDuplicateProxyNames(nodes, proxies, nodeGroupSnapshots)
 
-  return { proxies, nodeNameMapping, duplicateNames }
+  return { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames }
+}
+
+/**
+ * 重名只会在生成失败路径上用到，所以来源分组的补查也放在这里，不拖慢正常生成
+ */
+async function describeDuplicateProxyNames(
+  nodes: Array<{ name: string; groupId: string | null }>,
+  proxies: Array<{ name: string }>,
+  nodeGroupSnapshots: Map<string, NodeGroupSnapshot>
+): Promise<DuplicateProxyName[]> {
+  const duplicateNames = findDuplicateProxyNames(proxies)
+  if (duplicateNames.length === 0) return []
+
+  const duplicateSet = new Set(duplicateNames)
+  const involvedNodes = nodes.filter((node) => duplicateSet.has(node.name))
+
+  const groupNames = new Map<string, string>(
+    Array.from(nodeGroupSnapshots.values()).map((group) => [group.id, group.name])
+  )
+  const unresolvedGroupIds = Array.from(
+    new Set(
+      involvedNodes
+        .map((node) => node.groupId)
+        .filter((id): id is string => Boolean(id) && !groupNames.has(id as string))
+    )
+  )
+  if (unresolvedGroupIds.length > 0) {
+    const rows = await prisma.group.findMany({
+      where: { id: { in: unresolvedGroupIds } },
+      select: { id: true, name: true },
+    })
+    for (const row of rows) groupNames.set(row.id, row.name)
+  }
+
+  const sourcesByName = new Map<string, Set<string>>()
+  for (const node of involvedNodes) {
+    const source = node.groupId ? (groupNames.get(node.groupId) ?? '已删除分组') : '未分组'
+    const set = sourcesByName.get(node.name)
+    if (set) set.add(source)
+    else sourcesByName.set(node.name, new Set([source]))
+  }
+
+  return duplicateNames.map((name) => ({
+    name,
+    sources: Array.from(sourcesByName.get(name) ?? []),
+  }))
 }
 
 export interface BuildConfigParams {
   skeletonContent: string
   nodeMapping: Record<string, NodeMappingItem[]>
+  groupMeta?: unknown
+  baseUrl?: string
   rules?: unknown
   ruleProviders?: unknown
   dns?: unknown
@@ -288,7 +477,7 @@ export type BuildConfigResult =
  * `/api/configs`、动态分享与规则集联动重生成共用。
  */
 export async function buildConfigContent(params: BuildConfigParams): Promise<BuildConfigResult> {
-  const { skeletonContent, nodeMapping, rules, ruleProviders, dns } = params
+  const { skeletonContent, nodeMapping, groupMeta, baseUrl, rules, ruleProviders, dns } = params
 
   const cycle = detectGroupCycle(nodeMapping)
   if (cycle) {
@@ -297,6 +486,15 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
       status: 400,
       error: `分组引用存在循环: ${cycle.join(' -> ')}`,
     }
+  }
+
+  let validatedGroupMeta: Record<string, ProxyGroupMeta> | undefined
+  if (groupMeta !== undefined) {
+    const metaResult = validateProxyGroupMeta(groupMeta)
+    if (!metaResult.ok) {
+      return { ok: false, status: 400, error: metaResult.error }
+    }
+    validatedGroupMeta = metaResult.value
   }
 
   let validatedRules: string[] | undefined
@@ -361,13 +559,25 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
     }
   }
 
-  const { proxies, nodeNameMapping, duplicateNames } = await resolveProxies(nodeMapping)
+  const { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames } =
+    await resolveProxies(nodeMapping, { baseUrl, existingContent: skeletonContent })
 
-  if (duplicateNames.length > 0) {
+  if (duplicateProxyNames.length > 0) {
     return {
       ok: false,
       status: 400,
-      error: formatDuplicateNamesMessage(duplicateNames),
+      error: formatDuplicateNamesMessage(duplicateProxyNames),
+    }
+  }
+
+  const conflicts = findConflictingProxyNames(proxies, Object.keys(nodeMapping))
+  if (conflicts.length > 0) {
+    const preview = conflicts.slice(0, 5).map((name) => `「${name}」`).join('、')
+    const suffix = conflicts.length > 5 ? ` 等 ${conflicts.length} 个` : ''
+    return {
+      ok: false,
+      status: 400,
+      error: `节点名与策略组或内置策略名冲突：${preview}${suffix}，请先在节点页改名后再保存`,
     }
   }
 
@@ -376,6 +586,9 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
       template: skeletonContent,
       proxies,
       nodeMapping: nodeNameMapping,
+      useMapping,
+      proxyProviders,
+      groupMeta: validatedGroupMeta,
       removeUnusedGroups: true,
       rules: validatedRules,
       ruleProviders: validatedRuleProviders,
@@ -396,25 +609,35 @@ export interface RegenerateConfigParams {
   providers: RuleProviderItem[]
   /** 覆盖规则（如规则集改名后的引用重写）；缺省沿用 content 内的规则 */
   rules?: RuleItem[]
+  baseUrl?: string
 }
 
 /**
- * 用最新的规则集定义/规则重算一份已保存配置的 content（规则集库变更时联动调用）
+ * 用最新的规则集定义/规则重算一份已保存配置的 content（规则集库或上游节点/订阅变更时联动调用）
  */
 export async function regenerateConfigContent(params: RegenerateConfigParams): Promise<string> {
-  const { config, providers, rules } = params
+  const { config, providers, rules, baseUrl } = params
 
   const nodeMapping = validateNodeMapping(safeParseJsonObject(config.nodeMapping, {})) ?? {}
-  const { proxies, nodeNameMapping, duplicateNames } = await resolveProxies(nodeMapping)
+  const { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames } =
+    await resolveProxies(nodeMapping, { baseUrl, existingContent: config.content })
 
-  if (duplicateNames.length > 0) {
-    throw new Error(formatDuplicateNamesMessage(duplicateNames))
+  if (duplicateProxyNames.length > 0) {
+    throw new Error(formatDuplicateNamesMessage(duplicateProxyNames))
+  }
+
+  const conflicts = findConflictingProxyNames(proxies, Object.keys(nodeMapping))
+  if (conflicts.length > 0) {
+    const preview = conflicts.slice(0, 5).map((name) => `「${name}」`).join('、')
+    throw new Error(`节点名与策略组或内置策略名冲突：${preview}`)
   }
 
   return ClashGenerator.generate({
     template: config.content,
     proxies,
     nodeMapping: nodeNameMapping,
+    useMapping,
+    proxyProviders,
     removeUnusedGroups: true,
     rules: rules ? serializeRules(rules) : undefined,
     ruleProviders: serializeRuleProviders(providers),

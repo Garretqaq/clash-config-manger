@@ -1,9 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { getTrustedBaseUrl } from '@/lib/base-url'
+import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
+
+async function resyncAffectedGroups(groupIds: Array<string | null | undefined>, request: NextRequest) {
+  const uniqueIds = Array.from(
+    new Set(groupIds.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))
+  )
+  if (uniqueIds.length === 0) return
+  try {
+    await regenerateConfigsReferencingGroups(uniqueIds, getTrustedBaseUrl(request))
+  } catch (error) {
+    console.error('节点变更后联动重生成配置失败:', error)
+  }
+}
 
 const RESERVED_CONFIG_KEYS = new Set(['name', 'type', 'server', 'port'])
 
@@ -244,6 +258,10 @@ export async function POST(request: NextRequest) {
       },
     })
 
+    if (groupId) {
+      await resyncAffectedGroups([groupId], request)
+    }
+
     return NextResponse.json(
       {
         ...node,
@@ -301,14 +319,25 @@ export async function PUT(request: NextRequest) {
         }
       }
 
+      const cleanNodeIds = nodeIds.map((id) => id.trim())
+      const previousNodes = await prisma.proxyNode.findMany({
+        where: { id: { in: cleanNodeIds } },
+        select: { groupId: true },
+      })
+
       await prisma.proxyNode.updateMany({
         where: {
-          id: { in: nodeIds.map((id) => id.trim()) },
+          id: { in: cleanNodeIds },
         },
         data: {
           groupId: normalizedGroupId,
         },
       })
+
+      await resyncAffectedGroups(
+        [...previousNodes.map((n) => n.groupId), normalizedGroupId],
+        request
+      )
 
       return NextResponse.json({ success: true })
     }
@@ -331,9 +360,15 @@ export async function PUT(request: NextRequest) {
         }
       }
 
+      const targetId = body.id.trim()
+      const previousNode = await prisma.proxyNode.findUnique({
+        where: { id: targetId },
+        select: { groupId: true },
+      })
+
       const updatedNode = await prisma.proxyNode.update({
         where: {
-          id: body.id.trim(),
+          id: targetId,
         },
         data: {
           name,
@@ -344,6 +379,8 @@ export async function PUT(request: NextRequest) {
           groupId,
         },
       })
+
+      await resyncAffectedGroups([previousNode?.groupId, groupId], request)
 
       return NextResponse.json({
         ...updatedNode,
@@ -410,11 +447,23 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: '缺少节点 ID' }, { status: 400 })
     }
 
+    const previousNodes = await prisma.proxyNode.findMany({
+      where: { id: { in: uniqueNodeIds } },
+      select: { groupId: true },
+    })
+
     const result = await prisma.proxyNode.deleteMany({
       where: {
         id: { in: uniqueNodeIds },
       },
     })
+
+    if (result.count > 0) {
+      await resyncAffectedGroups(
+        previousNodes.map((n) => n.groupId),
+        request
+      )
+    }
 
     return NextResponse.json({ success: true, deleted: result.count })
   } catch (error) {

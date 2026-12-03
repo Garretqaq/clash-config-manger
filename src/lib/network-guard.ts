@@ -258,15 +258,20 @@ export async function assertSafeConnectTarget(
   return resolved[0]
 }
 
+export interface SafeFetchResponse {
+  text: string
+  headers: Record<string, string>
+}
+
 /**
- * 安全拉取文本资源：
+ * 安全拉取文本资源及响应头：
  * - 强制校验 http:/https: 与私网 IP（redirect: 'manual' 逐跳校验 Location）
  * - 超时中断与流式按字节计数防 OOM
  */
-export async function safeFetchText(
+export async function safeFetchResponse(
   url: string,
   options: SafeFetchOptions = {}
-): Promise<string> {
+): Promise<SafeFetchResponse> {
   const timeoutMs =
     typeof options.timeoutMs === 'number' && options.timeoutMs > 0
       ? options.timeoutMs
@@ -320,6 +325,11 @@ export async function safeFetchText(
         throw new Error(`获取远程资源失败: HTTP ${response.status}`)
       }
 
+      const headers: Record<string, string> = {}
+      response.headers.forEach((value, key) => {
+        headers[key.toLowerCase()] = value
+      })
+
       const contentLengthHeader = response.headers.get('content-length')
       if (contentLengthHeader) {
         const declaredLength = Number(contentLengthHeader)
@@ -334,7 +344,7 @@ export async function safeFetchText(
         if (Buffer.byteLength(text, 'utf8') > maxBytes) {
           throw new Error(`响应体积超过限制 (${maxBytes} 字节)`)
         }
-        return text
+        return { text, headers }
       }
 
       const reader = response.body.getReader()
@@ -358,7 +368,7 @@ export async function safeFetchText(
         reader.releaseLock()
       }
 
-      return Buffer.concat(chunks, totalBytes).toString('utf8')
+      return { text: Buffer.concat(chunks, totalBytes).toString('utf8'), headers }
     }
   } catch (error) {
     if (controller.signal.aborted) {
@@ -370,4 +380,15 @@ export async function safeFetchText(
   } finally {
     clearTimeout(timeoutId)
   }
+}
+
+/**
+ * 安全拉取文本资源（仅返回响应正文）
+ */
+export async function safeFetchText(
+  url: string,
+  options: SafeFetchOptions = {}
+): Promise<string> {
+  const { text } = await safeFetchResponse(url, options)
+  return text
 }

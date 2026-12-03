@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { getTrustedBaseUrl } from '@/lib/base-url'
 import {
   countProviderUsage,
   ensurePresetRuleProviders,
@@ -265,7 +266,10 @@ export async function PUT(request: NextRequest) {
     })) as RuleProviderRow
 
     const renamedFrom = existing.name !== updated.name ? existing.name : undefined
-    const sync = await syncConfigsForProvider(updated, { renamedFrom })
+    const sync = await syncConfigsForProvider(updated, {
+      renamedFrom,
+      baseUrl: getTrustedBaseUrl(request),
+    })
 
     return NextResponse.json({
       ...serializeProvider(updated, sync.affected),
@@ -310,7 +314,10 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    const sync = configs.length > 0 ? await removeProviderReferences(existing) : { affected: 0, failures: [] }
+    const sync =
+      configs.length > 0
+        ? await removeProviderReferences(existing, { baseUrl: getTrustedBaseUrl(request) })
+        : { affected: 0, failures: [] }
     await prisma.ruleProvider.delete({ where: { id } })
 
     return NextResponse.json({

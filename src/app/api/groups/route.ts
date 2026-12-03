@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { getTrustedBaseUrl } from '@/lib/base-url'
 import { findConfigsReferencingGroups } from '@/lib/node-group-references'
+import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
@@ -195,6 +197,12 @@ export async function DELETE(request: NextRequest) {
         where: { id },
       })
     })
+
+    try {
+      await regenerateConfigsReferencingGroups([id], getTrustedBaseUrl(request))
+    } catch (error) {
+      console.error('删除分组后联动重生成配置失败:', error)
+    }
 
     return NextResponse.json({ success: true })
   } catch (error) {

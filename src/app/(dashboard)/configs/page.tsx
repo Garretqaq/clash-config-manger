@@ -26,7 +26,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog"
-import { Save, Server, Folder, Plus, Loader2, AlertCircle } from "lucide-react"
+import { Save, Server, Folder, Plus, Loader2, AlertCircle, AlertTriangle, Cloud } from "lucide-react"
 import { ErrorState, PageLoading } from "@/components/ui/states"
 import { cn } from "@/lib/utils"
 import { ClashGenerator } from "@/lib/clash-generator"
@@ -38,6 +38,15 @@ import {
   validateRuleProviders,
   type RuleProviderItem,
 } from "@/lib/clash-rule-providers"
+import {
+  buildProxyProvidersMap,
+  findConflictingProxyNames,
+  findDuplicateProxyNames,
+  parseProxyGroupMeta,
+  validateProxyGroupMeta,
+  DEFAULT_PROVIDER_INTERVAL,
+  type ProxyGroupMeta,
+} from "@/lib/clash-proxy-providers"
 import { RulesEditor } from "@/components/config/rules-editor"
 import { RuleProvidersEditor } from "@/components/config/rule-providers-editor"
 import { DnsEditor } from "@/components/config/dns-editor"
@@ -48,24 +57,30 @@ import type {
   ProxyNode,
   Template,
   Group,
+  Subscription,
   NodeMappingValue,
+  SubscriptionProviderMount,
   RuleProviderRecord,
   RuleSnippetRecord,
 } from "@/lib/types"
 import { DroppableNodePool, DraggableGroupCard } from "@/components/config/shared-components"
+import { AddGroupDialog, EditGroupMetaDialog } from "@/components/config/group-dialogs"
 import { applySnippetProviders, applySnippetRules } from "@/lib/rule-snippet-utils"
 import {
-  RESERVED_GROUP_NAMES,
   extractGroupNames,
   buildPreviewNodes,
+  isSubscriptionProviderMount,
+  isGroupLevelItem,
   createHandleDragEnd,
   createHandleRemoveNode,
   createHandleRemoveGroup,
   createHandleRemoveNestedGroup,
+  createHandleRemoveSubscriptionProvider,
   createHandleRemoveMountedGroup,
   separateNestedGroupsAndNodes,
   convertToSaveFormat,
   generateNodeMappingNames,
+  generateUseMapping,
 } from "@/components/config/shared-utils"
 
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
@@ -82,6 +97,7 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 function buildConfigSnapshot(
   templateId: string,
   nodeMapping: Record<string, NodeMappingValue[]>,
+  groupMeta: Record<string, ProxyGroupMeta>,
   rules: RuleItem[],
   ruleProviders: RuleProviderItem[],
   dns: DnsConfig
@@ -89,6 +105,7 @@ function buildConfigSnapshot(
   return JSON.stringify({
     templateId,
     nodeMapping: convertToSaveFormat(nodeMapping),
+    groupMeta,
     rules,
     ruleProviders,
     dns,
@@ -101,16 +118,18 @@ function buildTemplateState(template: Template) {
   groupNames.forEach((name) => {
     mapping[name] = []
   })
+  const parsedGroupMeta = parseProxyGroupMeta(template.content)
   const parsedRules = parseRules(template.content)
   const parsedProviders = parseRuleProviders(template.content)
   const parsedDns = parseDns(template.content)
-  return { mapping, parsedRules, parsedProviders, parsedDns }
+  return { mapping, parsedGroupMeta, parsedRules, parsedProviders, parsedDns }
 }
 
 export default function ConfigsPage() {
   const router = useRouter()
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -118,14 +137,16 @@ export default function ConfigsPage() {
 
   const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null)
   const [nodeMapping, setNodeMapping] = useState<Record<string, NodeMappingValue[]>>({})
+  const [groupMeta, setGroupMeta] = useState<Record<string, ProxyGroupMeta>>({})
   const [configName, setConfigName] = useState("")
   const [activeNode, setActiveNode] = useState<ProxyNode | null>(null)
   const [activeGroupName, setActiveGroupName] = useState<string | null>(null)
+  const [activeSubName, setActiveSubName] = useState<string | null>(null)
 
   const [isSaveOpen, setIsSaveOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isAddGroupOpen, setIsAddGroupOpen] = useState(false)
-  const [newGroupName, setNewGroupName] = useState("")
+  const [editingMetaGroup, setEditingMetaGroup] = useState<string | null>(null)
   const [nodePoolWidth, setNodePoolWidth] = useState(360)
   const [rules, setRules] = useState<RuleItem[]>([])
   const [ruleProviders, setRuleProviders] = useState<RuleProviderItem[]>([])
@@ -181,12 +202,20 @@ export default function ConfigsPage() {
 
     setSelectedTemplate(template)
     setNodeMapping(base.mapping)
+    setGroupMeta(base.parsedGroupMeta)
     setRules(base.parsedRules)
     setRuleProviders(providers)
     setDns(base.parsedDns)
     if (libraryData) setLibrary(Array.isArray(libraryData) ? libraryData : [])
     setBaselineSnapshot(
-      buildConfigSnapshot(template.id, base.mapping, base.parsedRules, providers, base.parsedDns)
+      buildConfigSnapshot(
+        template.id,
+        base.mapping,
+        base.parsedGroupMeta,
+        base.parsedRules,
+        providers,
+        base.parsedDns
+      )
     )
   }, [])
 
@@ -194,10 +223,10 @@ export default function ConfigsPage() {
     if (!selectedTemplate || !baselineSnapshot) return false
     if (configName.trim() !== "") return true
     return (
-      buildConfigSnapshot(selectedTemplate.id, nodeMapping, rules, ruleProviders, dns) !==
+      buildConfigSnapshot(selectedTemplate.id, nodeMapping, groupMeta, rules, ruleProviders, dns) !==
       baselineSnapshot
     )
-  }, [selectedTemplate, baselineSnapshot, configName, nodeMapping, rules, ruleProviders, dns])
+  }, [selectedTemplate, baselineSnapshot, configName, nodeMapping, groupMeta, rules, ruleProviders, dns])
 
   useEffect(() => {
     if (!isDirty) return
@@ -231,46 +260,68 @@ export default function ConfigsPage() {
 
     const loadAll = async () => {
       try {
-        const [nodesRes, templatesRes, groupsRes, libraryRes, snippetsRes] = await Promise.all([
-          fetch("/api/nodes", { signal: controller.signal }),
-          fetch("/api/templates", { signal: controller.signal }),
-          fetch("/api/groups", { signal: controller.signal }),
-          fetch("/api/rule-providers", { signal: controller.signal }),
-          fetch("/api/rule-snippets", { signal: controller.signal }),
-        ])
+        const [nodesRes, templatesRes, groupsRes, subsRes, libraryRes, snippetsRes] =
+          await Promise.all([
+            fetch("/api/nodes", { signal: controller.signal }),
+            fetch("/api/templates", { signal: controller.signal }),
+            fetch("/api/groups", { signal: controller.signal }),
+            fetch("/api/subscriptions", { signal: controller.signal }),
+            fetch("/api/rule-providers", { signal: controller.signal }),
+            fetch("/api/rule-snippets", { signal: controller.signal }),
+          ])
 
-        if (!nodesRes.ok || !templatesRes.ok || !groupsRes.ok || !libraryRes.ok || !snippetsRes.ok) {
+        if (
+          !nodesRes.ok ||
+          !templatesRes.ok ||
+          !groupsRes.ok ||
+          !subsRes.ok ||
+          !libraryRes.ok ||
+          !snippetsRes.ok
+        ) {
           const failedRes = !nodesRes.ok
             ? nodesRes
             : !templatesRes.ok
               ? templatesRes
               : !groupsRes.ok
                 ? groupsRes
-                : !libraryRes.ok
-                  ? libraryRes
-                  : snippetsRes
+                : !subsRes.ok
+                  ? subsRes
+                  : !libraryRes.ok
+                    ? libraryRes
+                    : snippetsRes
           const msg = await readErrorMessage(failedRes, `加载数据失败 (${failedRes.status})`)
           setLoadError(msg)
           return
         }
 
-        const [nodesData, templatesData, groupsData, libraryData, snippetsData] = (await Promise.all([
-          nodesRes.json(),
-          templatesRes.json(),
-          groupsRes.json(),
-          libraryRes.json(),
-          snippetsRes.json(),
-        ])) as [ProxyNode[], Template[], Group[], RuleProviderRecord[], RuleSnippetRecord[]]
+        const [nodesData, templatesData, groupsData, subsData, libraryData, snippetsData] =
+          (await Promise.all([
+            nodesRes.json(),
+            templatesRes.json(),
+            groupsRes.json(),
+            subsRes.json(),
+            libraryRes.json(),
+            snippetsRes.json(),
+          ])) as [
+            ProxyNode[],
+            Template[],
+            Group[],
+            Subscription[],
+            RuleProviderRecord[],
+            RuleSnippetRecord[],
+          ]
 
         if (controller.signal.aborted) return
 
         const safeNodes = Array.isArray(nodesData) ? nodesData : []
         const safeTemplates = Array.isArray(templatesData) ? templatesData : []
         const safeGroups = Array.isArray(groupsData) ? groupsData : []
+        const safeSubs = Array.isArray(subsData) ? subsData : []
 
         setLoadError(null)
         setNodes(safeNodes)
         setGroups(safeGroups)
+        setSubscriptions(safeSubs)
         setTemplates(safeTemplates)
         setLibrary(Array.isArray(libraryData) ? libraryData : [])
         setSnippets(Array.isArray(snippetsData) ? snippetsData : [])
@@ -303,45 +354,117 @@ export default function ConfigsPage() {
     setReloadTick((t) => t + 1)
   }
 
-  // 实时更新预览（按 node.id 去重 + try/catch 保护）
-  const { previewContent, previewError } = useMemo(() => {
+  // 实时更新预览（按 node.id 去重 + proxy-providers + 重名/冲突即时预警）
+  const { previewContent, previewError, previewWarnings } = useMemo(() => {
     if (!selectedTemplate || !selectedTemplate.content) {
-      return { previewContent: "", previewError: null as string | null }
+      return {
+        previewContent: "",
+        previewError: null as string | null,
+        previewWarnings: [] as string[],
+      }
     }
     try {
       const allSelectedNodes = buildPreviewNodes(nodeMapping)
       const proxyConfigs = ClashGenerator.generateProxies(allSelectedNodes)
+
+      const warnings: string[] = []
+      const dupNames = findDuplicateProxyNames(proxyConfigs)
+      if (dupNames.length > 0) {
+        const previewList = dupNames.slice(0, 3).map((n) => `「${n}」`).join("、")
+        const suffix = dupNames.length > 3 ? ` 等 ${dupNames.length} 个` : ""
+        warnings.push(`存在重名节点：${previewList}${suffix}，保存前请先在节点页改名`)
+      }
+      const conflictNames = findConflictingProxyNames(proxyConfigs, Object.keys(nodeMapping))
+      if (conflictNames.length > 0) {
+        warnings.push(
+          `节点名与策略组或内置策略名冲突：${conflictNames.map((n) => `「${n}」`).join("、")}`
+        )
+      }
+
+      const subById = new Map(subscriptions.map((s) => [s.id, s]))
+      const referencedSubIds = Array.from(
+        new Set(
+          Object.values(nodeMapping)
+            .flat()
+            .filter(isSubscriptionProviderMount)
+            .map((item) => item.id)
+        )
+      )
+      const referencedSubs = referencedSubIds
+        .map((id) => subById.get(id))
+        .filter((s): s is Subscription => Boolean(s))
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          url: s.url,
+          enabled: s.enabled,
+          providerToken: s.providerToken,
+          relayUrl: s.relayUrl,
+          proxyMode: s.proxyMode ?? "direct",
+          interval: s.interval ?? DEFAULT_PROVIDER_INTERVAL,
+          namePrefix: s.namePrefix ?? "",
+          filter: s.filter ?? "",
+          excludeFilter: s.excludeFilter ?? "",
+        }))
+
+      const origin = typeof window !== "undefined" ? window.location.origin : ""
+      const { proxyProviders, providerKeyBySubId } = buildProxyProvidersMap(referencedSubs, {
+        baseUrl: origin,
+      })
+
       const nodeMappingNames = generateNodeMappingNames(nodeMapping)
+      const useMapping = generateUseMapping(nodeMapping, providerKeyBySubId)
+
       const preview = ClashGenerator.generate({
         template: selectedTemplate.content,
         proxies: proxyConfigs,
         nodeMapping: nodeMappingNames,
+        useMapping,
+        proxyProviders,
+        groupMeta,
         removeUnusedGroups: true,
         rules: serializeRules(rules),
         ruleProviders: serializeRuleProviders(ruleProviders),
         dns: serializeDns(dns),
       })
-      return { previewContent: preview, previewError: null as string | null }
+      return {
+        previewContent: preview,
+        previewError: null as string | null,
+        previewWarnings: warnings,
+      }
     } catch (error) {
       return {
         previewContent: "",
         previewError: error instanceof Error ? error.message : "YAML 预览生成失败",
+        previewWarnings: [] as string[],
       }
     }
-  }, [nodeMapping, selectedTemplate, rules, ruleProviders, dns])
+  }, [nodeMapping, groupMeta, subscriptions, selectedTemplate, rules, ruleProviders, dns])
 
   const handleDragStart = (event: DragStartEvent) => {
     const data = event.active.data.current as {
       node?: ProxyNode
       isGroupCard?: boolean
       groupName?: string
+      nodeGroup?: { name: string }
+      subscriptionProvider?: { name: string }
     }
     if (data?.node) {
       setActiveNode(data.node)
       setActiveGroupName(null)
+      setActiveSubName(null)
     } else if (data?.isGroupCard && data.groupName) {
       setActiveGroupName(data.groupName)
       setActiveNode(null)
+      setActiveSubName(null)
+    } else if (data?.nodeGroup) {
+      setActiveGroupName(data.nodeGroup.name)
+      setActiveNode(null)
+      setActiveSubName(null)
+    } else if (data?.subscriptionProvider) {
+      setActiveSubName(data.subscriptionProvider.name)
+      setActiveNode(null)
+      setActiveGroupName(null)
     }
   }
 
@@ -353,6 +476,7 @@ export default function ConfigsPage() {
   const handleDragCancel = useCallback(() => {
     setActiveNode(null)
     setActiveGroupName(null)
+    setActiveSubName(null)
   }, [])
 
   const handleRemoveNode = useMemo(
@@ -361,7 +485,14 @@ export default function ConfigsPage() {
   )
 
   const handleRemoveGroup = useMemo(
-    () => createHandleRemoveGroup(nodeMapping, setNodeMapping, rules),
+    () =>
+      createHandleRemoveGroup(nodeMapping, setNodeMapping, rules, (removedName) => {
+        setGroupMeta((prev) => {
+          const next = { ...prev }
+          delete next[removedName]
+          return next
+        })
+      }),
     [nodeMapping, rules]
   )
 
@@ -370,37 +501,59 @@ export default function ConfigsPage() {
     []
   )
 
+  const handleRemoveSubscriptionProvider = useMemo(
+    () => createHandleRemoveSubscriptionProvider(setNodeMapping),
+    []
+  )
+
   const handleRemoveMountedGroup = useMemo(
     () => createHandleRemoveMountedGroup(setNodeMapping),
     []
   )
 
-  const handleAddGroup = () => {
-    const trimmed = newGroupName.trim()
-    if (!trimmed) {
-      showToast({ title: "请输入分组名称", variant: "destructive" })
-      return
-    }
-    if (RESERVED_GROUP_NAMES.has(trimmed)) {
-      showToast({
-        title: "非法分组名称",
-        description: `不能使用内置策略名 "${trimmed}" 作为分组名称`,
-        variant: "destructive",
-      })
-      return
-    }
-    if (nodeMapping[trimmed]) {
-      showToast({ title: "分组已存在", description: "该分组名称已存在", variant: "destructive" })
-      return
-    }
+  const handleAddGroup = (payload: {
+    groupName: string
+    meta: ProxyGroupMeta
+    subscriptionIds: string[]
+    attachToGroups: string[]
+  }) => {
+    const { groupName: trimmed, meta, subscriptionIds, attachToGroups } = payload
+    const subById = new Map(subscriptions.map((s) => [s.id, s]))
+    const mountedSubs: SubscriptionProviderMount[] = subscriptionIds
+      .map((id) => subById.get(id))
+      .filter((s): s is Subscription => Boolean(s))
+      .map((s) => ({
+        type: "subscription",
+        id: s.id,
+        name: s.name,
+        proxyMode: s.proxyMode === "relay" || !s.url?.trim() ? "relay" : "direct",
+        enabled: s.enabled,
+        namePrefix: s.namePrefix,
+      }))
 
-    setNodeMapping((prev) => ({
-      ...prev,
-      [trimmed]: [],
-    }))
+    setNodeMapping((prev) => {
+      const next: Record<string, NodeMappingValue[]> = {
+        ...prev,
+        [trimmed]: mountedSubs,
+      }
+      for (const target of attachToGroups) {
+        if (!next[target]) continue
+        const currentItems = next[target]
+        const already = currentItems.some(
+          (item) => isGroupLevelItem(item) && item.type === "group" && item.name === trimmed
+        )
+        if (already) continue
+        const groupLevel = currentItems.filter(isGroupLevelItem)
+        const groupNodes = currentItems.filter(
+          (item): item is ProxyNode => !isGroupLevelItem(item)
+        )
+        next[target] = [...groupLevel, { type: "group", name: trimmed }, ...groupNodes]
+      }
+      return next
+    })
+
+    setGroupMeta((prev) => ({ ...prev, [trimmed]: meta }))
     showToast({ title: "添加成功", description: `分组 "${trimmed}" 已添加`, variant: "success" })
-    setIsAddGroupOpen(false)
-    setNewGroupName("")
   }
 
   const handleApplySnippet = (snippet: RuleSnippetRecord) => {
@@ -501,6 +654,12 @@ export default function ConfigsPage() {
       return
     }
 
+    const groupMetaValidation = validateProxyGroupMeta(groupMeta)
+    if (!groupMetaValidation.ok) {
+      showToast({ title: "分组设置校验失败", description: groupMetaValidation.error, variant: "destructive" })
+      return
+    }
+
     const nodeMappingIds = convertToSaveFormat(nodeMapping)
 
     setIsSaving(true)
@@ -512,6 +671,7 @@ export default function ConfigsPage() {
           name: trimmedName,
           templateId: selectedTemplate.id,
           nodeMapping: nodeMappingIds,
+          groupMeta: groupMetaValidation.value,
           rules: serializeRules(rules),
           ...(hasCompleteProviderIds(ruleProviders)
             ? { ruleProviderIds: ruleProviders.map((p) => p.id as string) }
@@ -522,7 +682,7 @@ export default function ConfigsPage() {
 
       if (res.ok) {
         setBaselineSnapshot(
-          buildConfigSnapshot(selectedTemplate.id, nodeMapping, rules, ruleProviders, dns)
+          buildConfigSnapshot(selectedTemplate.id, nodeMapping, groupMeta, rules, ruleProviders, dns)
         )
         setIsSaveOpen(false)
         setConfigName("")
@@ -553,13 +713,23 @@ export default function ConfigsPage() {
   }, [nodes])
 
   const poolGroupList = useMemo(() => {
-    const list: { id: string; name: string; nodes: ProxyNode[] }[] = []
+    const list: {
+      id: string
+      name: string
+      nodes: ProxyNode[]
+      subscriptionId?: string | null
+    }[] = []
     if (nodesByGroup["ungrouped"]?.length > 0) {
       list.push({ id: "ungrouped", name: "未分组", nodes: nodesByGroup["ungrouped"] })
     }
     groups.forEach((group) => {
       if (nodesByGroup[group.id]?.length > 0) {
-        list.push({ id: group.id, name: group.name, nodes: nodesByGroup[group.id] })
+        list.push({
+          id: group.id,
+          name: group.name,
+          nodes: nodesByGroup[group.id],
+          subscriptionId: group.subscriptionId,
+        })
       }
     })
     return list
@@ -595,11 +765,12 @@ export default function ConfigsPage() {
       onDragEnd={(event) => {
         setActiveNode(null)
         setActiveGroupName(null)
+        setActiveSubName(null)
         handleDragEnd(event)
       }}
       onDragCancel={handleDragCancel}
     >
-      <PageHeader title="配置生成" description="选择模板，把节点拖进分组，再保存为配置文件">
+      <PageHeader title="配置生成" description="选择模板，把节点或远程订阅拖进分组，再保存为配置文件">
         <Button size="sm" onClick={() => setIsSaveOpen(true)} disabled={!selectedTemplate || isSaving}>
           <Save />
           保存配置
@@ -607,14 +778,14 @@ export default function ConfigsPage() {
       </PageHeader>
 
       <div className="flex gap-5">
-        {/* 左侧：节点池（支持拖回，可调整宽度） */}
+        {/* 左侧：节点与代理集（支持拖回，可调整宽度） */}
         <ResizablePanel
           width={nodePoolWidth}
           minWidth={200}
           maxWidth={560}
           onWidthChange={setNodePoolWidth}
         >
-          <DroppableNodePool poolGroupList={poolGroupList} />
+          <DroppableNodePool poolGroupList={poolGroupList} subscriptions={subscriptions} />
         </ResizablePanel>
 
         {/* 右侧：分组配置 + 预览 */}
@@ -668,24 +839,34 @@ export default function ConfigsPage() {
                 <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                   {Object.keys(nodeMapping).map((groupName) => {
                     const items = nodeMapping[groupName] || []
-                    const { nestedGroups, mountedGroups, nodes: groupNodes } =
-                      separateNestedGroupsAndNodes(items, nodeMapping)
+                    const {
+                      nestedGroups,
+                      subscriptionProviders,
+                      mountedGroups,
+                      nodes: groupNodes,
+                    } = separateNestedGroupsAndNodes(items, nodeMapping)
 
                     return (
                       <DraggableGroupCard
                         key={groupName}
                         groupName={groupName}
+                        groupMeta={groupMeta[groupName]}
                         nodes={groupNodes}
                         nestedGroups={nestedGroups}
+                        subscriptionProviders={subscriptionProviders}
                         mountedGroups={mountedGroups}
                         onRemoveNode={(nodeId) => handleRemoveNode(groupName, nodeId)}
                         onRemoveGroup={() => handleRemoveGroup(groupName)}
                         onRemoveNestedGroup={(nestedGroupName) =>
                           handleRemoveNestedGroup(groupName, nestedGroupName)
                         }
+                        onRemoveSubscriptionProvider={(subscriptionId, subscriptionName) =>
+                          handleRemoveSubscriptionProvider(groupName, subscriptionId, subscriptionName)
+                        }
                         onRemoveMountedGroup={(nodeGroupId, nodeGroupName) =>
                           handleRemoveMountedGroup(groupName, nodeGroupId, nodeGroupName)
                         }
+                        onEditGroupMeta={() => setEditingMetaGroup(groupName)}
                       />
                     )
                   })}
@@ -727,7 +908,17 @@ export default function ConfigsPage() {
                 {previewContent ? `${previewContent.split("\n").length} 行` : "—"}
               </span>
             </CardHeader>
-            <CardContent className="pt-3">
+            <CardContent className="pt-3 space-y-2">
+              {previewWarnings.length > 0 && (
+                <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-300">
+                  {previewWarnings.map((warning) => (
+                    <div key={warning} className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{warning}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {previewError ? (
                 <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive-soft px-3 py-2 text-[12px] leading-relaxed">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -757,6 +948,12 @@ export default function ConfigsPage() {
           <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
             <Folder className="h-3.5 w-3.5 text-muted-foreground" />
             <span className="text-[12px] font-medium text-foreground">{activeGroupName}</span>
+          </div>
+        )}
+        {activeSubName && (
+          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
+            <Cloud className="h-3.5 w-3.5 text-sky-500" />
+            <span className="text-[12px] font-medium text-foreground">{activeSubName}</span>
           </div>
         )}
       </DragOverlay>
@@ -839,47 +1036,28 @@ export default function ConfigsPage() {
       </Dialog>
 
       {/* 添加分组对话框 */}
-      <Dialog
+      <AddGroupDialog
+        key={isAddGroupOpen ? "add-group-open" : "add-group-closed"}
         open={isAddGroupOpen}
+        onOpenChange={setIsAddGroupOpen}
+        existingGroupNames={Object.keys(nodeMapping)}
+        subscriptions={subscriptions}
+        onAdd={handleAddGroup}
+      />
+
+      {/* 编辑分组策略与筛选正则 */}
+      <EditGroupMetaDialog
+        key={editingMetaGroup ?? "__none__"}
+        open={editingMetaGroup !== null}
+        groupName={editingMetaGroup}
+        initialMeta={editingMetaGroup ? groupMeta[editingMetaGroup] : undefined}
         onOpenChange={(open) => {
-          setIsAddGroupOpen(open)
-          if (!open) setNewGroupName("")
+          if (!open) setEditingMetaGroup(null)
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>添加分组</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-1.5 py-1">
-            <div className="space-y-1.5">
-              <label className="text-[13px] font-medium" htmlFor="new-group-name">分组名称</label>
-              <Input
-                id="new-group-name"
-                placeholder="例如: 香港节点"
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    handleAddGroup()
-                  }
-                }}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsAddGroupOpen(false)
-                setNewGroupName("")
-              }}
-            >
-              取消
-            </Button>
-            <Button onClick={handleAddGroup}>添加分组</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onSave={(targetGroupName, meta) => {
+          setGroupMeta((prev) => ({ ...prev, [targetGroupName]: meta }))
+        }}
+      />
     </DndContext>
   )
 }

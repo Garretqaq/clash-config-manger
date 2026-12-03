@@ -1,7 +1,13 @@
 import yaml from "js-yaml"
 import type { DragEndEvent } from "@dnd-kit/core"
 import { arrayMove } from "@dnd-kit/sortable"
-import type { ProxyNode, NodeMappingValue, NodeMappingItem, NodeGroupMount } from "@/lib/types"
+import type {
+  ProxyNode,
+  NodeMappingValue,
+  NodeMappingItem,
+  NodeGroupMount,
+  SubscriptionProviderMount,
+} from "@/lib/types"
 import type { RuleItem } from "@/lib/clash-rules"
 import { showToast } from "@/components/ui/toast"
 
@@ -38,15 +44,15 @@ export function extractGroupNames(content: string): string[] {
   }
 }
 
-// ============== 分组级条目（嵌套分组 / 节点池分组整组引用） ==============
+// ============== 分组级条目（嵌套分组 / 节点池分组整组引用 / 远程订阅代理集） ==============
 export function isGroupLevelItem(
   item: NodeMappingValue
-): item is { type: "group"; name: string } | NodeGroupMount {
+): item is { type: "group"; name: string } | NodeGroupMount | SubscriptionProviderMount {
   return (
     typeof item === "object" &&
     item !== null &&
     "type" in item &&
-    (item.type === "group" || item.type === "nodeGroup")
+    (item.type === "group" || item.type === "nodeGroup" || item.type === "subscription")
   )
 }
 
@@ -55,6 +61,24 @@ export function isNodeGroupMount(item: NodeMappingValue): item is NodeGroupMount
   return (
     typeof item === "object" && item !== null && "type" in item && item.type === "nodeGroup"
   )
+}
+
+// ============== 远程订阅代理集挂载 ==============
+export function isSubscriptionProviderMount(
+  item: NodeMappingValue
+): item is SubscriptionProviderMount {
+  return (
+    typeof item === "object" && item !== null && "type" in item && item.type === "subscription"
+  )
+}
+
+/** 从分组条目列表安全移除单个普通节点（保留所有分组级条目） */
+export function removeNodeFromMappingItems(
+  items: NodeMappingValue[] | undefined,
+  nodeId: string
+): NodeMappingValue[] {
+  if (!items || items.length === 0) return []
+  return items.filter((item) => isGroupLevelItem(item) || item.id !== nodeId)
 }
 
 // ============== 预览节点按 node.id 去重 ==============
@@ -169,6 +193,7 @@ export function createHandleDragEnd(
       fromGroup?: boolean
       isGroupCard?: boolean
       nodeGroup?: NodeGroupMount
+      subscriptionProvider?: SubscriptionProviderMount
     }
     const overData = over.data.current as {
       node?: ProxyNode
@@ -207,6 +232,46 @@ export function createHandleDragEnd(
       showToast({
         title: "添加成功",
         description: `已将分组「${mounted.name}」（${mounted.nodes.length} 个节点）整体加入 ${targetGroup}`,
+        variant: "success",
+      })
+      return
+    }
+
+    // 场景0b: 将远程订阅代理集拖入配置分组
+    if (activeData?.subscriptionProvider && overData?.groupName) {
+      const provider = activeData.subscriptionProvider
+      const targetGroup = overData.groupName
+      const targetItems = nodeMapping[targetGroup] || []
+
+      if (
+        targetItems.some(
+          (item) => isSubscriptionProviderMount(item) && item.id === provider.id
+        )
+      ) {
+        showToast({
+          title: "无法操作",
+          description: `远程订阅「${provider.name}」已经在 ${targetGroup} 中`,
+          variant: "destructive",
+        })
+        return
+      }
+
+      setNodeMapping((prev) => {
+        const currentItems = prev[targetGroup] || []
+        const groupLevel = currentItems.filter(isGroupLevelItem)
+        const nodes = currentItems.filter(
+          (item): item is ProxyNode => !isGroupLevelItem(item)
+        )
+
+        return {
+          ...prev,
+          [targetGroup]: [...groupLevel, provider, ...nodes],
+        }
+      })
+
+      showToast({
+        title: "添加成功",
+        description: `已将远程订阅「${provider.name}」加入 ${targetGroup}`,
         variant: "success",
       })
       return
@@ -270,17 +335,14 @@ export function createHandleDragEnd(
       return
     }
 
-    // 场景2: 从分组拖回节点池
+    // 场景2: 从分组拖回节点池（保留所有分组级条目）
     if (activeData?.fromGroup && activeData?.node && activeData?.groupName && overData?.isPool) {
       const node = activeData.node
       const fromGroup = activeData.groupName
 
       setNodeMapping((prev) => ({
         ...prev,
-        [fromGroup]:
-          prev[fromGroup]?.filter(
-            (item) => !isGroupLevelItem(item) && item.id !== node.id
-          ) || [],
+        [fromGroup]: removeNodeFromMappingItems(prev[fromGroup], node.id),
       }))
 
       showToast({
@@ -336,15 +398,14 @@ export function createHandleDragEnd(
   }
 }
 
-// ============== 移除节点 ==============
+// ============== 移除节点（保留所有分组级条目） ==============
 export function createHandleRemoveNode(
   setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>
 ) {
   return (groupName: string, nodeId: string) => {
     setNodeMapping((prev) => ({
       ...prev,
-      [groupName]:
-        prev[groupName]?.filter((item) => !isGroupLevelItem(item) && item.id !== nodeId) || [],
+      [groupName]: removeNodeFromMappingItems(prev[groupName], nodeId),
     }))
   }
 }
@@ -353,7 +414,8 @@ export function createHandleRemoveNode(
 export function createHandleRemoveGroup(
   nodeMapping: Record<string, NodeMappingValue[]>,
   setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>,
-  rules?: RuleItem[]
+  rules?: RuleItem[],
+  onRemoved?: (groupName: string) => void
 ) {
   return (groupName: string) => {
     // 1. 检查是否被其他分组嵌套引用
@@ -387,6 +449,7 @@ export function createHandleRemoveGroup(
       delete newMapping[groupName]
       return newMapping
     })
+    onRemoved?.(groupName)
 
     showToast({ title: "删除成功", description: `分组 ${groupName} 已删除`, variant: "success" })
   }
@@ -419,12 +482,33 @@ export function createHandleRemoveNestedGroup(
   }
 }
 
-// ============== 分离嵌套分组和普通节点 ==============
+// ============== 移除远程订阅代理集 ==============
+export function createHandleRemoveSubscriptionProvider(
+  setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>
+) {
+  return (parentGroup: string, subscriptionId: string, subscriptionName: string) => {
+    setNodeMapping((prev) => ({
+      ...prev,
+      [parentGroup]: (prev[parentGroup] || []).filter(
+        (item) => !(isSubscriptionProviderMount(item) && item.id === subscriptionId)
+      ),
+    }))
+
+    showToast({
+      title: "移除成功",
+      description: `已从 ${parentGroup} 中移除订阅「${subscriptionName}」`,
+      variant: "success",
+    })
+  }
+}
+
+// ============== 分离嵌套分组、订阅代理集、整组挂载和普通节点 ==============
 export function separateNestedGroupsAndNodes(
   items: NodeMappingValue[],
   allNodeMapping: Record<string, NodeMappingValue[]>
 ): {
-  nestedGroups: Array<{ name: string; nodes: ProxyNode[] }>
+  nestedGroups: Array<{ name: string; nodes: ProxyNode[]; providerNames: string[] }>
+  subscriptionProviders: SubscriptionProviderMount[]
   mountedGroups: NodeGroupMount[]
   nodes: ProxyNode[]
 } {
@@ -433,19 +517,48 @@ export function separateNestedGroupsAndNodes(
       (item): item is { type: "group"; name: string } =>
         typeof item === "object" && item !== null && "type" in item && item.type === "group"
     )
-    .map((groupRef) => ({
-      name: groupRef.name,
-      nodes:
-        allNodeMapping[groupRef.name]?.filter(
-          (item): item is ProxyNode => !isGroupLevelItem(item)
-        ) || [],
-    }))
+    .map((groupRef) => {
+      const childItems = allNodeMapping[groupRef.name] || []
+      // 汇总子分组里的普通单节点与整组引用展开后的节点（按 id 去重）
+      const uniqueNodes = new Map<string, ProxyNode>()
+      const providerNames: string[] = []
+      const seenProviders = new Set<string>()
+
+      for (const child of childItems) {
+        if (isSubscriptionProviderMount(child)) {
+          if (!seenProviders.has(child.id)) {
+            seenProviders.add(child.id)
+            providerNames.push(child.name)
+          }
+          continue
+        }
+        if (isNodeGroupMount(child)) {
+          for (const node of child.nodes) {
+            if (!uniqueNodes.has(node.id)) uniqueNodes.set(node.id, node)
+          }
+          continue
+        }
+        if (!isGroupLevelItem(child) && !uniqueNodes.has(child.id)) {
+          uniqueNodes.set(child.id, child)
+        }
+      }
+
+      return {
+        name: groupRef.name,
+        nodes: Array.from(uniqueNodes.values()),
+        providerNames,
+      }
+    })
+
+  const subscriptionProviders = items.filter(
+    (item): item is SubscriptionProviderMount => isSubscriptionProviderMount(item)
+  )
 
   const mountedGroups = items.filter((item): item is NodeGroupMount => isNodeGroupMount(item))
 
   const nodes = items.filter((item): item is ProxyNode => !isGroupLevelItem(item))
 
-  return { nestedGroups, mountedGroups, nodes }
+  return { nestedGroups, subscriptionProviders, mountedGroups, nodes }
 }
 
 // ============== 移除整组挂载 ==============
@@ -478,9 +591,9 @@ export function convertToSaveFormat(
     nodeMappingIds[groupName] = items
       .map((item): NodeMappingItem | "" => {
         if (isGroupLevelItem(item)) {
-          return item.type === "group"
-            ? { type: "group", name: item.name }
-            : { type: "nodeGroup", id: item.id }
+          if (item.type === "group") return { type: "group", name: item.name }
+          if (item.type === "subscription") return { type: "subscription", id: item.id }
+          return { type: "nodeGroup", id: item.id }
         }
         return item.id
       })
@@ -488,6 +601,29 @@ export function convertToSaveFormat(
   }
 
   return nodeMappingIds
+}
+
+// ============== 生成分组 use 映射（供预览和 YAML 生成） ==============
+export function generateUseMapping(
+  nodeMapping: Record<string, NodeMappingValue[]>,
+  providerKeyBySubId: Map<string, string>
+): Record<string, string[]> {
+  const result: Record<string, string[]> = {}
+
+  for (const [groupName, items] of Object.entries(nodeMapping)) {
+    const keys: string[] = []
+    const seen = new Set<string>()
+    for (const item of items) {
+      if (!isSubscriptionProviderMount(item)) continue
+      const key = providerKeyBySubId.get(item.id)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      keys.push(key)
+    }
+    result[groupName] = keys
+  }
+
+  return result
 }
 
 // ============== 生成节点名称映射(用于预览和YAML生成) ==============
@@ -504,6 +640,10 @@ export function generateNodeMappingNames(
       if (isGroupLevelItem(item)) {
         if (item.type === "group") {
           names.push(item.name)
+          continue
+        }
+        if (item.type === "subscription") {
+          // 远程订阅代理集通过 use 字段引用，不进 proxies 列表
           continue
         }
         // 整组引用：展开为该分组当前的全部节点（按节点 id 去重）

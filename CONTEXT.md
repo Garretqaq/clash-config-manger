@@ -40,7 +40,9 @@
 
 ## 节点映射（Node Mapping）
 
-「分组名 → 该分组包含的成员」的对应关系，是配置生成时唯一由用户拖拽决定的输入。成员有三种：**节点 id**、**嵌套分组**（`{type:'group', name}`）、**整组引用**（`{type:'nodeGroup', id}`）。配置与模板的差异主要来自这里。
+「分组名 → 该分组包含的成员」的对应关系，是配置生成时唯一由用户拖拽决定的输入。成员有四种：**节点 id**、**嵌套分组**（`{type:'group', name}`）、**整组引用**（`{type:'nodeGroup', id}`）、**远程订阅代理集**（`{type:'subscription', id}`）。配置与模板的差异主要来自这里。
+
+若某个分组最终的 `proxies` 与 `use` 都为空，生成时会兜底写入 `DIRECT`，避免产出的 YAML 因空分组被 Clash/Mihomo 拒载。
 
 ## 规则（rules）
 
@@ -87,6 +89,15 @@
 **节点来自哪里不影响语义：** 分组通过 `subscriptionId` 绑定了一条订阅时，它就是"节点来自机场、跟随同步自动更新"的那类分组；节点也可以完全手工维护。两种都能被整组引用，生成时没有任何区别。
 
 **不要与「订阅」混淆：** 订阅是节点来源与同步单位；整组引用是它在配置里的使用形式。二者不是两份数据——分组引用订阅，不复制节点。
+
+## 代理集（Proxy Providers）
+
+一个 Clash 策略组除了静态列出 `proxies`，还可以通过 `use` 字段引用顶级 `proxy-providers` 中定义的远程订阅集合。Mihomo / Clash.Meta 客户端会按 `interval` 自动拉取最新节点，并独立显示每个机场的流量与到期状态。
+
+- **直连模式（direct）**：`proxy-providers[].url` 直接填机场原始订阅链接，并在生成 YAML 时附上客户端侧 `header.User-Agent`、`override.additional-prefix`、`filter` / `exclude-filter` 与 `health-check`。
+- **中转模式（relay）**：`proxy-providers[].url` 指向本系统公开中转端点 `/api/proxy-provider/{token}`。本系统在服务端代拉并转成干净的 Clash `proxies:` YAML（同时完成过滤、加前缀、内部重名消歧，并透传 `subscription-userinfo` 流量头），隐藏真实机场链接，适合分享或兼容非标准格式的机场订阅。
+
+**不要与「整组引用」混淆：** 整组引用把节点池分组展开成静态 `proxies`（适合后台手动混编/测速且兼容所有 Clash 客户端）；代理集让客户端按机场独立动态拉取，不进入 `proxies` 列表。
 
 ## 节点名唯一（Unique Proxy Name）
 

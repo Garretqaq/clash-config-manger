@@ -5,6 +5,14 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import {
   Dialog,
   DialogContent,
@@ -29,9 +37,18 @@ import {
   ChevronRight,
   Folder,
   FileText,
+  Pencil,
+  Copy,
+  KeyRound,
+  Check,
 } from "lucide-react"
 import type { Subscription } from "@/lib/types"
-import { formatDate } from "@/lib/utils"
+import { copyToClipboard, formatDate } from "@/lib/utils"
+import {
+  DEFAULT_EXCLUDE_FILTER,
+  DEFAULT_PROVIDER_INTERVAL,
+  compileClashRegex,
+} from "@/lib/clash-proxy-providers"
 import { retryDeleteWithReferenceGuard } from "@/lib/reference-guard"
 
 interface SubscriptionGroup {
@@ -45,6 +62,13 @@ interface SubscriptionWithGroups extends Subscription {
   groups?: SubscriptionGroup[]
 }
 
+const INTERVAL_PRESETS = [
+  { label: "1 小时", value: "3600" },
+  { label: "6 小时", value: "21600" },
+  { label: "12 小时", value: "43200" },
+  { label: "24 小时", value: "86400" },
+]
+
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
     const data = await res.json()
@@ -57,17 +81,51 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   return fallback
 }
 
+function formatIntervalLabel(seconds: number | undefined): string {
+  const value = seconds && seconds > 0 ? seconds : DEFAULT_PROVIDER_INTERVAL
+  if (value % 3600 === 0) return `${value / 3600}h`
+  if (value % 60 === 0) return `${value / 60}m`
+  return `${value}s`
+}
+
 export default function SubscriptionsPage() {
   const [subscriptions, setSubscriptions] = useState<SubscriptionWithGroups[]>([])
   const [loading, setLoading] = useState(true)
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set())
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [expandedSubs, setExpandedSubs] = useState<Set<string>>(new Set())
+  const { confirm } = useConfirmDialog()
+
+  // 添加订阅弹窗状态
   const [isAddOpen, setIsAddOpen] = useState(false)
   const [isAdding, setIsAdding] = useState(false)
   const [addTab, setAddTab] = useState("url")
-  const [newSub, setNewSub] = useState({ name: "", url: "" })
+  const [newSub, setNewSub] = useState({
+    name: "",
+    url: "",
+    proxyMode: "direct" as "direct" | "relay",
+    interval: String(DEFAULT_PROVIDER_INTERVAL),
+    namePrefix: "",
+    filter: "",
+    excludeFilter: DEFAULT_EXCLUDE_FILTER,
+  })
   const [yamlContent, setYamlContent] = useState("")
-  const [expandedSubs, setExpandedSubs] = useState<Set<string>>(new Set())
-  const { confirm } = useConfirmDialog()
+
+  // 编辑订阅弹窗状态
+  const [editingSub, setEditingSub] = useState<SubscriptionWithGroups | null>(null)
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [isRotatingToken, setIsRotatingToken] = useState(false)
+  const [editForm, setEditForm] = useState({
+    name: "",
+    url: "",
+    enabled: true,
+    proxyMode: "direct" as "direct" | "relay",
+    interval: String(DEFAULT_PROVIDER_INTERVAL),
+    namePrefix: "",
+    filter: "",
+    excludeFilter: "",
+    relayUrl: "",
+  })
 
   const fetchData = useCallback(async () => {
     try {
@@ -108,11 +166,32 @@ export default function SubscriptionsPage() {
     })
   }
 
+  const handleCopyRelayUrl = async (url: string, id: string) => {
+    const ok = await copyToClipboard(url)
+    if (!ok) {
+      showToast({ title: "复制失败", description: "请手动复制链接", variant: "destructive" })
+      return
+    }
+    setCopiedId(id)
+    showToast({ title: "已复制中转链接", variant: "success" })
+    setTimeout(() => {
+      setCopiedId((curr) => (curr === id ? null : curr))
+    }, 2000)
+  }
+
   const handleAddOpenChange = (open: boolean) => {
     setIsAddOpen(open)
     if (!open) {
       setAddTab("url")
-      setNewSub({ name: "", url: "" })
+      setNewSub({
+        name: "",
+        url: "",
+        proxyMode: "direct",
+        interval: String(DEFAULT_PROVIDER_INTERVAL),
+        namePrefix: "",
+        filter: "",
+        excludeFilter: DEFAULT_EXCLUDE_FILTER,
+      })
       setYamlContent("")
     }
   }
@@ -139,9 +218,38 @@ export default function SubscriptionsPage() {
       return
     }
 
+    const intervalNum = Number(newSub.interval.trim())
+    if (!Number.isInteger(intervalNum) || intervalNum < 60 || intervalNum > 604800) {
+      showToast({ title: "刷新间隔必须为 60-604800 秒之间的整数", variant: "destructive" })
+      return
+    }
+
+    if (newSub.filter.trim()) {
+      const check = compileClashRegex(newSub.filter.trim())
+      if (!check.ok) {
+        showToast({ title: "包含正则无效", description: check.error, variant: "destructive" })
+        return
+      }
+    }
+
+    if (newSub.excludeFilter.trim()) {
+      const check = compileClashRegex(newSub.excludeFilter.trim())
+      if (!check.ok) {
+        showToast({ title: "排除正则无效", description: check.error, variant: "destructive" })
+        return
+      }
+    }
+
     setIsAdding(true)
     try {
-      const payload: { name: string; url?: string; yamlContent?: string } = { name: trimmedName }
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        proxyMode: addTab === "yaml" ? "relay" : newSub.proxyMode,
+        interval: intervalNum,
+        namePrefix: newSub.namePrefix,
+        filter: newSub.filter.trim(),
+        excludeFilter: newSub.excludeFilter.trim(),
+      }
       if (addTab === "url") {
         payload.url = trimmedUrl
       } else {
@@ -163,13 +271,165 @@ export default function SubscriptionsPage() {
       const sub = await res.json()
       await fetchData()
       handleAddOpenChange(false)
-      const desc = sub.nodeCount ? `导入 ${sub.nodeCount} 个节点` : sub.name
+      const desc = sub.nodeCount
+        ? `导入 ${sub.nodeCount} 个节点`
+        : `${sub.name}（可在配置页作为代理集直接拖入分组）`
       showToast({ title: "添加成功", description: desc, variant: "success" })
     } catch (error) {
       console.error("添加订阅失败:", error)
       showToast({ title: "添加订阅失败", description: "网络错误，请稍后重试", variant: "destructive" })
     } finally {
       setIsAdding(false)
+    }
+  }
+
+  const openEditDialog = (sub: SubscriptionWithGroups) => {
+    const hasUrl = Boolean(sub.url && sub.url.trim())
+    const effectiveMode: "direct" | "relay" =
+      sub.proxyMode === "relay" || !hasUrl ? "relay" : "direct"
+
+    setEditingSub(sub)
+    setEditForm({
+      name: sub.name,
+      url: sub.url,
+      enabled: sub.enabled,
+      proxyMode: effectiveMode,
+      interval: String(sub.interval ?? DEFAULT_PROVIDER_INTERVAL),
+      namePrefix: sub.namePrefix ?? "",
+      filter: sub.filter ?? "",
+      excludeFilter: sub.excludeFilter ?? "",
+      relayUrl: sub.relayUrl ?? "",
+    })
+  }
+
+  const handleSaveEdit = async () => {
+    if (!editingSub || isSavingEdit) return
+
+    const trimmedName = editForm.name.trim()
+    const trimmedUrl = editForm.url.trim()
+    if (!trimmedName) {
+      showToast({ title: "订阅名称不能为空", variant: "destructive" })
+      return
+    }
+    if (editForm.proxyMode === "direct" && !trimmedUrl) {
+      showToast({ title: "直连模式必须填写远程订阅链接", variant: "destructive" })
+      return
+    }
+
+    const intervalNum = Number(editForm.interval.trim())
+    if (!Number.isInteger(intervalNum) || intervalNum < 60 || intervalNum > 604800) {
+      showToast({ title: "刷新间隔必须为 60-604800 秒之间的整数", variant: "destructive" })
+      return
+    }
+
+    if (editForm.filter.trim()) {
+      const check = compileClashRegex(editForm.filter.trim())
+      if (!check.ok) {
+        showToast({ title: "包含正则无效", description: check.error, variant: "destructive" })
+        return
+      }
+    }
+
+    if (editForm.excludeFilter.trim()) {
+      const check = compileClashRegex(editForm.excludeFilter.trim())
+      if (!check.ok) {
+        showToast({ title: "排除正则无效", description: check.error, variant: "destructive" })
+        return
+      }
+    }
+
+    setIsSavingEdit(true)
+    try {
+      const res = await fetch("/api/subscriptions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingSub.id,
+          name: trimmedName,
+          url: trimmedUrl,
+          enabled: editForm.enabled,
+          proxyMode: trimmedUrl ? editForm.proxyMode : "relay",
+          interval: intervalNum,
+          namePrefix: editForm.namePrefix,
+          filter: editForm.filter.trim(),
+          excludeFilter: editForm.excludeFilter.trim(),
+        }),
+      })
+
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "保存设置失败"))
+      }
+
+      const result = (await res.json()) as {
+        configsUpdated?: number
+        configsFailed?: string[]
+      }
+      await fetchData()
+      setEditingSub(null)
+
+      const linked = result.configsUpdated
+        ? `，并已联动重生成 ${result.configsUpdated} 份配置`
+        : ""
+      const failed = Array.isArray(result.configsFailed) && result.configsFailed.length > 0
+      showToast({
+        title: "保存成功",
+        description: failed
+          ? `设置已更新${linked}，${result.configsFailed!.length} 份配置重生成失败`
+          : `订阅设置已更新${linked}`,
+        variant: failed ? "destructive" : "success",
+      })
+    } catch (error) {
+      console.error("保存订阅设置失败:", error)
+      showToast({
+        title: "保存失败",
+        description: error instanceof Error ? error.message : "更新订阅设置失败",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSavingEdit(false)
+    }
+  }
+
+  const handleRotateToken = async () => {
+    if (!editingSub || isRotatingToken) return
+    const confirmed = await confirm({
+      title: "重置中转链接令牌",
+      description: "重置后原中转链接将立即失效，引用了该订阅的配置会自动重生成为新链接。确定继续吗？",
+      confirmText: "重置令牌",
+      variant: "destructive",
+    })
+    if (!confirmed) return
+
+    setIsRotatingToken(true)
+    try {
+      const res = await fetch("/api/subscriptions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: editingSub.id, action: "rotateToken" }),
+      })
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, "重置令牌失败"))
+      }
+      const data = (await res.json()) as { relayUrl?: string; configsUpdated?: number }
+      if (data.relayUrl) {
+        setEditForm((prev) => ({ ...prev, relayUrl: data.relayUrl! }))
+      }
+      await fetchData()
+      showToast({
+        title: "令牌已重置",
+        description: data.configsUpdated
+          ? `已更新中转链接，并同步重生成 ${data.configsUpdated} 份配置`
+          : "已生成新的中转链接",
+        variant: "success",
+      })
+    } catch (error) {
+      showToast({
+        title: "重置失败",
+        description: error instanceof Error ? error.message : "重置令牌失败",
+        variant: "destructive",
+      })
+    } finally {
+      setIsRotatingToken(false)
     }
   }
 
@@ -239,7 +499,7 @@ export default function SubscriptionsPage() {
         response: initial,
         forceUrl: `/api/subscriptions?id=${encodeURIComponent(id)}&force=true`,
         confirm,
-        title: "该订阅的分组仍被配置引用",
+        title: "该订阅或其分组仍被配置引用",
       })
       if (!res) return
 
@@ -270,7 +530,7 @@ export default function SubscriptionsPage() {
 
   return (
     <>
-      <PageHeader title="订阅管理" description="管理 Clash 订阅链接，同步获取节点">
+      <PageHeader title="订阅管理" description="管理 Clash 订阅链接、代理集拉取模式与节点过滤">
         <Button size="sm" onClick={() => setIsAddOpen(true)}>
           <Plus />
           添加订阅
@@ -295,6 +555,7 @@ export default function SubscriptionsPage() {
             const isSyncing = syncingIds.has(sub.id)
             const isExpanded = expandedSubs.has(sub.id)
             const hasUrl = Boolean(sub.url && sub.url.trim())
+            const isRelay = sub.proxyMode === "relay" || !hasUrl
             const groupsCount = sub.groups?.length || 0
             const nodeCount = sub._count?.nodes || 0
 
@@ -306,17 +567,25 @@ export default function SubscriptionsPage() {
                   </span>
 
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <p className="truncate text-[13px] font-medium text-foreground">{sub.name}</p>
                       <Badge variant={sub.enabled ? "success" : "secondary"}>
                         {sub.enabled ? "启用" : "禁用"}
                       </Badge>
+                      <Badge variant="secondary">
+                        {isRelay ? "中转" : "直连"} · {formatIntervalLabel(sub.interval)}
+                      </Badge>
+                      {sub.namePrefix ? (
+                        <Badge variant="mono" className="hidden sm:inline-flex">
+                          前缀: {sub.namePrefix}
+                        </Badge>
+                      ) : null}
                       <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                         {nodeCount} 节点
                       </span>
                     </div>
                     <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                      {hasUrl ? sub.url : "本地 YAML 导入（无远程订阅链接）"}
+                      {hasUrl ? sub.url : "本地 YAML 导入（通过本系统中转下发）"}
                     </p>
                   </div>
 
@@ -326,6 +595,21 @@ export default function SubscriptionsPage() {
                         {formatDate(sub.lastSyncAt)}
                       </span>
                     )}
+                    {isRelay && sub.relayUrl && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        title="复制代理集中转链接"
+                        aria-label={`复制 ${sub.name} 中转链接`}
+                        onClick={() => handleCopyRelayUrl(sub.relayUrl!, sub.id)}
+                      >
+                        {copiedId === sub.id ? (
+                          <Check className="text-[hsl(var(--success))]" />
+                        ) : (
+                          <Copy />
+                        )}
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
@@ -334,6 +618,15 @@ export default function SubscriptionsPage() {
                     >
                       {isSyncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                       {hasUrl ? "同步" : "重新解析"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="编辑订阅与代理集设置"
+                      aria-label={`编辑订阅 ${sub.name}`}
+                      onClick={() => openEditDialog(sub)}
+                    >
+                      <Pencil />
                     </Button>
                     <Button
                       variant="ghost"
@@ -380,7 +673,7 @@ export default function SubscriptionsPage() {
                       </div>
                     ) : (
                       <p className="mt-1.5 text-[12px] text-muted-foreground">
-                        暂无关联分组，同步订阅后将自动生成默认分组
+                        暂无节点池分组。配置页可直接将该订阅作为代理集拖入分组，或点上方「同步」拉取节点入库。
                       </p>
                     )}
                   </div>
@@ -393,17 +686,19 @@ export default function SubscriptionsPage() {
 
       {/* 添加订阅对话框 */}
       <Dialog open={isAddOpen} onOpenChange={handleAddOpenChange}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>添加订阅</DialogTitle>
-            <DialogDescription>远程链接会定时解析节点；YAML 导入直接解析粘贴的内容</DialogDescription>
+            <DialogDescription>
+              远程链接可手动同步到节点池，也可作为代理集（proxy-providers）由客户端定时自动拉取
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <Label htmlFor="sub-name">订阅名称</Label>
               <Input
                 id="sub-name"
-                placeholder="例如: 我的订阅"
+                placeholder="例如: 机场A"
                 value={newSub.name}
                 onChange={(e) => setNewSub((prev) => ({ ...prev, name: e.target.value }))}
               />
@@ -438,11 +733,118 @@ export default function SubscriptionsPage() {
                   placeholder={"mixed-port: 7890\nproxies:\n  - name: 节点1\n    type: trojan\n    …"}
                   value={yamlContent}
                   onChange={(e) => setYamlContent(e.target.value)}
-                  className="min-h-[200px] font-mono text-[12px] leading-relaxed"
+                  className="min-h-[160px] font-mono text-[12px] leading-relaxed"
                 />
-                <p className="text-[11px] text-muted-foreground">直接粘贴 Clash 配置文件或节点 URL 列表</p>
+                <p className="text-[11px] text-muted-foreground">
+                  直接粘贴 Clash 配置文件或节点 URL 列表（仅支持通过本系统中转下发）
+                </p>
               </TabsContent>
             </Tabs>
+
+            <div className="grid grid-cols-2 gap-3 rounded-md border bg-muted/20 p-3">
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">代理集下发模式</Label>
+                <Select
+                  value={addTab === "yaml" ? "relay" : newSub.proxyMode}
+                  disabled={addTab === "yaml"}
+                  onValueChange={(value) =>
+                    setNewSub((prev) => ({ ...prev, proxyMode: value as "direct" | "relay" }))
+                  }
+                >
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="direct">直连模式（客户端直连机场）</SelectItem>
+                    <SelectItem value="relay">中转模式（隐藏原链接/防兼容问题）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">客户端刷新间隔</Label>
+                <Select
+                  value={newSub.interval}
+                  onValueChange={(value) => setNewSub((prev) => ({ ...prev, interval: value }))}
+                >
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {INTERVAL_PRESETS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="sub-prefix" className="text-[12px]">
+                  节点名前缀（防多机场重名，可选）
+                </Label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewSub((prev) => ({
+                      ...prev,
+                      namePrefix: prev.name.trim() ? `[${prev.name.trim()}] ` : "[机场] ",
+                    }))
+                  }
+                  className="rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  使用订阅名作前缀
+                </button>
+              </div>
+              <Input
+                id="sub-prefix"
+                placeholder="例如：[机场A] "
+                value={newSub.namePrefix}
+                onChange={(e) => setNewSub((prev) => ({ ...prev, namePrefix: e.target.value }))}
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-filter" className="text-[12px]">
+                包含节点正则（可选）
+              </Label>
+              <Input
+                id="sub-filter"
+                placeholder="留空表示不过滤，例如：(?i)香港|日本|新加坡"
+                value={newSub.filter}
+                onChange={(e) => setNewSub((prev) => ({ ...prev, filter: e.target.value }))}
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="sub-exclude-filter" className="text-[12px]">
+                  排除节点正则（可选）
+                </Label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewSub((prev) => ({ ...prev, excludeFilter: DEFAULT_EXCLUDE_FILTER }))
+                  }
+                  className="rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  恢复默认排除规则
+                </button>
+              </div>
+              <Input
+                id="sub-exclude-filter"
+                placeholder="例如：(?i)剩余|流量|到期|官网"
+                value={newSub.excludeFilter}
+                onChange={(e) =>
+                  setNewSub((prev) => ({ ...prev, excludeFilter: e.target.value }))
+                }
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => handleAddOpenChange(false)}>
@@ -450,6 +852,214 @@ export default function SubscriptionsPage() {
             </Button>
             <Button onClick={handleAdd} disabled={isAdding}>
               {isAdding ? "提交中…" : addTab === "yaml" ? "导入" : "添加订阅"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 编辑订阅弹窗 */}
+      <Dialog
+        open={Boolean(editingSub)}
+        onOpenChange={(open) => {
+          if (!open && !isSavingEdit && !isRotatingToken) setEditingSub(null)
+        }}
+      >
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>编辑订阅</DialogTitle>
+            <DialogDescription>
+              修改代理集模式、刷新间隔或筛选规则后，引用该订阅的配置将自动重生成
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="edit-sub-name">订阅名称</Label>
+                <Input
+                  id="edit-sub-name"
+                  value={editForm.name}
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, name: e.target.value }))}
+                />
+              </div>
+              <label className="mt-6 flex cursor-pointer items-center gap-2 text-[12px]">
+                <Checkbox
+                  checked={editForm.enabled}
+                  onCheckedChange={(checked) =>
+                    setEditForm((prev) => ({ ...prev, enabled: checked === true }))
+                  }
+                />
+                <span>启用订阅</span>
+              </label>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-sub-url">订阅链接（本地导入可留空）</Label>
+              <Input
+                id="edit-sub-url"
+                placeholder="https://…"
+                value={editForm.url}
+                onChange={(e) => {
+                  const nextUrl = e.target.value
+                  setEditForm((prev) => ({
+                    ...prev,
+                    url: nextUrl,
+                    proxyMode: nextUrl.trim() ? prev.proxyMode : "relay",
+                  }))
+                }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-md border bg-muted/20 p-3">
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">代理集下发模式</Label>
+                <Select
+                  value={editForm.url.trim() ? editForm.proxyMode : "relay"}
+                  disabled={!editForm.url.trim()}
+                  onValueChange={(value) =>
+                    setEditForm((prev) => ({ ...prev, proxyMode: value as "direct" | "relay" }))
+                  }
+                >
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="direct">直连模式（客户端直连机场）</SelectItem>
+                    <SelectItem value="relay">中转模式（本系统转发过滤）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">客户端刷新间隔（秒）</Label>
+                <Input
+                  value={editForm.interval}
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, interval: e.target.value }))}
+                  className="h-8 font-mono text-[12px]"
+                />
+              </div>
+            </div>
+
+            {(editForm.proxyMode === "relay" || !editForm.url.trim()) && editForm.relayUrl && (
+              <div className="space-y-1.5 rounded-md border bg-muted/25 p-3">
+                <Label className="text-[12px]">中转代理集链接（供客户端 proxy-providers 拉取）</Label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={editForm.relayUrl}
+                    readOnly
+                    className="h-8 font-mono text-[11px]"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      editingSub && handleCopyRelayUrl(editForm.relayUrl, `${editingSub.id}-edit`)
+                    }
+                  >
+                    {editingSub && copiedId === `${editingSub.id}-edit` ? (
+                      <Check className="h-3.5 w-3.5 text-[hsl(var(--success))]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    复制
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRotateToken}
+                    disabled={isRotatingToken}
+                    title="作废旧链接并生成新令牌"
+                  >
+                    {isRotatingToken ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    )}
+                    重置
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="edit-sub-prefix" className="text-[12px]">
+                  节点名前缀
+                </Label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditForm((prev) => ({
+                      ...prev,
+                      namePrefix: prev.name.trim() ? `[${prev.name.trim()}] ` : "[机场] ",
+                    }))
+                  }
+                  className="rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  使用订阅名作前缀
+                </button>
+              </div>
+              <Input
+                id="edit-sub-prefix"
+                placeholder="例如：[机场A] "
+                value={editForm.namePrefix}
+                onChange={(e) => setEditForm((prev) => ({ ...prev, namePrefix: e.target.value }))}
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-sub-filter" className="text-[12px]">
+                包含节点正则（filter）
+              </Label>
+              <Input
+                id="edit-sub-filter"
+                placeholder="留空表示不过滤"
+                value={editForm.filter}
+                onChange={(e) => setEditForm((prev) => ({ ...prev, filter: e.target.value }))}
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="edit-sub-exclude-filter" className="text-[12px]">
+                  排除节点正则（exclude-filter）
+                </Label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditForm((prev) => ({ ...prev, excludeFilter: DEFAULT_EXCLUDE_FILTER }))
+                  }
+                  className="rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  填入默认排除规则
+                </button>
+              </div>
+              <Input
+                id="edit-sub-exclude-filter"
+                placeholder="例如：(?i)剩余|流量|到期|官网"
+                value={editForm.excludeFilter}
+                onChange={(e) =>
+                  setEditForm((prev) => ({ ...prev, excludeFilter: e.target.value }))
+                }
+                className="h-8 font-mono text-[12px]"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isSavingEdit || isRotatingToken}
+              onClick={() => setEditingSub(null)}
+            >
+              取消
+            </Button>
+            <Button type="button" onClick={handleSaveEdit} disabled={isSavingEdit || isRotatingToken}>
+              {isSavingEdit && <Loader2 className="animate-spin" />}
+              保存更改
             </Button>
           </DialogFooter>
         </DialogContent>
