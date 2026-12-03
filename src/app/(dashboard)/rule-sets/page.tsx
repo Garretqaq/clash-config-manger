@@ -495,7 +495,7 @@ export default function RuleSetsPage() {
   if (loadError) {
     return (
       <>
-        <PageHeader title="规则集库" description="集中管理规则集、托管规则与可复用规则片段" />
+        <PageHeader title="规则集管理" description="集中管理规则集、托管规则与可复用规则片段" />
         <ErrorState
           title="无法加载规则集数据"
           description={loadError}

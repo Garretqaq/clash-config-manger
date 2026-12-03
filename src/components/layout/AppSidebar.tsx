@@ -8,7 +8,6 @@ import {
   Network,
   Rss,
   FileCode2,
-  Settings2,
   FileText,
   Library,
   Share2,
@@ -21,8 +20,9 @@ import { ThemeToggle } from "./ThemeToggle"
 import { useAuth } from "@/contexts/AuthContext"
 
 /*
- * 导航分两组：数据来源（订阅 / 节点）与产出（模板 / 生成 / 配置 / 分享），
- * 顺序即工作流顺序。图标只做辅助，靠文字和选中条定位。
+ * 导航分三组：数据来源（订阅 / 节点）、素材（模板 / 规则集）、配置（列表 / 分享）。
+ * 「配置生成」是列表页里的动作（新建/编辑时进入 /configs），不占菜单位。
+ * 图标只做辅助，靠文字和选中条定位。
  */
 const navGroups = [
   {
@@ -33,11 +33,15 @@ const navGroups = [
     ],
   },
   {
-    label: "产出",
+    label: "素材",
     items: [
       { title: "模板管理", href: "/templates", icon: FileCode2 },
-      { title: "规则集库", href: "/rule-sets", icon: Library },
-      { title: "配置生成", href: "/configs", icon: Settings2 },
+      { title: "规则集管理", href: "/rule-sets", icon: Library },
+    ],
+  },
+  {
+    label: "配置",
+    items: [
       { title: "配置管理", href: "/generated-configs", icon: FileText },
       { title: "分享管理", href: "/shares", icon: Share2 },
     ],
