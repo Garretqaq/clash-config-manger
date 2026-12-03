@@ -142,6 +142,18 @@ export class ClashParser {
     const overrideUa = process.env.SUBSCRIPTION_USER_AGENT?.trim()
     const candidates = overrideUa ? [overrideUa] : [DEFAULT_SUBSCRIPTION_UA, ...SUBSCRIPTION_UA_FALLBACKS]
 
+    const targetHost = (() => {
+      try {
+        return new URL(url).host
+      } catch {
+        return url
+      }
+    })()
+    const egress = options.proxy
+      ? `${options.proxy.type}://${options.proxy.host}:${options.proxy.port}`
+      : '直连'
+    console.log(`[订阅拉取] 目标=${targetHost} 出口=${egress}`)
+
     let lastError: unknown
     let best: {
       config: ClashConfig
@@ -165,7 +177,7 @@ export class ClashParser {
           })
           const config = this.parseContent(text)
           const count = this.extractProxies(config).length
-          console.log(`[订阅拉取] UA=${userAgent} 成功，${text.length} 字节，${count} 个节点`)
+          console.log(`[订阅拉取] UA=${userAgent} 成功，${text.length} 字节，${count} 个节点（出口=${egress}）`)
 
           const result = {
             config,
@@ -192,12 +204,14 @@ export class ClashParser {
             continue
           }
 
-          console.warn(`[订阅拉取] UA=${userAgent} 失败: ${message}`)
+          console.warn(`[订阅拉取] UA=${userAgent} 失败: ${message}（目标=${targetHost} 出口=${egress}）`)
           if (err instanceof UpstreamHttpError && UA_RETRY_STATUSES.has(err.status)) {
             break
           }
-          // 网络类错误在最后一次尝试后也换 UA（不同客户端 UA 可能被区别对待）
-          if (isRetryableNetworkError(err)) break
+          // 网络层错误与 UA 无关：重试一次仍失败就结束，不再按 UA 重打 4 遍
+          if (isRetryableNetworkError(err)) {
+            throw new Error(`${message}（目标=${targetHost} 出口=${egress}，请检查容器/服务器的出网与代理是否可用）`)
+          }
           throw err
         }
       }
