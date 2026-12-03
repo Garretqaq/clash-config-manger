@@ -1,7 +1,14 @@
 import yaml from 'js-yaml'
 import type { ClashConfig, ClashProxyConfig } from './types'
-import { safeFetchResponse } from './network-guard'
+import { safeFetchResponse, UpstreamHttpError } from './network-guard'
 import { DEFAULT_SUBSCRIPTION_UA } from './clash-proxy-providers'
+
+// 可回退的 Clash 客户端 UA：部分服务商按 UA 白名单放行，
+// 被判定为「不支持的客户端」（4xx）时换下一个重试
+const SUBSCRIPTION_UA_FALLBACKS = ['mihomo/v1.18.0', 'Clash/v1.19.0', 'ClashForWindows/0.20.39']
+
+// 只有「上游明确拒绝该客户端」的状态码才值得换 UA 重试；网络类错误直接抛出
+const UA_RETRY_STATUSES = new Set([401, 403, 406, 451])
 
 // 支持的 URL 协议（大小写不敏感）
 const SUPPORTED_URI_REGEX = /^(trojan|vless|vmess|ss|ssr|hysteria2|hy2|hysteria|socks5|https?):\/\//i
@@ -116,22 +123,38 @@ export class ClashParser {
     subscriptionUserinfo?: string
     profileUpdateInterval?: string
   }> {
-    const userAgent =
-      process.env.SUBSCRIPTION_USER_AGENT?.trim() || DEFAULT_SUBSCRIPTION_UA
-    const { text, headers } = await safeFetchResponse(url, {
-      timeoutMs: 15000,
-      maxBytes: 10 * 1024 * 1024,
-      maxRedirects: 5,
-      headers: {
-        'User-Agent': userAgent,
-        Accept: '*/*',
-      },
-    })
-    return {
-      config: this.parseContent(text),
-      subscriptionUserinfo: headers['subscription-userinfo'],
-      profileUpdateInterval: headers['profile-update-interval'],
+    const overrideUa = process.env.SUBSCRIPTION_USER_AGENT?.trim()
+    const candidates = overrideUa ? [overrideUa] : [DEFAULT_SUBSCRIPTION_UA, ...SUBSCRIPTION_UA_FALLBACKS]
+
+    let lastError: unknown
+    for (const userAgent of candidates) {
+      try {
+        const { text, headers } = await safeFetchResponse(url, {
+          timeoutMs: 15000,
+          maxBytes: 10 * 1024 * 1024,
+          maxRedirects: 5,
+          headers: {
+            'User-Agent': userAgent,
+            Accept: '*/*',
+          },
+        })
+        console.log(`[订阅拉取] UA=${userAgent} 成功，${text.length} 字节`)
+        return {
+          config: this.parseContent(text),
+          subscriptionUserinfo: headers['subscription-userinfo'],
+          profileUpdateInterval: headers['profile-update-interval'],
+        }
+      } catch (err) {
+        lastError = err
+        const message = err instanceof Error ? err.message : String(err)
+        const retryable =
+          err instanceof UpstreamHttpError && UA_RETRY_STATUSES.has(err.status)
+        console.warn(`[订阅拉取] UA=${userAgent} 失败: ${message}`)
+        if (!retryable) throw err
+      }
     }
+
+    throw lastError
   }
 
   /**

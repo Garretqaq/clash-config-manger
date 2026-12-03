@@ -491,6 +491,10 @@ export async function PUT(request: NextRequest) {
           return NextResponse.json({ error: '订阅没有可用的配置内容' }, { status: 400 })
         }
       } catch (err) {
+        console.warn(
+          '[订阅同步] 拉取上游失败:',
+          err instanceof Error ? err.message : String(err)
+        )
         const msg = err instanceof Error ? err.message : ''
         // 仅回传安全的参数/网络守卫提示，避免泄露底层堆栈或内部地址细节
         const safeHints = [

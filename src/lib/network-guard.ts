@@ -263,6 +263,62 @@ export interface SafeFetchResponse {
   headers: Record<string, string>
 }
 
+// 非 2xx 时最多保留多少字节的上游响应体用于诊断
+const ERROR_BODY_PREVIEW_BYTES = 512
+
+/**
+ * 上游返回非 2xx 时抛出：带上状态码、响应头与响应体摘要，
+ * 便于区分「网络不通」与「上游按客户端/频率限制拒绝」
+ */
+export class UpstreamHttpError extends Error {
+  readonly status: number
+  readonly headers: Record<string, string>
+  readonly bodyPreview: string
+
+  constructor(status: number, headers: Record<string, string>, bodyPreview: string) {
+    super(`获取远程资源失败: HTTP ${status}${bodyPreview ? ` · ${bodyPreview}` : ''}`)
+    this.name = 'UpstreamHttpError'
+    this.status = status
+    this.headers = headers
+    this.bodyPreview = bodyPreview
+  }
+}
+
+/** 读取响应体开头若干字节作为错误摘要（单行、去控制字符） */
+async function readErrorBodyPreview(response: Response): Promise<string> {
+  let raw = ''
+  try {
+    if (!response.body) {
+      raw = await response.text()
+    } else {
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let total = 0
+      try {
+        while (total < ERROR_BODY_PREVIEW_BYTES) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value || value.byteLength === 0) continue
+          chunks.push(value)
+          total += value.byteLength
+        }
+      } finally {
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+      raw = Buffer.concat(chunks).subarray(0, ERROR_BODY_PREVIEW_BYTES).toString('utf8')
+    }
+  } catch {
+    return ''
+  }
+
+  return raw
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160)
+}
+
 /**
  * 安全拉取文本资源及响应头：
  * - 强制校验 http:/https: 与私网 IP（redirect: 'manual' 逐跳校验 Location）
@@ -321,8 +377,15 @@ export async function safeFetchResponse(
       }
 
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {})
-        throw new Error(`获取远程资源失败: HTTP ${response.status}`)
+        const errorHeaders: Record<string, string> = {}
+        response.headers.forEach((value, key) => {
+          errorHeaders[key.toLowerCase()] = value
+        })
+        throw new UpstreamHttpError(
+          response.status,
+          errorHeaders,
+          await readErrorBodyPreview(response)
+        )
       }
 
       const headers: Record<string, string> = {}
