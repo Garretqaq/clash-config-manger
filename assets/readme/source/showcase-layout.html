@@ -1,0 +1,680 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Clash Config Manager — 双核心工作台概览</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 1200px;
+      height: 620px;
+      background: transparent;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: #EDF0F5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .canvas {
+      position: relative;
+      width: 1200px;
+      height: 620px;
+      border-radius: 24px;
+      overflow: hidden;
+      border: 1px solid #273042;
+      background: #0D111A;
+      padding: 24px 28px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .backdrop {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.72;
+      filter: brightness(0.76) contrast(1.08);
+      pointer-events: none;
+    }
+    .backdrop-veil {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(13, 17, 26, 0.35) 0%, rgba(13, 17, 26, 0.62) 100%);
+      pointer-events: none;
+    }
+    .header {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: #4F46E5;
+      padding: 6px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 3px;
+    }
+    .brand-icon span {
+      background: #FFFFFF;
+      border-radius: 2px;
+    }
+    .brand-icon span.dim {
+      opacity: 0.5;
+    }
+    .header-title {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #EDF0F5;
+    }
+    .header-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(21, 26, 37, 0.85);
+      border: 1px solid #2A3447;
+      font-size: 14.5px;
+      font-weight: 500;
+      color: #CBD5E1;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot-blue { background: #4688F7; }
+    .dot-green { background: #49BF8A; }
+    .dot-amber { background: #F2A93B; }
+
+    .grid {
+      position: relative;
+      z-index: 2;
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.04fr 0.96fr;
+      gap: 18px;
+      min-height: 0;
+    }
+    .window {
+      background: rgba(16, 21, 32, 0.92);
+      border: 1px solid #283246;
+      border-radius: 16px;
+      box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.72);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .win-bar {
+      height: 44px;
+      padding: 0 16px;
+      border-bottom: 1px solid #232C3E;
+      background: rgba(21, 26, 37, 0.95);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .win-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .win-dots {
+      display: flex;
+      gap: 6px;
+    }
+    .win-dots i {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #2C364B;
+      display: block;
+    }
+    .win-route {
+      font-size: 15px;
+      font-weight: 600;
+      color: #E2E8F0;
+    }
+    .win-route span {
+      color: #7E8BA2;
+      font-weight: 500;
+      margin-left: 6px;
+      font-size: 13.5px;
+    }
+    .btn-primary {
+      background: #4688F7;
+      color: #FFFFFF;
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 7px;
+    }
+    .pill-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 600;
+      background: rgba(73, 191, 138, 0.14);
+      color: #5CD19C;
+      border: 1px solid rgba(73, 191, 138, 0.3);
+    }
+
+    /* 左侧工作台：配置编排 */
+    .tabs-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 16px;
+      border-bottom: 1px solid #212A3B;
+      background: #131824;
+    }
+    .tab {
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #8F9BB0;
+    }
+    .tab.active {
+      background: rgba(70, 136, 247, 0.16);
+      color: #7FAFFF;
+      border: 1px solid rgba(70, 136, 247, 0.38);
+      font-weight: 600;
+    }
+    .editor-body {
+      flex: 1;
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: 204px 1fr;
+      gap: 12px;
+      min-height: 0;
+    }
+    .pane {
+      background: #151A25;
+      border: 1px solid #252F42;
+      border-radius: 11px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 14.5px;
+      font-weight: 600;
+      color: #DCE4F0;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .badge-blue { background: rgba(70, 136, 247, 0.15); color: #7FB0FF; border: 1px solid rgba(70, 136, 247, 0.32); }
+    .badge-green { background: rgba(73, 191, 138, 0.14); color: #5CD19C; border: 1px solid rgba(73, 191, 138, 0.3); }
+    .badge-amber { background: rgba(242, 169, 59, 0.14); color: #F5B856; border: 1px solid rgba(242, 169, 59, 0.3); }
+    .badge-muted { background: #1E2534; color: #9BA7BC; border: 1px solid #2B3548; }
+
+    .pool-group {
+      background: #1A202E;
+      border: 1px solid #2A354A;
+      border-radius: 8px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .pool-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 14px;
+      color: #E2E8F0;
+    }
+    .pool-sub {
+      font-size: 12.5px;
+      color: #8794A9;
+    }
+    .node-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: #191F2D;
+      border: 1px solid #263044;
+      font-size: 13.5px;
+      color: #D6DFEC;
+    }
+    .latency-good { color: #5CD19C; font-size: 13px; font-weight: 600; }
+    .latency-mid { color: #F2A93B; font-size: 13px; font-weight: 600; }
+
+    .group-card {
+      background: #19202F;
+      border: 1px solid #2D3950;
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .group-name {
+      font-size: 15px;
+      font-weight: 600;
+      color: #EDF0F5;
+    }
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      font-size: 13.5px;
+      background: #121722;
+      border: 1px solid #29354B;
+      color: #D4DEEE;
+    }
+    .chip-mount {
+      background: rgba(70, 136, 247, 0.14);
+      border-color: rgba(70, 136, 247, 0.45);
+      color: #8FC0FF;
+      font-weight: 500;
+    }
+    .chip-relay {
+      background: rgba(73, 191, 138, 0.12);
+      border-color: rgba(73, 191, 138, 0.35);
+      color: #6CE0AA;
+      font-weight: 500;
+    }
+
+    .rules-box {
+      background: #141925;
+      border: 1px solid #242E41;
+      border-radius: 9px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .rule-row {
+      display: grid;
+      grid-template-columns: 82px 1fr auto;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      padding: 3px 6px;
+      border-radius: 5px;
+      background: #1A2130;
+    }
+    .rule-type { color: #7FAFFF; font-weight: 600; font-size: 12.5px; }
+    .rule-val { color: #D4DEEE; }
+    .rule-target { color: #5CD19C; font-weight: 500; }
+
+    /* 右侧工作台：代理网关与洞察 */
+    .gw-body {
+      flex: 1;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      min-height: 0;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .kpi {
+      background: #151B27;
+      border: 1px solid #263044;
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .kpi-label { font-size: 12.5px; color: #8A97AC; }
+    .kpi-val { font-size: 16px; font-weight: 700; color: #EDF0F5; }
+    .kpi-sub { font-size: 12px; color: #5CD19C; }
+
+    .channel-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .ch-card {
+      background: #151A25;
+      border: 1px solid #283348;
+      border-radius: 11px;
+      padding: 10px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .ch-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ch-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15.5px;
+      font-weight: 600;
+      color: #EDF0F5;
+    }
+    .ch-tags {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ch-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13.5px;
+      color: #9AA7BC;
+    }
+
+    .insight-card {
+      flex: 1;
+      background: #141925;
+      border: 1px solid #252F42;
+      border-radius: 11px;
+      padding: 10px 13px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 0;
+    }
+    .insight-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 14px;
+      font-weight: 600;
+      color: #DCE4F0;
+    }
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12.5px;
+      color: #94A0B4;
+      font-weight: 500;
+    }
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas">
+    <img class="backdrop" src="./showcase-backdrop.png" alt="">
+    <div class="backdrop-veil"></div>
+
+    <div class="header">
+      <div class="header-left">
+        <div class="brand-icon">
+          <span></span><span></span>
+          <span></span><span class="dim"></span>
+        </div>
+        <div class="header-title">双核心工作台概览</div>
+      </div>
+      <div class="header-badge">
+        <span class="dot dot-blue"></span>
+        界面示意 · 深色默认主题（支持浅色 / 跟随系统）
+      </div>
+    </div>
+
+    <div class="grid">
+      <!-- 左窗体：配置编排 -->
+      <div class="window">
+        <div class="win-bar">
+          <div class="win-title-wrap">
+            <div class="win-dots"><i></i><i></i><i></i></div>
+            <div class="win-route">配置编排工作台 <span class="mono">/configs</span></div>
+          </div>
+          <div class="btn-primary">保存并重生成</div>
+        </div>
+
+        <div class="tabs-bar">
+          <div class="tab">常规</div>
+          <div class="tab">DNS</div>
+          <div class="tab active">代理组</div>
+          <div class="tab">规则集</div>
+          <div class="tab">规则</div>
+          <div style="margin-left:auto" class="badge badge-muted mono">YAML 双向同步</div>
+        </div>
+
+        <div class="editor-body">
+          <div class="pane">
+            <div class="pane-head">
+              <span>节点池 &amp; 订阅</span>
+              <span class="badge badge-muted">32 节点</span>
+            </div>
+
+            <div class="pool-group">
+              <div class="pool-row">
+                <strong>香港高速组</strong>
+                <span class="badge badge-blue">整组引用</span>
+              </div>
+              <div class="pool-sub">12 个节点 · 同步自动展开</div>
+            </div>
+
+            <div class="pool-group">
+              <div class="pool-row">
+                <strong>机场 A 代理集</strong>
+                <span class="badge badge-green">中转</span>
+              </div>
+              <div class="pool-sub mono" style="white-space:nowrap;font-size:12px">/api/proxy-provider/*</div>
+            </div>
+
+            <div class="node-item">
+              <span>HK-Edge-01</span>
+              <span class="latency-good mono">36 ms</span>
+            </div>
+            <div class="node-item">
+              <span>JP-Direct-02</span>
+              <span class="latency-good mono">54 ms</span>
+            </div>
+            <div class="node-item">
+              <span>SG-Transit-03</span>
+              <span class="latency-mid mono">128 ms</span>
+            </div>
+          </div>
+
+          <div class="pane">
+            <div class="pane-head">
+              <span>代理策略组编排</span>
+              <span class="badge badge-blue">拖拽排序</span>
+            </div>
+
+            <div class="group-card">
+              <div class="group-head">
+                <span class="group-name">节点选择</span>
+                <span class="badge badge-muted mono">select</span>
+              </div>
+              <div class="chip-list">
+                <span class="chip chip-mount">整组引用 · 香港高速组</span>
+                <span class="chip">⚡ 自动测速</span>
+                <span class="chip">SG-Transit-03</span>
+              </div>
+            </div>
+
+            <div class="group-card">
+              <div class="group-head">
+                <span class="group-name">⚡ 自动测速</span>
+                <span class="badge badge-muted mono">url-test · 300s</span>
+              </div>
+              <div class="chip-list">
+                <span class="chip chip-relay">代理集 · 机场 A</span>
+                <span class="chip">JP-Direct-02</span>
+              </div>
+            </div>
+
+            <div class="rules-box">
+              <div class="pane-head" style="margin-bottom:2px">
+                <span style="font-size:13.5px">规则片段 &amp; 规则集引用</span>
+                <span class="badge badge-muted">有序校验</span>
+              </div>
+              <div class="rule-row">
+                <span class="rule-type mono">RULE-SET</span>
+                <span class="rule-val">google</span>
+                <span class="rule-target">节点选择</span>
+              </div>
+              <div class="rule-row">
+                <span class="rule-type mono">RULE-SET</span>
+                <span class="rule-val">direct</span>
+                <span class="rule-target mono">DIRECT</span>
+              </div>
+              <div class="rule-row">
+                <span class="rule-type mono">MATCH</span>
+                <span class="rule-val">兜底规则</span>
+                <span class="rule-target">节点选择</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右窗体：代理网关与实时洞察 -->
+      <div class="window">
+        <div class="win-bar">
+          <div class="win-title-wrap">
+            <div class="win-dots"><i></i><i></i><i></i></div>
+            <div class="win-route">代理网关与洞察 <span class="mono">/proxy-gateway</span></div>
+          </div>
+          <div class="pill-status"><span class="dot dot-green"></span>Mihomo 运行中</div>
+        </div>
+
+        <div class="gw-body">
+          <div class="kpi-grid">
+            <div class="kpi">
+              <span class="kpi-label">共享网关</span>
+              <span class="kpi-val mono">:10808</span>
+              <span class="kpi-sub mono" style="white-space:nowrap;font-size:11.5px">mixed · IN-USER</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-label">启用通道</span>
+              <span class="kpi-val mono">4 / 4</span>
+              <span class="kpi-sub">均已就绪</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-label">活跃连接</span>
+              <span class="kpi-val mono">18</span>
+              <span class="kpi-sub">TCP / UDP</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-label">实时速率</span>
+              <span class="kpi-val mono">14.6 MB/s</span>
+              <span class="kpi-sub mono">↑ 2.8 MB/s</span>
+            </div>
+          </div>
+
+          <div class="channel-list">
+            <div class="ch-card">
+              <div class="ch-top">
+                <div class="ch-title"><span class="dot dot-green"></span>研发日常出口</div>
+                <div class="ch-tags">
+                  <span class="badge badge-blue mono">gateway</span>
+                  <span class="badge badge-green">最低延迟</span>
+                </div>
+              </div>
+              <div class="ch-meta">
+                <span>出口：JP-Direct-02 · <strong style="color:#5CD19C" class="mono">38 ms</strong></span>
+                <span class="mono">出口 IP 198.51.100.24</span>
+              </div>
+            </div>
+
+            <div class="ch-card">
+              <div class="ch-top">
+                <div class="ch-title"><span class="dot dot-green"></span>中转前置链路</div>
+                <div class="ch-tags">
+                  <span class="badge badge-muted mono">standalone :10809</span>
+                  <span class="badge badge-amber">2 跳跳板链</span>
+                </div>
+              </div>
+              <div class="ch-meta">
+                <span>路径：自建中转 → 香港高速组</span>
+                <span class="badge badge-muted">含本机直连兜底</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="insight-card">
+            <div class="insight-head">
+              <span>实时速率趋势与内核洞察</span>
+              <div class="legend">
+                <span><i class="dot dot-blue"></i>下行 14.6 MB/s</span>
+                <span><i class="dot dot-green"></i>上行 2.8 MB/s</span>
+                <span class="mono" style="color:#9AA7BC">RSS 48 MB</span>
+              </div>
+            </div>
+            <svg viewBox="0 0 520 96" width="100%" height="96" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="dlArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#4688F7" stop-opacity="0.34"/>
+                  <stop offset="100%" stop-color="#4688F7" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="ulArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#49BF8A" stop-opacity="0.25"/>
+                  <stop offset="100%" stop-color="#49BF8A" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="24" x2="520" y2="24" stroke="#222C3F" stroke-dasharray="4 4"/>
+              <line x1="0" y1="54" x2="520" y2="54" stroke="#222C3F" stroke-dasharray="4 4"/>
+              <line x1="0" y1="84" x2="520" y2="84" stroke="#222C3F"/>
+              <path d="M0,74 C45,68 75,46 115,50 C155,54 185,26 230,30 C275,34 305,52 350,36 C395,20 440,14 480,22 L520,18 L520,96 L0,96 Z" fill="url(#dlArea)"/>
+              <path d="M0,74 C45,68 75,46 115,50 C155,54 185,26 230,30 C275,34 305,52 350,36 C395,20 440,14 480,22 L520,18" fill="none" stroke="#4688F7" stroke-width="2.4"/>
+              <path d="M0,84 C50,82 90,74 135,76 C180,78 215,64 260,68 C305,72 345,74 395,64 C445,54 485,58 520,55 L520,96 L0,96 Z" fill="url(#ulArea)"/>
+              <path d="M0,84 C50,82 90,74 135,76 C180,78 215,64 260,68 C305,72 345,74 395,64 C445,54 485,58 520,55" fill="none" stroke="#49BF8A" stroke-width="2"/>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,5 @@
+Use case: stylized-concept
+Asset type: README proxy-gateway section 3D visual subject (matched-background)
+Background: flat deep cool slate-navy (#0F131C), zero floor line, grid, or border
+Subject: Matching industrial-design isometric 3D sculpture of a multi-hop proxy gateway relay chain — matte charcoal-metal gateway cube on the left receiving a cobalt-blue (#4688F7) beam, linked by crisp emerald-green (#49BF8A) and cobalt-blue (#4688F7) optical waveguides through three ascending smoked-glass relay prisms, plus a lower bypass path to an amber (#F2A93B) failover backup glass prism.
+Constraints: no text, no letters, no numbers, no logos, no UI screenshots, no watermark.

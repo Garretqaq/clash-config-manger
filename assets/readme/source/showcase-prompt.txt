@@ -1,0 +1,5 @@
+Use case: stylized-concept
+Asset type: README showcase UI wall architectural backdrop
+Background: dark obsidian-slate (#0D111A to #141A26) satin architectural planes
+Lighting: soft cobalt-blue (#4688F7) ambient glow from upper-left, faint emerald-teal (#49BF8A) rim accent near lower-right, calm low-contrast central area for floating console cards.
+Constraints: no text, no letters, no numbers, no UI elements, no boxes, no grid lines, no watermark, no heavy grain.
