@@ -119,7 +119,7 @@ docker run -d \
 | `--restart unless-stopped` | 宿主机重启后自动拉起容器 |
 
 <details>
-<summary>展开查看：常用 Docker 运维命令、文件权限（uid 1001）与 CI 自动构建说明</summary>
+<summary>展开查看：常用 Docker 运维命令、文件权限（uid 1001）与 CI/发版说明</summary>
 
 - **常用运维命令**：
   ```bash
@@ -129,7 +129,14 @@ docker run -d \
   docker rm -f clash-config-manage                          # 删除容器（数据目录保留）
   ```
 - **目录属主与权限**：容器以 root 启动后会自动将 `/app/data` 属主修正为非 root 用户 `nextjs`（`uid/gid = 1001`）再降权运行。若仍出现写入失败，请确认宿主机未以只读（`ro`）挂载，或手动授权 `sudo chown -R 1001:1001 ./clash-data`。
-- **CI 自动推送**：[.github/workflows/docker-build-push.yml](./.github/workflows/docker-build-push.yml) 默认通过内置 `GITHUB_TOKEN` 推送至 `ghcr.io/<owner>/clash-config-manage`；配置对应 Secrets 后可同步推送至阿里云 ACR（`DOCKER_USERNAME` / `DOCKER_PASSWORD`）与 Docker Hub（`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`）。首次推送 GHCR 后需在 GitHub Package 设置中将可见性设为 **Public**。
+- **CI 校验**：[.github/workflows/ci.yml](./.github/workflows/ci.yml) 在推送 `master`/`main` 及 PR 时只做 `prisma generate` + 类型检查 + ESLint，不构建镜像。
+- **发版**：只有推送 `vX.Y.Z` 形式的 tag 才会触发 [.github/workflows/release.yml](./.github/workflows/release.yml)，镜像标签（`1.2.3` / `1.2` / `latest` / `sha-xxxxxxx`）与 GitHub Release 版本号都取自该 tag，Release 附件为锁定该版本镜像的部署包。
+  ```bash
+  # 发布前先把 package.json 的 version 改成同一版本（不一致时 CI 会给出警告）
+  git tag v1.2.3
+  git push origin v1.2.3
+  ```
+- **镜像仓库**：默认通过内置 `GITHUB_TOKEN` 推送至 `ghcr.io/<owner>/clash-config-manage`；配置对应 Secrets 后可同步推送至阿里云 ACR（`DOCKER_USERNAME` / `DOCKER_PASSWORD`）与 Docker Hub（`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`）。首次推送 GHCR 后需在 GitHub Package 设置中将可见性设为 **Public**。
 
 </details>
 

@@ -1,24 +1,24 @@
-name: docker-build-push
+name: release
 
+# 只有推送 v* 标签（如 v1.2.3）才会触发打包：
+#   - 镜像标签与版本号均来自该 tag（1.2.3 / 1.2 / latest / sha-xxxxxxx）
+#   - 同时创建对应的 GitHub Release，并上传部署包
+# 分支推送不会再产出镜像，分支校验见 ci.yml。
 on:
   push:
-    branches:
-      - "master"
-      - "main"
     tags:
       - 'v*'
-  workflow_dispatch:
 
+# 发布流程不可被后续推送取消，避免半成品版本
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/') }}
 
 permissions:
-  contents: read
-  packages: write
+  contents: write # 创建 GitHub Release
+  packages: write # 推送 GHCR 镜像
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
 
     steps:
@@ -30,6 +30,24 @@ jobs:
         with:
           node-version: '20'
           cache: 'npm'
+
+      - name: Resolve version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "tag 必须是 vX.Y.Z 形式（如 v1.2.3），当前为: ${TAG}" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "$PKG_VERSION" != "$VERSION" ]; then
+            echo "::warning::package.json 版本 ${PKG_VERSION} 与 tag ${TAG} 不一致，建议发布前同步"
+          fi
+          echo "发布版本: ${VERSION}"
 
       - name: Install dependencies
         run: npm ci
@@ -110,12 +128,10 @@ jobs:
         with:
           images: ${{ steps.targets.outputs.images }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=ref,enable=true,priority=600,prefix=,suffix=,event=tag
-            type=ref,enable=true,priority=500,prefix=,suffix=,event=branch
-            type=sha,enable=true,prefix=,format=short
+            type=raw,value=latest
+            type=sha,prefix=sha-,format=short
           labels: |
             org.opencontainers.image.title=Clash Config Manager
             org.opencontainers.image.description=Self-hosted Clash/Mihomo configuration manager & proxy gateway
@@ -164,6 +180,21 @@ jobs:
             NODE_ENV=production
             MIHOMO_VERSION=${{ steps.mihomo.outputs.version }}
 
+      - name: Build deployment bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="clash-config-manage-${VERSION}"
+          mkdir -p "dist/${PKG_NAME}"
+          cp docker-compose.yml Dockerfile docker-entrypoint.sh "dist/${PKG_NAME}/"
+          # 部署包内镜像锁定到本次发布版本，避免 :latest 漂移
+          sed -i -E "s#(image: .*clash-config-manage):[^[:space:]]+#\1:${VERSION}#" \
+            "dist/${PKG_NAME}/docker-compose.yml"
+          grep -n "image: .*clash-config-manage" "dist/${PKG_NAME}/docker-compose.yml"
+          tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          ls -hl "dist/${PKG_NAME}.tar.gz"
+
       - name: Write image summary
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
@@ -180,6 +211,33 @@ jobs:
             printf '%s\n' "$IMAGE_TAGS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          # tag 带 -rc/-beta 等后缀时标记为预发布
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          fail_on_unmatched_files: true
+          files: dist/*.tar.gz
+          body: |
+            **版本**: `${{ steps.version.outputs.version }}`
+            **内置 Mihomo**: `${{ steps.mihomo.outputs.version }}`
+            **多架构镜像 digest**: `${{ steps.build-push.outputs.digest }}`
+
+            支持的镜像标签（`linux/amd64`、`linux/arm64`）：
+
+            ```text
+            ${{ steps.meta.outputs.tags }}
+            ```
+
+            附件 `clash-config-manage-${{ steps.version.outputs.version }}.tar.gz` 是部署包，内含已锁定到本版本镜像标签的 `docker-compose.yml`、`Dockerfile` 与 `docker-entrypoint.sh`。解压后执行：
+
+            ```bash
+            docker compose up -d
+            ```
 
       - name: Trigger Deployment Webhook
         env:
