@@ -21,7 +21,7 @@ import {
   type RuntimeChannel,
   type RuntimeNode,
 } from './config-builder'
-import { extractBinaryFromArchive, selectReleaseAsset } from './binary'
+import { compareMihomoVersions, extractBinaryFromArchive, selectReleaseAsset } from './binary'
 import { requestViaTunnel } from './probe'
 import {
   CHANNEL_USERNAME_REGEX,
@@ -626,6 +626,33 @@ assert.strictEqual(
   assert.deepStrictEqual(
     extractBinaryFromArchive(zipArchive, 'mihomo-windows-amd64-compatible-v1.19.2.zip'),
     sample
+  )
+
+  assert.ok(compareMihomoVersions('v1.19.34', 'v1.19.2') > 0)
+  assert.ok(compareMihomoVersions('v1.20.0', 'v1.19.34') > 0)
+  assert.strictEqual(compareMihomoVersions('v1.19.34', 'v1.19.34'), 0)
+  assert.ok(compareMihomoVersions('v1.19.34', 'v1.19.34-alpha') > 0)
+  assert.ok(compareMihomoVersions('v1.19.34', null) > 0)
+  assert.strictEqual(compareMihomoVersions(null, null), 0)
+
+  const latestAssets = [
+    { name: 'mihomo-linux-amd64-v1-v1.19.34.gz', browser_download_url: 'https://example.com/v1.gz' },
+    { name: 'mihomo-linux-amd64-compatible-v1.19.34.gz', browser_download_url: 'https://example.com/compat.gz' },
+    { name: 'mihomo-linux-arm64-v1.19.34.gz', browser_download_url: 'https://example.com/linux-arm64.gz' },
+    { name: 'mihomo-darwin-arm64-go124-v1.19.34.gz', browser_download_url: 'https://example.com/darwin-go124.gz' },
+    { name: 'mihomo-darwin-arm64-v1.19.34.gz', browser_download_url: 'https://example.com/darwin-arm64.gz' },
+  ]
+  assert.strictEqual(
+    selectReleaseAsset(latestAssets, 'linux', 'amd64')?.name,
+    'mihomo-linux-amd64-compatible-v1.19.34.gz'
+  )
+  assert.strictEqual(
+    selectReleaseAsset(latestAssets, 'linux', 'arm64')?.name,
+    'mihomo-linux-arm64-v1.19.34.gz'
+  )
+  assert.strictEqual(
+    selectReleaseAsset(latestAssets, 'darwin', 'arm64')?.name,
+    'mihomo-darwin-arm64-v1.19.34.gz'
   )
 }
 

@@ -122,6 +122,30 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.licenses=MIT
 
+      - name: Resolve latest Mihomo version
+        id: mihomo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(curl -fsSL --retry 3 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+            | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); if (typeof d.tag_name === "string" && /^v\d/.test(d.tag_name)) process.stdout.write(d.tag_name);' 2>/dev/null || true)
+          if [ -z "$VERSION" ]; then
+            EFFECTIVE_URL=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest || true)
+            EFFECTIVE_URL="${EFFECTIVE_URL%/}"
+            CANDIDATE="${EFFECTIVE_URL##*/}"
+            case "$CANDIDATE" in
+              v[0-9]*) VERSION="$CANDIDATE" ;;
+            esac
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION=$(sed -n 's/^ARG MIHOMO_VERSION=//p' Dockerfile | head -n 1)
+          fi
+          echo "Resolved Mihomo version: ${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
         id: build-push
         uses: docker/build-push-action@v6
@@ -138,16 +162,19 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             NODE_ENV=production
+            MIHOMO_VERSION=${{ steps.mihomo.outputs.version }}
 
       - name: Write image summary
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
           IMAGE_DIGEST: ${{ steps.build-push.outputs.digest }}
+          MIHOMO_VERSION: ${{ steps.mihomo.outputs.version }}
         run: |
           {
             echo "### 已推送 Docker 镜像（linux/amd64, linux/arm64）"
             echo ""
             echo "**Digest:** \`${IMAGE_DIGEST}\`"
+            echo "**Mihomo:** \`${MIHOMO_VERSION}\`"
             echo ""
             echo '```text'
             printf '%s\n' "$IMAGE_TAGS"

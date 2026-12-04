@@ -644,13 +644,23 @@ export type RuntimeAction = 'reload' | 'restart' | 'stop' | 'download-binary'
 
 export async function performRuntimeAction(action: RuntimeAction): Promise<ProxyRuntimeStatus> {
   if (action === 'download-binary') {
-    const installed = await installMihomoBinary()
+    if (process.env.MIHOMO_BIN?.trim()) {
+      throw new Error('已通过环境变量 MIHOMO_BIN 固定内核路径，无法在线更新')
+    }
+    const installed = await installMihomoBinary({
+      beforeReplace: async () => {
+        await enqueue(async () => {
+          resetRestartBackoff(getState())
+          await stopProcess()
+        })
+      },
+    })
     if (!installed.ok) {
       const state = getState()
       state.lastError = installed.error
       throw new Error(installed.error)
     }
-    appendLog(getState(), 'system', `Mihomo 内核已下载: ${installed.path}（${installed.version ?? '未知版本'}）`)
+    appendLog(getState(), 'system', `Mihomo 内核已更新: ${installed.path}（${installed.version ?? '未知版本'}）`)
   }
 
   await enqueue(async () => {
@@ -664,7 +674,7 @@ export async function performRuntimeAction(action: RuntimeAction): Promise<Proxy
       state.updatedAt = new Date().toISOString()
       return
     }
-    if (action === 'restart') {
+    if (action === 'restart' || action === 'download-binary') {
       await stopProcess()
     }
     await doReconcile()

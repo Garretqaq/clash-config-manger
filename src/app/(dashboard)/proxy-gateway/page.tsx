@@ -274,7 +274,11 @@ function ProxyGatewayContent() {
       const data = (await res.json()) as { status?: ProxyRuntimeStatus; logs?: RuntimeLogLine[] }
       if (data.status) setRuntime(data.status)
       if (Array.isArray(data.logs)) setLogs(data.logs)
-      showToast({ title: "操作已完成", variant: "success" })
+      const successTitle =
+        action === "download-binary" && data.status?.version
+          ? `Mihomo 内核已就绪（${data.status.version}）`
+          : "操作已完成"
+      showToast({ title: successTitle, variant: "success" })
     } catch {
       showToast({ title: "操作失败", description: "网络错误", variant: "destructive" })
     } finally {
@@ -409,15 +413,11 @@ function ProxyGatewayContent() {
               <Square className="h-3.5 w-3.5" />
               停止内核
             </DropdownMenuItem>
-            {!runtime?.installed && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void runRuntimeAction("download-binary")}>
-                  <Download className="h-3.5 w-3.5" />
-                  下载 Mihomo 内核
-                </DropdownMenuItem>
-              </>
-            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void runRuntimeAction("download-binary")}>
+              <Download className="h-3.5 w-3.5" />
+              {runtime?.installed ? "更新 Mihomo 内核" : "下载 Mihomo 内核"}
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setActiveTab("logs")}>
               <Terminal className="h-3.5 w-3.5" />
@@ -1172,7 +1172,7 @@ function ProxyGatewayContent() {
       {actionBusy && (
         <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-md border bg-card px-3 py-2 text-[12px] text-muted-foreground shadow-elevated">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          正在执行…
+          {actionBusy === "download-binary" ? "正在下载最新 Mihomo 内核…" : "正在执行…"}
         </div>
       )}
 

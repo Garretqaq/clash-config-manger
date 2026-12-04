@@ -63,22 +63,34 @@ RUN set -eux; \
     test -f "node_modules/.prisma/client/libquery_engine-${PRISMA_TARGET}.so.node"
 
 # 4. Mihomo 内核下载阶段（按 TARGETARCH 拉取对应架构二进制，proxy-gateway 运行时会调用 /usr/local/bin/mihomo）
+# 默认使用最新稳定版；传入 --build-arg MIHOMO_VERSION=latest 时会在构建期自动解析最新 Release
 FROM --platform=$BUILDPLATFORM alpine:3.20 AS mihomo
 ARG BUILDARCH
 ARG TARGETARCH
-ARG MIHOMO_VERSION=v1.19.2
-RUN apk add --no-cache curl ca-certificates && \
+ARG MIHOMO_VERSION=v1.19.34
+RUN set -eux; \
+    apk add --no-cache curl ca-certificates; \
+    VERSION="${MIHOMO_VERSION:-latest}"; \
+    if [ "${VERSION}" = "latest" ]; then \
+      EFFECTIVE_URL="$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest)"; \
+      EFFECTIVE_URL="${EFFECTIVE_URL%/}"; \
+      VERSION="${EFFECTIVE_URL##*/}"; \
+    fi; \
+    case "${VERSION}" in \
+      v[0-9]*) ;; \
+      *) echo "无效的 Mihomo 版本号: ${VERSION}" >&2; exit 1 ;; \
+    esac; \
     ARCH="${TARGETARCH:-$(uname -m)}"; \
     case "${ARCH}" in \
-      amd64|x86_64) ASSET="mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz" ;; \
-      arm64|aarch64) ASSET="mihomo-linux-arm64-${MIHOMO_VERSION}.gz" ;; \
+      amd64|x86_64) ASSET="mihomo-linux-amd64-compatible-${VERSION}.gz" ;; \
+      arm64|aarch64) ASSET="mihomo-linux-arm64-${VERSION}.gz" ;; \
       *) echo "不支持的架构: ${ARCH}" >&2; exit 1 ;; \
-    esac && \
+    esac; \
     curl -fsSL --retry 3 -o /tmp/mihomo.gz \
-      "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${ASSET}" && \
-    gunzip /tmp/mihomo.gz && \
-    chmod +x /tmp/mihomo && \
-    test -s /tmp/mihomo && \
+      "https://github.com/MetaCubeX/mihomo/releases/download/${VERSION}/${ASSET}"; \
+    gunzip /tmp/mihomo.gz; \
+    chmod +x /tmp/mihomo; \
+    test -s /tmp/mihomo; \
     if [ "${ARCH}" = "${BUILDARCH:-${ARCH}}" ]; then /tmp/mihomo -v; fi
 
 # 5. 最终生产运行镜像（目标架构，仅做最小系统依赖安装与直接 --chown 复制，消除 chown -R 重复层）

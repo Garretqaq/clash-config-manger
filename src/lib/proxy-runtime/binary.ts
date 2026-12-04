@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { gunzipSync, inflateRawSync } from 'node:zlib'
 import type { ProxyGatewaySettings } from '../types'
@@ -49,33 +50,78 @@ function binaryName(): string {
   return os.platform() === 'win32' ? 'mihomo.exe' : 'mihomo'
 }
 
-/** 查找可用二进制：环境变量 → data/bin → /usr/local/bin → PATH */
-export function resolveMihomoBinary(): string | null {
-  const candidates: string[] = []
-  const envBin = process.env.MIHOMO_BIN?.trim()
-  if (envBin) candidates.push(envBin)
-  candidates.push(path.join(process.cwd(), 'data', 'bin', binaryName()))
-  candidates.push(path.join('/usr/local/bin', binaryName()))
-
-  for (const candidate of candidates) {
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK)
-      return candidate
-    } catch {
-      // 继续下一个
-    }
+function isExecutable(filePath: string): boolean {
+  try {
+    fs.accessSync(filePath, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
   }
+}
+
+interface ParsedVersion {
+  nums: number[]
+  pre: string | null
+}
+
+function parseMihomoVersion(raw: string | null | undefined): ParsedVersion | null {
+  if (!raw) return null
+  const match = raw.trim().match(/^v?(\d+(?:\.\d+)*)(?:-(.+))?$/i)
+  if (!match) return null
+  return {
+    nums: match[1].split('.').map((part) => Number(part)),
+    pre: match[2] ?? null,
+  }
+}
+
+/**
+ * 比较两个 Mihomo 版本号（a > b 返回正数，a < b 返回负数，相等返回 0）。
+ * 主版本相同时，正式版高于带 prerelease 后缀的版本。
+ */
+export function compareMihomoVersions(a: string | null, b: string | null): number {
+  const pa = parseMihomoVersion(a)
+  const pb = parseMihomoVersion(b)
+  if (!pa && !pb) return 0
+  if (!pa) return -1
+  if (!pb) return 1
+
+  const len = Math.max(pa.nums.length, pb.nums.length)
+  for (let i = 0; i < len; i += 1) {
+    const da = pa.nums[i] ?? 0
+    const db = pb.nums[i] ?? 0
+    if (da !== db) return da - db
+  }
+
+  if (pa.pre === pb.pre) return 0
+  if (!pa.pre) return 1
+  if (!pb.pre) return -1
+  return pa.pre < pb.pre ? -1 : 1
+}
+
+/** 查找可用二进制：MIHOMO_BIN → data/bin 与 /usr/local/bin 中较新版本 → PATH */
+export function resolveMihomoBinary(): string | null {
+  const envBin = process.env.MIHOMO_BIN?.trim()
+  if (envBin && isExecutable(envBin)) return envBin
+
+  const name = binaryName()
+  const dataBin = path.join(process.cwd(), 'data', 'bin', name)
+  const systemBin = path.join('/usr/local/bin', name)
+  const hasDataBin = isExecutable(dataBin)
+  const hasSystemBin = isExecutable(systemBin)
+
+  if (hasDataBin && hasSystemBin) {
+    const dataVer = readMihomoVersion(dataBin)
+    const sysVer = readMihomoVersion(systemBin)
+    return compareMihomoVersions(sysVer, dataVer) > 0 ? systemBin : dataBin
+  }
+  if (hasDataBin) return dataBin
+  if (hasSystemBin) return systemBin
 
   const pathEnv = process.env.PATH ?? ''
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue
-    const candidate = path.join(dir, binaryName())
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK)
-      return candidate
-    } catch {
-      // 继续下一个
-    }
+    const candidate = path.join(dir, name)
+    if (isExecutable(candidate)) return candidate
   }
   return null
 }
@@ -251,19 +297,27 @@ async function findReleaseAsset(): Promise<GithubAsset> {
   return asset
 }
 
+export interface InstallMihomoOptions {
+  /** 下载并校验通过后、替换正式路径前触发（例如先停止正在运行的旧进程） */
+  beforeReplace?: () => Promise<void>
+}
+
 /**
  * 下载官方 Mihomo 到 data/bin/mihomo（先在临时文件验证可执行与版本，再原子替换目标文件）。
  */
-export async function installMihomoBinary(): Promise<
+export async function installMihomoBinary(
+  options?: InstallMihomoOptions
+): Promise<
   { ok: true; path: string; version: string | null } | { ok: false; error: string }
 > {
   const targetDir = path.join(process.cwd(), 'data', 'bin')
   const name = binaryName()
   const target = path.join(targetDir, name)
+  const suffix = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`
   const temp =
     os.platform() === 'win32'
-      ? path.join(targetDir, `mihomo.tmp-${process.pid}.exe`)
-      : `${target}.tmp-${process.pid}`
+      ? path.join(targetDir, `mihomo.tmp-${suffix}.exe`)
+      : `${target}.tmp-${suffix}`
 
   try {
     const asset = await findReleaseAsset()
@@ -285,6 +339,9 @@ export async function installMihomoBinary(): Promise<
     const version = readMihomoVersion(temp)
     if (!version) {
       throw new Error('下载完成但二进制无法执行（版本校验失败）')
+    }
+    if (options?.beforeReplace) {
+      await options.beforeReplace()
     }
     fs.renameSync(temp, target)
     return { ok: true, path: target, version }
