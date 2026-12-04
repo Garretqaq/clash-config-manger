@@ -1,10 +1,12 @@
 import yaml from 'js-yaml'
-import type {
-  ProxyChainHop,
-  ProxyChannelProtocol,
-  ProxyChannelStrategy,
-  ProxyGatewaySettings,
-  ProxyLoadBalanceStrategy,
+import {
+  PROXY_DIRECT_NODE_ID,
+  PROXY_DIRECT_NODE_NAME,
+  type ProxyChainHop,
+  type ProxyChannelProtocol,
+  type ProxyChannelStrategy,
+  type ProxyGatewaySettings,
+  type ProxyLoadBalanceStrategy,
 } from '../types'
 
 /**
@@ -111,6 +113,16 @@ const PROTOCOL_TO_LISTENER_TYPE: Record<ProxyChannelProtocol, string> = {
 /** Mihomo 内核不支持的节点类型（仅用于 Clash 配置透传或独立服务） */
 export const UNSUPPORTED_MIHOMO_NODE_TYPES = new Set(['gost-relay'])
 
+/** 「本机直连」出口：生成 Mihomo direct 类型出站，不受正则筛选与跳板链影响 */
+const DIRECT_RUNTIME_NODE: RuntimeNode = {
+  id: PROXY_DIRECT_NODE_ID,
+  name: PROXY_DIRECT_NODE_NAME,
+  type: 'direct',
+  server: '',
+  port: 0,
+  config: {},
+}
+
 function safeTagPart(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, '_')
 }
@@ -175,7 +187,17 @@ function resolveCandidateNodes(
     result.push(node)
   }
 
-  for (const id of nodeIds) push(ctx.nodeById.get(id))
+  for (const id of nodeIds) {
+    if (id === PROXY_DIRECT_NODE_ID) {
+      // 显式勾选的直连出口不参与名称正则，保持在勾选顺序中的位置
+      if (!seen.has(id)) {
+        seen.add(id)
+        result.push(DIRECT_RUNTIME_NODE)
+      }
+      continue
+    }
+    push(ctx.nodeById.get(id))
+  }
   for (const groupId of groupIds) {
     const group = ctx.groupById.get(groupId)
     if (!group) continue
@@ -213,6 +235,9 @@ function resolveHopNodes(
 }
 
 function buildProxyEntry(node: RuntimeNode, tag: string, dialerProxy: string | null): Record<string, unknown> {
+  if (node.id === PROXY_DIRECT_NODE_ID) {
+    return { name: tag, type: 'direct', udp: true }
+  }
   // 剔除节点原始配置里的 name 与外部 dialer-proxy，避免与通道跳板链或全局不存在的组冲突
   const { name: _dbName, 'dialer-proxy': _rawDialerProxy, ...rest } = node.config
   void _dbName
@@ -366,9 +391,11 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
     }
 
     const lastHopTag = hopTags.length > 0 ? hopTags[hopTags.length - 1] : null
+    // 直连出口不挂跳板链：经跳板再「直连」等同于直接用跳板出网，语义不清
+    const exitDialer = (node: RuntimeNode) => (node.id === PROXY_DIRECT_NODE_ID ? null : lastHopTag)
     const exitTags = candidates.map((node) => {
       const tag = exitNodeTag(channel.id, node.id)
-      channelProxies.push(buildProxyEntry(node, tag, lastHopTag))
+      channelProxies.push(buildProxyEntry(node, tag, exitDialer(node)))
       return tag
     })
     const exitTag = exitGroupTag(channel.id)
@@ -383,7 +410,7 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
       nodeId: node.id,
       nodeName: node.name,
       tag: exitNodeTag(channel.id, node.id),
-      dialerProxy: lastHopTag,
+      dialerProxy: exitDialer(node),
     }))
 
     proxies.push(...channelProxies)

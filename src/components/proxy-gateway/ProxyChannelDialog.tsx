@@ -28,6 +28,8 @@ import { showToast } from "@/components/ui/toast"
 import {
   MAX_CHAIN_HOPS,
   PROXY_CHANNEL_PROTOCOL_LABELS,
+  PROXY_DIRECT_NODE_ID,
+  PROXY_DIRECT_NODE_NAME,
   PROXY_STRATEGY_LABELS,
   type Group,
   type ProxyChainHop,
@@ -631,6 +633,20 @@ export function ProxyChannelDialog({
               </div>
             </div>
           )}
+
+          <label className="flex items-start gap-2 rounded-md border px-2.5 py-2 text-[12px]">
+            <Checkbox
+              className="mt-0.5"
+              checked={form.nodeIds.includes(PROXY_DIRECT_NODE_ID)}
+              onCheckedChange={(checked) => toggleNode(PROXY_DIRECT_NODE_ID, checked === true)}
+            />
+            <span className="space-y-0.5">
+              <span className="block font-medium">{PROXY_DIRECT_NODE_NAME}</span>
+              <span className="block text-[11px] text-muted-foreground">
+                不经节点，直接用运行网关的这台机器的网络出网（可访问其所在内网）；可与节点混选，不经过前置跳板链
+              </span>
+            </span>
+          </label>
 
           <NodeChecklist
             title="出口节点（可多选）"

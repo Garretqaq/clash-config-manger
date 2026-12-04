@@ -4,13 +4,14 @@ import net from 'node:net'
 import crypto from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { prisma } from '../db'
-import type {
-  ProxyChannelNodeStatus,
-  ProxyChannelRuntimeStatus,
-  ProxyGatewaySettings,
-  ProxyNodeTestState,
-  ProxyProbeResult,
-  ProxyRuntimeStatus,
+import {
+  PROXY_DIRECT_NODE_ID,
+  type ProxyChannelNodeStatus,
+  type ProxyChannelRuntimeStatus,
+  type ProxyGatewaySettings,
+  type ProxyNodeTestState,
+  type ProxyProbeResult,
+  type ProxyRuntimeStatus,
 } from '../types'
 import {
   defaultGatewaySettings,
@@ -834,7 +835,8 @@ export async function testChannelNodes(
   }
 
   await prisma.$transaction(
-    results.map((item) =>
+    // 「本机直连」不是节点池里的节点，只记在运行态测速缓存
+    results.filter((item) => item.nodeId !== PROXY_DIRECT_NODE_ID).map((item) =>
       prisma.proxyNode.updateMany({
         where: { id: item.nodeId },
         data: {

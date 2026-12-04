@@ -29,7 +29,7 @@ import {
   validateGatewaySettingsInput,
   validateProxyChannelInput,
 } from './validator'
-import type { ProxyGatewaySettings } from '../types'
+import { PROXY_DIRECT_NODE_ID, type ProxyGatewaySettings } from '../types'
 
 const node = (id: string, name: string, type = 'ss'): RuntimeNode => ({
   id,
@@ -116,6 +116,53 @@ const gateway: ProxyGatewaySettings = {
   assert.strictEqual(proxies[0]['dialer-proxy'], undefined)
 
   assert.strictEqual(result.channels[0].activeTag, exitNodeTag('c1', 'n2'))
+}
+
+// ---------- 本机直连出口：direct 出站、可单独使用、不受正则与跳板链影响 ----------
+{
+  const onlyDirect = buildProxyRuntimeConfig({
+    gateway,
+    channels: [{ ...baseChannel, nodeIds: [PROXY_DIRECT_NODE_ID], activeNodeId: PROXY_DIRECT_NODE_ID }],
+    nodes: [],
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  assert.deepStrictEqual(onlyDirect.errors, [])
+  const directTag = exitNodeTag('c1', PROXY_DIRECT_NODE_ID)
+  assert.deepStrictEqual((onlyDirect.config.proxies as unknown[])[0], {
+    name: directTag,
+    type: 'direct',
+    udp: true,
+  })
+  assert.strictEqual(onlyDirect.channels[0].activeTag, directTag)
+  assert.strictEqual(onlyDirect.channels[0].nodes[0].nodeName, '本机直连')
+
+  const mixed = buildProxyRuntimeConfig({
+    gateway,
+    channels: [
+      {
+        ...baseChannel,
+        strategy: 'failover',
+        nodeIds: ['n1', PROXY_DIRECT_NODE_ID],
+        filter: '日本',
+        chainHops: [{ nodeId: 'n4' }],
+      },
+    ],
+    nodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  assert.deepStrictEqual(mixed.errors, [])
+  const groups = mixed.config['proxy-groups'] as Array<Record<string, unknown>>
+  const exit = groups.find((group) => group.name === exitGroupTag('c1'))!
+  // n1 被正则「日本」筛掉，直连不受影响
+  assert.deepStrictEqual(exit.proxies, [directTag])
+  const directEntry = (mixed.config.proxies as Array<Record<string, unknown>>).find(
+    (item) => item.name === directTag
+  )!
+  assert.strictEqual(directEntry['dialer-proxy'], undefined)
 }
 
 // ---------- 独立端口：socks5 映射为 socks，proxy 直连策略组 ----------

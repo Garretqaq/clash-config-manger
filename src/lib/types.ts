@@ -248,6 +248,10 @@ export interface ProxyGatewaySettings {
   protocol: ProxyChannelProtocol
 }
 
+/** 通道出口里代表「本机直连」的保留节点 id：流量不经节点，直接从运行网关的这台机器出网 */
+export const PROXY_DIRECT_NODE_ID = '__direct__'
+export const PROXY_DIRECT_NODE_NAME = '本机直连'
+
 /** 前置跳板链最大跳数（校验器与通道编辑弹窗共用） */
 export const MAX_CHAIN_HOPS = 5
 
