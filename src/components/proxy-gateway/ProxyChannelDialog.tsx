@@ -15,6 +15,15 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { showToast } from "@/components/ui/toast"
 import {
   MAX_CHAIN_HOPS,
@@ -29,8 +38,8 @@ import {
   type ProxyNode,
 } from "@/lib/types"
 
-const SELECT_CLASS =
-  "flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+/** Radix Select 的 value 不允许空字符串，用它表示「未选择跳点」 */
+const NO_HOP_TARGET = "__none__"
 
 interface HopForm {
   kind: "node" | "group"
@@ -159,6 +168,135 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   }
 }
 
+interface NodeSection {
+  id: string
+  name: string
+  nodes: ProxyNode[]
+}
+
+/** 按分组给节点分节：分组按排序权重排列，未分组或已失效分组的节点放最后 */
+function groupNodesByGroup(nodes: ProxyNode[], groups: Group[]): NodeSection[] {
+  const orderedGroups = [...groups].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)
+  )
+  const buckets = new Map<string, ProxyNode[]>(orderedGroups.map((group) => [group.id, []]))
+  const ungrouped: ProxyNode[] = []
+  for (const node of nodes) {
+    const bucket = node.groupId ? buckets.get(node.groupId) : undefined
+    if (bucket) bucket.push(node)
+    else ungrouped.push(node)
+  }
+  const sections = orderedGroups
+    .map((group) => ({ id: group.id, name: group.name, nodes: buckets.get(group.id) ?? [] }))
+    .filter((section) => section.nodes.length > 0)
+  if (ungrouped.length > 0) {
+    sections.push({ id: "__ungrouped__", name: "未分组", nodes: ungrouped })
+  }
+  return sections
+}
+
+interface NodeChecklistProps {
+  title: string
+  emptyHint: string
+  nodes: ProxyNode[]
+  groups: Group[]
+  selected: string[]
+  maxHeightClass: string
+  onToggle: (nodeId: string, checked: boolean) => void
+}
+
+/** 按分组分节展示的节点多选列表 */
+function NodeChecklist({
+  title,
+  emptyHint,
+  nodes,
+  groups,
+  selected,
+  maxHeightClass,
+  onToggle,
+}: NodeChecklistProps) {
+  const [keyword, setKeyword] = useState("")
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+
+  const sections = useMemo(() => {
+    const kw = keyword.trim().toLowerCase()
+    const groupName = (node: ProxyNode) =>
+      groups.find((group) => group.id === node.groupId)?.name ?? ""
+    const matched = kw
+      ? nodes.filter((node) =>
+          `${node.name} ${node.server} ${groupName(node)}`.toLowerCase().includes(kw)
+        )
+      : nodes
+    return groupNodesByGroup(matched, groups)
+  }, [nodes, groups, keyword])
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <Label className="text-[12px]">
+          {title}
+          {selected.length > 0 && (
+            <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+              已选 {selected.length}
+            </span>
+          )}
+        </Label>
+        <Input
+          className="h-7 w-44 text-[11px]"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          placeholder="搜索节点 / 分组"
+        />
+      </div>
+      <ScrollArea className={`${maxHeightClass} rounded-md border`}>
+        {sections.length === 0 ? (
+          <p className="p-2 text-[11px] text-muted-foreground">{emptyHint}</p>
+        ) : (
+          <div className="divide-y">
+            {sections.map((section) => {
+              const all = section.nodes.every((node) => selectedSet.has(node.id))
+              const some = section.nodes.some((node) => selectedSet.has(node.id))
+              return (
+                <div key={section.id} className="p-2">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      checked={all ? true : some ? "indeterminate" : false}
+                      onCheckedChange={() => {
+                        for (const node of section.nodes) {
+                          if (all ? selectedSet.has(node.id) : !selectedSet.has(node.id)) {
+                            onToggle(node.id, !all)
+                          }
+                        }
+                      }}
+                    />
+                    <span className="truncate text-[11px] font-medium text-muted-foreground">
+                      {section.name}
+                      <span className="ml-1 font-normal">（{section.nodes.length}）</span>
+                    </span>
+                  </div>
+                  <div className="mt-1.5 grid gap-1.5 pl-6 sm:grid-cols-2">
+                    {section.nodes.map((node) => (
+                      <label key={node.id} className="flex items-center gap-2 text-[12px]">
+                        <Checkbox
+                          checked={selectedSet.has(node.id)}
+                          onCheckedChange={(checked) => onToggle(node.id, checked === true)}
+                        />
+                        <span className="truncate" title={node.name}>
+                          {node.name}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </ScrollArea>
+    </div>
+  )
+}
+
 interface ProxyChannelDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -180,7 +318,6 @@ export function ProxyChannelDialog({
   const [form, setForm] = useState<ChannelForm>(EMPTY_FORM)
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
-  const [nodeSearch, setNodeSearch] = useState("")
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -194,7 +331,6 @@ export function ProxyChannelDialog({
             groupIds: prefillGroupIds ?? [],
           }
     )
-    setNodeSearch("")
   }, [open, channel, prefillNodeIds, prefillGroupIds])
 
   useEffect(() => {
@@ -208,36 +344,43 @@ export function ProxyChannelDialog({
         if (cancelled) return
         if (Array.isArray(nodeData)) setNodes(nodeData as ProxyNode[])
         if (Array.isArray(groupData)) setGroups(groupData as Group[])
+        // 分组快捷入口预填时展开成具体节点，勾选语义统一为「选中节点」
+        if (!channel && prefillGroupIds?.length && Array.isArray(nodeData)) {
+          const prefilled = new Set(prefillGroupIds)
+          const ids = (nodeData as ProxyNode[])
+            .filter((node) => node.groupId && prefilled.has(node.groupId))
+            .map((node) => node.id)
+          setForm((prev) => ({
+            ...prev,
+            groupIds: [],
+            nodeIds: Array.from(new Set([...prev.nodeIds, ...ids])),
+          }))
+        }
       })
       .catch(() => undefined)
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [open, channel, prefillGroupIds])
 
-  const filteredNodes = useMemo(() => {
-    const keyword = nodeSearch.trim().toLowerCase()
-    if (!keyword) return nodes
-    return nodes.filter((node) =>
-      `${node.name} ${node.server}`.toLowerCase().includes(keyword)
-    )
-  }, [nodes, nodeSearch])
+  const nodeSections = useMemo(() => groupNodesByGroup(nodes, groups), [nodes, groups])
+
+  // 旧版候选池字段不再提供编辑入口，仅在有值时提示并可一键清空
+  const legacyPoolParts = [
+    form.groupIds.length > 0 ? `${form.groupIds.length} 个分组引用` : "",
+    form.blockedNodeIds.length > 0 ? `${form.blockedNodeIds.length} 个屏蔽节点` : "",
+    form.filter.trim() ? "节点筛选正则" : "",
+    form.excludeFilter.trim() ? "排除正则" : "",
+  ].filter(Boolean)
 
   const update = <K extends keyof ChannelForm>(key: K, value: ChannelForm[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
-  const toggleNode = (list: "nodeIds" | "blockedNodeIds", nodeId: string, checked: boolean) => {
+  const toggleNode = (nodeId: string, checked: boolean) => {
     setForm((prev) => ({
       ...prev,
-      [list]: checked ? [...prev[list], nodeId] : prev[list].filter((id) => id !== nodeId),
-    }))
-  }
-
-  const toggleGroup = (groupId: string, checked: boolean) => {
-    setForm((prev) => ({
-      ...prev,
-      groupIds: checked ? [...prev.groupIds, groupId] : prev.groupIds.filter((id) => id !== groupId),
+      nodeIds: checked ? [...prev.nodeIds, nodeId] : prev.nodeIds.filter((id) => id !== nodeId),
     }))
   }
 
@@ -311,16 +454,18 @@ export function ProxyChannelDialog({
             </div>
             <div className="space-y-1.5">
               <Label className="text-[12px]">接入方式</Label>
-              <select
-                className={SELECT_CLASS}
+              <Select
                 value={form.accessMode}
-                onChange={(e) =>
-                  update("accessMode", e.target.value as ChannelForm["accessMode"])
-                }
+                onValueChange={(value) => update("accessMode", value as ChannelForm["accessMode"])}
               >
-                <option value="gateway">共享网关（账号区分）</option>
-                <option value="standalone">独立端口</option>
-              </select>
+                <SelectTrigger className="h-8 text-[12px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="gateway">共享网关（账号区分）</SelectItem>
+                  <SelectItem value="standalone">独立端口</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
@@ -366,19 +511,21 @@ export function ProxyChannelDialog({
               </div>
               <div className="space-y-1.5">
                 <Label className="text-[12px]">协议</Label>
-                <select
-                  className={SELECT_CLASS}
+                <Select
                   value={form.protocol}
-                  onChange={(e) =>
-                    update("protocol", e.target.value as ProxyChannelProtocol)
-                  }
+                  onValueChange={(value) => update("protocol", value as ProxyChannelProtocol)}
                 >
-                  {Object.entries(PROXY_CHANNEL_PROTOCOL_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(PROXY_CHANNEL_PROTOCOL_LABELS).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           )}
@@ -386,17 +533,21 @@ export function ProxyChannelDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label className="text-[12px]">选路策略</Label>
-              <select
-                className={SELECT_CLASS}
+              <Select
                 value={form.strategy}
-                onChange={(e) => update("strategy", e.target.value as ProxyChannelStrategy)}
+                onValueChange={(value) => update("strategy", value as ProxyChannelStrategy)}
               >
-                {Object.entries(PROXY_STRATEGY_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger className="h-8 text-[12px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(PROXY_STRATEGY_LABELS).map(([value, label]) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1.5">
               <Label className="text-[12px]">探测地址 / 间隔（秒）</Label>
@@ -419,17 +570,21 @@ export function ProxyChannelDialog({
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-[12px]">负载均衡方式</Label>
-                <select
-                  className={SELECT_CLASS}
+                <Select
                   value={form.loadBalanceStrategy}
-                  onChange={(e) =>
-                    update("loadBalanceStrategy", e.target.value as ProxyLoadBalanceStrategy)
+                  onValueChange={(value) =>
+                    update("loadBalanceStrategy", value as ProxyLoadBalanceStrategy)
                   }
                 >
-                  <option value="round-robin">轮询</option>
-                  <option value="consistent-hashing">一致性哈希</option>
-                  <option value="sticky-sessions">会话保持</option>
-                </select>
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="round-robin">轮询</SelectItem>
+                    <SelectItem value="consistent-hashing">一致性哈希</SelectItem>
+                    <SelectItem value="sticky-sessions">会话保持</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1.5">
                 <Label className="text-[12px]">hash-key（可选）</Label>
@@ -443,101 +598,33 @@ export function ProxyChannelDialog({
             </div>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label className="text-[12px]">节点筛选正则</Label>
-              <Input
-                className="h-8 text-[12px]"
-                value={form.filter}
-                onChange={(e) => update("filter", e.target.value)}
-                placeholder="例如：香港|HK"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-[12px]">排除正则</Label>
-              <Input
-                className="h-8 text-[12px]"
-                value={form.excludeFilter}
-                onChange={(e) => update("excludeFilter", e.target.value)}
-                placeholder="例如：过期|官网"
-              />
-            </div>
-          </div>
+          <NodeChecklist
+            title="出口节点（可多选）"
+            emptyHint={nodes.length === 0 ? "暂无节点" : "没有匹配的节点"}
+            nodes={nodes}
+            groups={groups}
+            selected={form.nodeIds}
+            maxHeightClass="max-h-56"
+            onToggle={toggleNode}
+          />
 
-          <div className="space-y-1.5">
-            <Label className="text-[12px]">出口节点池分组</Label>
-            {groups.length === 0 ? (
-              <p className="text-[11px] text-muted-foreground">暂无分组</p>
-            ) : (
-              <ScrollArea className="max-h-28 rounded-md border p-2">
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {groups.map((group) => (
-                    <label key={group.id} className="flex items-center gap-2 text-[12px]">
-                      <Checkbox
-                        checked={form.groupIds.includes(group.id)}
-                        onCheckedChange={(checked) => toggleGroup(group.id, checked === true)}
-                      />
-                      <span className="truncate">{group.name}</span>
-                    </label>
-                  ))}
-                </div>
-              </ScrollArea>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label className="text-[12px]">出口节点（可多选）</Label>
-              <Input
-                className="h-7 w-44 text-[11px]"
-                value={nodeSearch}
-                onChange={(e) => setNodeSearch(e.target.value)}
-                placeholder="搜索节点名 / 地址"
-              />
-            </div>
-            <ScrollArea className="max-h-40 rounded-md border p-2">
-              {filteredNodes.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground">没有匹配的节点</p>
-              ) : (
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {filteredNodes.map((node) => (
-                    <label key={node.id} className="flex items-center gap-2 text-[12px]">
-                      <Checkbox
-                        checked={form.nodeIds.includes(node.id)}
-                        onCheckedChange={(checked) =>
-                          toggleNode("nodeIds", node.id, checked === true)
-                        }
-                      />
-                      <span className="truncate">{node.name}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </ScrollArea>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-[12px]">屏蔽节点（勾选后不参与分流）</Label>
-            <ScrollArea className="max-h-28 rounded-md border p-2">
-              {nodes.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground">暂无节点</p>
-              ) : (
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {nodes.map((node) => (
-                    <label key={node.id} className="flex items-center gap-2 text-[12px]">
-                      <Checkbox
-                        checked={form.blockedNodeIds.includes(node.id)}
-                        onCheckedChange={(checked) =>
-                          toggleNode("blockedNodeIds", node.id, checked === true)
-                        }
-                      />
-                      <span className="truncate">{node.name}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </ScrollArea>
-          </div>
+          {legacyPoolParts.length > 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              旧配置仍保留 {legacyPoolParts.join("、")}（继续参与出口过滤，屏蔽节点同时作用于跳板节点）。
+              <button
+                type="button"
+                className="ml-1 text-primary hover:underline"
+                onClick={() => {
+                  update("groupIds", [])
+                  update("blockedNodeIds", [])
+                  update("filter", "")
+                  update("excludeFilter", "")
+                }}
+              >
+                全部清空
+              </button>
+            </p>
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -567,31 +654,60 @@ export function ProxyChannelDialog({
                   <div key={index} className="space-y-1.5 rounded-md border p-2">
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] text-muted-foreground">第 {index + 1} 跳</span>
-                      <select
-                        className={SELECT_CLASS + " w-24"}
+                      <Select
                         value={hop.kind}
-                        onChange={(e) =>
+                        onValueChange={(value) =>
                           updateHop(index, {
-                            kind: e.target.value as HopForm["kind"],
+                            kind: value as HopForm["kind"],
                             targetId: "",
+                            filter: "",
+                            excludeFilter: "",
                           })
                         }
                       >
-                        <option value="node">节点</option>
-                        <option value="group">分组</option>
-                      </select>
-                      <select
-                        className={SELECT_CLASS + " flex-1"}
-                        value={hop.targetId}
-                        onChange={(e) => updateHop(index, { targetId: e.target.value })}
+                        <SelectTrigger className="h-8 w-24 text-[12px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="node">节点</SelectItem>
+                          <SelectItem value="group">分组</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={hop.targetId || NO_HOP_TARGET}
+                        onValueChange={(value) =>
+                          updateHop(index, {
+                            targetId: value === NO_HOP_TARGET ? "" : value,
+                          })
+                        }
                       >
-                        <option value="">选择{hop.kind === "node" ? "节点" : "分组"}</option>
-                        {(hop.kind === "node" ? nodes : groups).map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.name}
-                          </option>
-                        ))}
-                      </select>
+                        <SelectTrigger className="h-8 flex-1 text-[12px]">
+                          <SelectValue
+                            placeholder={hop.kind === "node" ? "选择节点" : "选择分组"}
+                          />
+                        </SelectTrigger>
+                        <SelectContent className="max-h-80">
+                          <SelectItem value={NO_HOP_TARGET}>未选择</SelectItem>
+                          {hop.kind === "node"
+                            ? nodeSections.map((section) => (
+                                <SelectGroup key={section.id}>
+                                  <SelectLabel>
+                                    {section.name}（{section.nodes.length}）
+                                  </SelectLabel>
+                                  {section.nodes.map((node) => (
+                                    <SelectItem key={node.id} value={node.id}>
+                                      {node.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectGroup>
+                              ))
+                            : groups.map((group) => (
+                                <SelectItem key={group.id} value={group.id}>
+                                  {group.name}
+                                </SelectItem>
+                              ))}
+                        </SelectContent>
+                      </Select>
                       <Button
                         type="button"
                         variant="ghost"
@@ -606,20 +722,26 @@ export function ProxyChannelDialog({
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </div>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <Input
-                        className="h-7 text-[11px]"
-                        value={hop.filter}
-                        onChange={(e) => updateHop(index, { filter: e.target.value })}
-                        placeholder="跳点筛选正则（可选）"
-                      />
-                      <Input
-                        className="h-7 text-[11px]"
-                        value={hop.excludeFilter}
-                        onChange={(e) => updateHop(index, { excludeFilter: e.target.value })}
-                        placeholder="跳点排除正则（可选）"
-                      />
-                    </div>
+                    {hop.targetId ? (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Input
+                          className="h-7 text-[11px]"
+                          value={hop.filter}
+                          onChange={(e) => updateHop(index, { filter: e.target.value })}
+                          placeholder="跳点筛选正则（可选）"
+                        />
+                        <Input
+                          className="h-7 text-[11px]"
+                          value={hop.excludeFilter}
+                          onChange={(e) => updateHop(index, { excludeFilter: e.target.value })}
+                          placeholder="跳点排除正则（可选）"
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        选择跳点后才生效，未选择的空跳点保存时自动忽略
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
