@@ -49,7 +49,7 @@ if [ -f /app/data/config.json ]; then
     export DATABASE_URL
 
     if [ -f "/app/prisma/schema.${DB_TYPE}.prisma" ]; then
-      cp "/app/prisma/schema.${DB_TYPE}.prisma" /app/prisma/schema.prisma
+      cp -f "/app/prisma/schema.${DB_TYPE}.prisma" /app/prisma/schema.prisma
     fi
 
     ./node_modules/.bin/prisma generate

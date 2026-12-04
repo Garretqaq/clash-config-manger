@@ -20,12 +20,17 @@ ENV DATABASE_URL="mysql://placeholder:placeholder@localhost:3306/placeholder"
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
-# 构建期只需原生架构 Prisma Client 用于类型校验与打包，然后剔除 standalone 中冗余的 Prisma 目录
+# 构建期只需原生架构 Prisma Client 用于类型校验与打包，然后剔除 standalone 中冗余的 Prisma / data 目录
+# （避免 runner 里 COPY --from=builder 提前以 root 创建 /app/prisma 导致后续 COPY --chown 无法改写目录属主）
 RUN sed -i 's/binaryTargets = \[.*\]/binaryTargets = ["native"]/' prisma/schema.prisma && \
     npx prisma generate
 RUN --mount=type=cache,target=/app/.next/cache \
     npm run build && \
-    rm -rf .next/standalone/node_modules/.prisma .next/standalone/node_modules/@prisma
+    rm -rf .next/standalone/node_modules/.prisma \
+           .next/standalone/node_modules/@prisma \
+           .next/standalone/node_modules/prisma \
+           .next/standalone/prisma \
+           .next/standalone/data
 
 # 3. 为每个 TARGETARCH 精准准备单架构 Prisma 运行时与 CLI（同样在原生 BUILDPLATFORM 执行）
 FROM build-base AS prisma-runtime
@@ -124,9 +129,22 @@ COPY --chown=nextjs:nodejs --from=prisma-runtime /app/prisma ./prisma
 # 启动脚本：修正挂载目录属主、降权到 nextjs，再按运行期配置同步表结构并启动应用
 COPY --chmod=755 docker-entrypoint.sh ./docker-entrypoint.sh
 
-# entrypoint 与初始化向导通过 ./node_modules/.bin/prisma 调用 CLI，这里仅补一条 1KB 软链
+# entrypoint 与初始化向导通过 ./node_modules/.bin/prisma 调用 CLI，这里仅补一条 1KB 软链；
+# 同时确保运行期需写入的目录本身属主为 nextjs，并在构建期以 nextjs 身份做可写与覆盖复制自检
 RUN mkdir -p ./node_modules/.bin && \
-    ln -sf ../prisma/build/index.js ./node_modules/.bin/prisma
+    ln -sf ../prisma/build/index.js ./node_modules/.bin/prisma && \
+    chown nextjs:nodejs /app/prisma /app/node_modules/prisma /app/node_modules/@prisma /app/node_modules/.prisma && \
+    su-exec nextjs:nodejs sh -ec ' \
+      test -w /app/prisma && \
+      test -w /app/prisma/schema.prisma && \
+      cp -f /app/prisma/schema.prisma /app/prisma/.write-check && \
+      cp -f /app/prisma/schema.prisma /app/prisma/.write-check && \
+      rm -f /app/prisma/.write-check && \
+      test -w /app/node_modules/.prisma && \
+      test -w /app/node_modules/.prisma/client && \
+      test -w /app/node_modules/@prisma && \
+      test -w /app/node_modules/prisma \
+    '
 
 # 暴露端口：3000 为 Web 管理界面，10808 为代理网关默认监听端口
 EXPOSE 3000
