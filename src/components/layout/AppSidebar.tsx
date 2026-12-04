@@ -21,7 +21,9 @@ import { ThemeToggle } from "./ThemeToggle"
 import { useAuth } from "@/contexts/AuthContext"
 
 /*
- * 导航分四组：数据来源（订阅 / 节点）、代理（代理网关）、素材（模板 / 规则集）、配置（列表 / 分享）。
+ * 导航顺序：节点/订阅（数据来源）→ 配置/分享（日常产出）→ 模板/规则集（低频维护）→ 代理网关（独立旁支）。
+ * 高频的在上面：配置是每天要用的，模板与规则集是搭好之后偶尔才改的，所以放在配置之后。
+ * 节点管理在最前，因为它是默认落地页（/ 与 setup 完成后都跳到 /nodes）。
  * 「配置生成」是列表页里的动作（新建/编辑时进入 /configs），不占菜单位。
  * 图标只做辅助，靠文字和选中条定位。
  */
@@ -29,13 +31,16 @@ const navGroups = [
   {
     label: "数据",
     items: [
-      { title: "订阅管理", href: "/subscriptions", icon: Rss },
       { title: "节点管理", href: "/nodes", icon: Network },
+      { title: "订阅管理", href: "/subscriptions", icon: Rss },
     ],
   },
   {
-    label: "代理",
-    items: [{ title: "代理网关", href: "/proxy-gateway", icon: Waypoints }],
+    label: "配置",
+    items: [
+      { title: "配置管理", href: "/generated-configs", icon: FileText },
+      { title: "分享管理", href: "/shares", icon: Share2 },
+    ],
   },
   {
     label: "素材",
@@ -45,11 +50,8 @@ const navGroups = [
     ],
   },
   {
-    label: "配置",
-    items: [
-      { title: "配置管理", href: "/generated-configs", icon: FileText },
-      { title: "分享管理", href: "/shares", icon: Share2 },
-    ],
+    label: "代理",
+    items: [{ title: "代理网关", href: "/proxy-gateway", icon: Waypoints }],
   },
 ]
 
