@@ -1,6 +1,11 @@
 import assert from 'node:assert'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import { deflateRawSync, gzipSync } from 'node:zlib'
 import {
   buildProxyRuntimeConfig,
@@ -604,7 +609,97 @@ const conflicts = findPortConflicts(
 )
 assert.strictEqual(conflicts.length, 2)
 
-// ---------- requestViaTunnel 对 chunked HTTP/1.1 响应的端到端解码 ----------
+function startTestSocks5Server(
+  expectedUser: string,
+  expectedPass: string,
+  onConnect?: () => void
+): net.Server {
+  return net.createServer((clientSocket) => {
+    let stage: 'greeting' | 'auth' | 'connect' | 'piping' = 'greeting'
+    let buf = Buffer.alloc(0)
+    let upstreamSocket: net.Socket | null = null
+
+    const onData = (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk])
+      while (stage !== 'piping') {
+        if (stage === 'greeting') {
+          if (buf.length < 2) return
+          const nmethods = buf[1]
+          if (buf.length < 2 + nmethods) return
+          const methods = buf.subarray(2, 2 + nmethods)
+          buf = buf.subarray(2 + nmethods)
+          if (!methods.includes(0x02)) {
+            clientSocket.end(Buffer.from([0x05, 0xff]))
+            return
+          }
+          clientSocket.write(Buffer.from([0x05, 0x02]))
+          stage = 'auth'
+          continue
+        }
+        if (stage === 'auth') {
+          if (buf.length < 2) return
+          const ulen = buf[1]
+          if (buf.length < 3 + ulen) return
+          const plen = buf[2 + ulen]
+          if (buf.length < 3 + ulen + plen) return
+          const user = buf.subarray(2, 2 + ulen).toString('utf8')
+          const pass = buf.subarray(3 + ulen, 3 + ulen + plen).toString('utf8')
+          buf = buf.subarray(3 + ulen + plen)
+          if (user !== expectedUser || pass !== expectedPass) {
+            clientSocket.end(Buffer.from([0x01, 0x01]))
+            return
+          }
+          clientSocket.write(Buffer.from([0x01, 0x00]))
+          stage = 'connect'
+          continue
+        }
+        if (stage === 'connect') {
+          if (buf.length < 4) return
+          const atyp = buf[3]
+          let host = ''
+          let addrEnd = 4
+          if (atyp === 0x01) {
+            addrEnd = 8
+            if (buf.length < addrEnd + 2) return
+            host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`
+          } else if (atyp === 0x03) {
+            if (buf.length < 5) return
+            const len = buf[4]
+            addrEnd = 5 + len
+            if (buf.length < addrEnd + 2) return
+            host = buf.subarray(5, addrEnd).toString('utf8')
+          } else {
+            clientSocket.end(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+            return
+          }
+          const targetPort = buf.readUInt16BE(addrEnd)
+          const remaining = buf.subarray(addrEnd + 2)
+          buf = Buffer.alloc(0)
+          stage = 'piping'
+          clientSocket.off('data', onData)
+          clientSocket.pause()
+
+          upstreamSocket = net.connect(targetPort, host, () => {
+            onConnect?.()
+            clientSocket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]))
+            if (remaining.length > 0) upstreamSocket!.write(remaining)
+            clientSocket.pipe(upstreamSocket!)
+            upstreamSocket!.pipe(clientSocket)
+          })
+          upstreamSocket.on('error', () => clientSocket.destroy())
+          upstreamSocket.on('close', () => clientSocket.destroy())
+          return
+        }
+      }
+    }
+
+    clientSocket.on('data', onData)
+    clientSocket.on('error', () => upstreamSocket?.destroy())
+    clientSocket.on('close', () => upstreamSocket?.destroy())
+  })
+}
+
+// ---------- requestViaTunnel 对 HTTP/HTTPS 与 SOCKS5 隧道的端到端解码 ----------
 async function runAsyncChecks() {
   const upstream = http.createServer((_req, res) => {
     res.writeHead(200, {
@@ -617,8 +712,64 @@ async function runAsyncChecks() {
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
   const upstreamPort = (upstream.address() as net.AddressInfo).port
 
+  const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccm-https-probe-'))
+  const keyPath = path.join(certDir, 'key.pem')
+  const certPath = path.join(certDir, 'cert.pem')
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+      '-days',
+      '1',
+      '-nodes',
+      '-subj',
+      '/CN=127.0.0.1',
+    ],
+    { stdio: 'ignore' }
+  )
+
+  const httpsUpstream = https.createServer(
+    {
+      key: fs.readFileSync(keyPath),
+      cert: fs.readFileSync(certPath),
+    },
+    (req, res) => {
+      if (req.url === '/generate_204') {
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Transfer-Encoding': 'chunked',
+      })
+      res.write('{"ip":"198.51.100.7",')
+      setTimeout(() => res.end('"country":"US"}'), 15)
+    }
+  )
+  await new Promise<void>((resolve) => httpsUpstream.listen(0, '127.0.0.1', resolve))
+  const httpsPort = (httpsUpstream.address() as net.AddressInfo).port
+
+  let httpConnectCount = 0
+  let socksConnectCount = 0
+
+  const openSockets = new Set<net.Socket>()
+  const trackSocket = (socket: net.Socket) => {
+    openSockets.add(socket)
+    socket.once('close', () => openSockets.delete(socket))
+  }
+
   const proxyServer = http.createServer()
   proxyServer.on('connect', (req, clientSocket, head) => {
+    httpConnectCount += 1
+    trackSocket(clientSocket as net.Socket)
     const [host, portStr] = (req.url || '').split(':')
     const serverSocket = net.connect(Number(portStr), host, () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
@@ -626,11 +777,21 @@ async function runAsyncChecks() {
       serverSocket.pipe(clientSocket)
       clientSocket.pipe(serverSocket)
     })
+    trackSocket(serverSocket)
     serverSocket.on('error', () => clientSocket.destroy())
+    serverSocket.on('close', () => clientSocket.destroy())
     clientSocket.on('error', () => serverSocket.destroy())
+    clientSocket.on('close', () => serverSocket.destroy())
   })
   await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', resolve))
   const proxyPort = (proxyServer.address() as net.AddressInfo).port
+
+  const socksServer = startTestSocks5Server('probe-user', 'probe-pass', () => {
+    socksConnectCount += 1
+  })
+  socksServer.on('connection', trackSocket)
+  await new Promise<void>((resolve) => socksServer.listen(0, '127.0.0.1', resolve))
+  const socksPort = (socksServer.address() as net.AddressInfo).port
 
   try {
     const res = await requestViaTunnel(
@@ -640,11 +801,45 @@ async function runAsyncChecks() {
     )
     assert.strictEqual(res.status, 200)
     assert.deepStrictEqual(JSON.parse(res.body), { ip: '203.0.113.9', country: 'JP' })
+
+    const https204ViaHttp = await requestViaTunnel(
+      { type: 'http', host: '127.0.0.1', port: proxyPort },
+      `https://127.0.0.1:${httpsPort}/generate_204`,
+      { timeoutMs: 5000, rejectUnauthorized: false }
+    )
+    assert.strictEqual(https204ViaHttp.status, 204)
+    assert.strictEqual(https204ViaHttp.body, '')
+
+    const https204ViaSocks = await requestViaTunnel(
+      { type: 'socks5', host: '127.0.0.1', port: socksPort, username: 'probe-user', password: 'probe-pass' },
+      `https://127.0.0.1:${httpsPort}/generate_204`,
+      { timeoutMs: 5000, rejectUnauthorized: false }
+    )
+    assert.strictEqual(https204ViaSocks.status, 204)
+    assert.strictEqual(https204ViaSocks.body, '')
+
+    const httpsJsonViaSocks = await requestViaTunnel(
+      { type: 'socks5', host: '127.0.0.1', port: socksPort, username: 'probe-user', password: 'probe-pass' },
+      `https://127.0.0.1:${httpsPort}/geoip`,
+      { timeoutMs: 5000, rejectUnauthorized: false }
+    )
+    assert.strictEqual(httpsJsonViaSocks.status, 200)
+    assert.deepStrictEqual(JSON.parse(httpsJsonViaSocks.body), { ip: '198.51.100.7', country: 'US' })
+
+    assert.strictEqual(httpConnectCount, 2)
+    assert.strictEqual(socksConnectCount, 2)
   } finally {
+    openSockets.forEach((socket) => socket.destroy())
+    proxyServer.closeAllConnections?.()
+    httpsUpstream.closeAllConnections?.()
+    upstream.closeAllConnections?.()
     await Promise.all([
+      new Promise<void>((resolve) => socksServer.close(() => resolve())),
       new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+      new Promise<void>((resolve) => httpsUpstream.close(() => resolve())),
       new Promise<void>((resolve) => upstream.close(() => resolve())),
     ])
+    fs.rmSync(certDir, { recursive: true, force: true })
   }
 }
 

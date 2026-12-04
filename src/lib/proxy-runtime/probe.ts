@@ -1,4 +1,5 @@
 import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
 import tls from 'node:tls'
 import type { Duplex } from 'node:stream'
@@ -69,9 +70,105 @@ interface RawResponse {
 interface RawRequestOptions {
   timeoutMs?: number
   headers?: Record<string, string>
+  rejectUnauthorized?: boolean
 }
 
 const MAX_PROBE_BODY_BYTES = 1024 * 1024
+
+/** 将已建隧道流注入单次 HTTP 请求，确保始终经指定隧道发包 */
+class SingleStreamHttpAgent extends http.Agent {
+  constructor(private readonly stream: Duplex) {
+    super({ keepAlive: false })
+  }
+
+  createConnection(
+    _options: http.ClientRequestArgs,
+    callback?: (err: Error | null, stream: Duplex) => void
+  ): Duplex | undefined {
+    if (callback) {
+      callback(null, this.stream)
+      return undefined
+    }
+    return this.stream
+  }
+}
+
+/** 将已完成 TLS 握手的隧道流注入单次 HTTPS 请求，避免 Node agent:false 忽略 createConnection 而直连目标 */
+class SingleStreamHttpsAgent extends https.Agent {
+  constructor(private readonly stream: Duplex) {
+    super({ keepAlive: false })
+  }
+
+  override createConnection(
+    _options: https.RequestOptions,
+    callback?: (err: Error | null, stream: Duplex) => void
+  ): Duplex | undefined {
+    if (callback) {
+      callback(null, this.stream)
+      return undefined
+    }
+    return this.stream
+  }
+}
+
+/** 在已建立的隧道 Socket 上完成 TLS 握手，并在超时或异常时销毁底层连接 */
+function upgradeToTls(
+  rawSocket: net.Socket,
+  host: string,
+  rejectUnauthorized: boolean,
+  timeoutMs: number
+): Promise<tls.TLSSocket> {
+  return new Promise<tls.TLSSocket>((resolve, reject) => {
+    let settled = false
+    const tlsSocket = tls.connect({
+      socket: rawSocket,
+      host,
+      ...(net.isIP(host) ? {} : { servername: host }),
+      rejectUnauthorized,
+    })
+
+    const cleanup = () => {
+      clearTimeout(timer)
+      tlsSocket.off('secureConnect', onSecureConnect)
+      tlsSocket.off('error', onError)
+      tlsSocket.off('close', onClose)
+      rawSocket.off('error', onError)
+    }
+
+    const fail = (error: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      tlsSocket.destroy()
+      rawSocket.destroy()
+      reject(error)
+    }
+
+    const onSecureConnect = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(tlsSocket)
+    }
+
+    const onError = (error: unknown) => {
+      fail(error instanceof Error ? error : new Error(String(error)))
+    }
+
+    const onClose = () => {
+      fail(new Error('TLS 握手未完成，连接已关闭'))
+    }
+
+    const timer = setTimeout(() => {
+      fail(new Error('TLS 握手超时'))
+    }, timeoutMs)
+
+    tlsSocket.once('secureConnect', onSecureConnect)
+    tlsSocket.once('error', onError)
+    tlsSocket.once('close', onClose)
+    rawSocket.once('error', onError)
+  })
+}
 
 /**
  * 经隧道发起一次 HTTP(S) 请求，借助 Node HTTP 解析器兼容 chunked 响应与超时销毁。
@@ -98,11 +195,13 @@ export async function requestViaTunnel(
 
   let tunnelStream: Duplex = rawSocket
   if (isHttps) {
-    tunnelStream = tls.connect({
-      socket: rawSocket,
+    const tlsTimeoutMs = Math.max(1000, timeoutMs - (Date.now() - startAt))
+    tunnelStream = await upgradeToTls(
+      rawSocket,
       host,
-      ...(net.isIP(host) ? {} : { servername: host }),
-    })
+      options.rejectUnauthorized !== false,
+      tlsTimeoutMs
+    )
   }
 
   const remainingMs = Math.max(1000, timeoutMs - (Date.now() - startAt))
@@ -121,63 +220,76 @@ export async function requestViaTunnel(
     let ended = false
     let totalBytes = 0
     let req: http.ClientRequest | null = null
+    const tunnelAgent = isHttps
+      ? new SingleStreamHttpsAgent(tunnelStream)
+      : new SingleStreamHttpAgent(tunnelStream)
 
     const finish = (error: Error | null, response?: RawResponse) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       req?.destroy()
+      tunnelAgent.destroy()
       tunnelStream.destroy()
+      if (tunnelStream !== rawSocket) {
+        rawSocket.destroy()
+      }
       if (error) reject(error)
       else if (response) resolve(response)
     }
 
     const timer = setTimeout(() => finish(new Error('探测超时')), remainingMs)
 
-    tunnelStream.on('error', (error) => {
+    const onStreamError = (error: unknown) => {
       finish(error instanceof Error ? error : new Error(String(error)))
-    })
+    }
+    tunnelStream.on('error', onStreamError)
+    if (tunnelStream !== rawSocket) {
+      rawSocket.once('error', onStreamError)
+    }
 
-    req = http.request(
-      {
-        host,
-        port,
-        path,
-        method: 'GET',
-        agent: false,
-        createConnection: () => tunnelStream,
-        headers,
-      },
-      (res) => {
-        const latency = Date.now() - startAt
-        const chunks: Buffer[] = []
+    const commonReqOptions = {
+      host,
+      port,
+      path,
+      method: 'GET',
+      headers,
+    }
 
-        res.on('data', (chunk: Buffer) => {
-          totalBytes += chunk.length
-          if (totalBytes > MAX_PROBE_BODY_BYTES) {
-            finish(new Error('探测响应体过大'))
-            return
-          }
-          chunks.push(chunk)
-        })
+    const handleResponse = (res: http.IncomingMessage) => {
+      const latency = Date.now() - startAt
+      const chunks: Buffer[] = []
 
-        res.on('end', () => {
-          ended = true
-          const body = Buffer.concat(chunks).toString('utf8')
-          finish(null, { status: res.statusCode ?? 0, body, latency })
-        })
+      res.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.length
+        if (totalBytes > MAX_PROBE_BODY_BYTES) {
+          finish(new Error('探测响应体过大'))
+          return
+        }
+        chunks.push(chunk)
+      })
 
-        res.on('close', () => {
-          if (!ended) {
-            finish(new Error('连接在响应前关闭'))
-          }
-        })
+      res.on('end', () => {
+        ended = true
+        const body = Buffer.concat(chunks).toString('utf8')
+        finish(null, { status: res.statusCode ?? 0, body, latency })
+      })
 
-        res.on('error', (error) => {
-          finish(error instanceof Error ? error : new Error(String(error)))
-        })
-      }
-    )
+      res.on('close', () => {
+        if (!ended) {
+          finish(new Error('连接在响应前关闭'))
+        }
+      })
+
+      res.on('error', (error) => {
+        finish(error instanceof Error ? error : new Error(String(error)))
+      })
+    }
+
+    req =
+      tunnelAgent instanceof SingleStreamHttpsAgent
+        ? https.request({ ...commonReqOptions, agent: tunnelAgent }, handleResponse)
+        : http.request({ ...commonReqOptions, agent: tunnelAgent }, handleResponse)
 
     req.on('error', (error) => {
       finish(error instanceof Error ? error : new Error(String(error)))

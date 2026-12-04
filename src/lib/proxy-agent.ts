@@ -19,24 +19,32 @@ export interface ProxyTarget {
 
 /** 按需读取 SOCKS5 握手响应的缓冲区（数据可能被拆成多片到达） */
 class SocketReader {
+  private readonly socket: net.Socket
   private buffer: Buffer = Buffer.alloc(0)
   private waiters: Array<() => void> = []
   private error: Error | null = null
   private ended = false
+  private readonly onData: (chunk: Buffer) => void
+  private readonly onError: (err: Error) => void
+  private readonly onClose: () => void
 
   constructor(socket: net.Socket) {
-    socket.on('data', (chunk: Buffer) => {
+    this.socket = socket
+    this.onData = (chunk: Buffer) => {
       this.buffer = Buffer.concat([this.buffer, chunk])
       this.wake()
-    })
-    socket.on('error', (err) => {
+    }
+    this.onError = (err: Error) => {
       this.error = err
       this.wake()
-    })
-    socket.on('close', () => {
+    }
+    this.onClose = () => {
       this.ended = true
       this.wake()
-    })
+    }
+    socket.on('data', this.onData)
+    socket.on('error', this.onError)
+    socket.on('close', this.onClose)
   }
 
   private wake(): void {
@@ -56,8 +64,12 @@ class SocketReader {
     return out
   }
 
-  /** 握手结束后取走已缓冲的多余数据（TLS 握手可能已到达） */
+  /** 握手结束后卸下监听并暂停流，取走已缓冲的多余数据（TLS 握手或响应可能已到达） */
   release(): Buffer {
+    this.socket.off('data', this.onData)
+    this.socket.off('error', this.onError)
+    this.socket.off('close', this.onClose)
+    this.socket.pause()
     const rest = this.buffer
     this.buffer = Buffer.alloc(0)
     return rest
