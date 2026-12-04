@@ -38,12 +38,13 @@ function formatBytes(bytes: number): string {
 }
 
 function copyTarget(channel: ProxyChannel, gateway: ProxyGatewaySettings): string {
+  const authPrefix = channel.username ? `${channel.username}@` : ""
   if (channel.accessMode === "gateway") {
     const scheme = gateway.protocol === "http" ? "http" : "socks5"
-    return `${scheme}://${channel.username}@${gateway.listenAddress}:${gateway.listenPort}`
+    return `${scheme}://${authPrefix}${gateway.listenAddress}:${gateway.listenPort}`
   }
   const scheme = channel.protocol === "http" ? "http" : "socks5"
-  return `${scheme}://${channel.listenAddress}:${channel.listenPort}`
+  return `${scheme}://${authPrefix}${channel.listenAddress}:${channel.listenPort}`
 }
 
 interface ProxyChannelCardProps {
@@ -159,12 +160,15 @@ export function ProxyChannelCard({
     )
 
   const handleSwitch = (nodeId: string) =>
-    runAction("switch", () =>
-      fetch(`/api/proxy-gateway/channels/${channel.id}/switch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nodeId }),
-      })
+    runAction(
+      "switch",
+      () =>
+        fetch(`/api/proxy-gateway/channels/${channel.id}/switch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nodeId }),
+        }),
+      "已切换出口节点"
     )
 
   const endpoint =
@@ -198,9 +202,7 @@ export function ProxyChannelCard({
             </div>
             <p className="mt-1.5 font-mono text-[12px] tabular-nums text-muted-foreground">
               {endpoint}
-              {channel.accessMode === "gateway" && channel.username
-                ? ` · 账号 ${channel.username}`
-                : ""}
+              {channel.username ? ` · 账号 ${channel.username}` : ""}
             </p>
             {channel.remark && (
               <p className="mt-1 text-[12px] text-muted-foreground">{channel.remark}</p>
@@ -290,7 +292,7 @@ export function ProxyChannelCard({
             variant="outline"
             size="sm"
             className="h-7 px-2 text-[11px]"
-            disabled={busy !== null}
+            disabled={busy !== null || !channelStatus?.running}
             onClick={handleProbe}
           >
             {busy === "probe" ? (
@@ -304,7 +306,7 @@ export function ProxyChannelCard({
             variant="outline"
             size="sm"
             className="h-7 px-2 text-[11px]"
-            disabled={busy !== null}
+            disabled={busy !== null || !channelStatus?.running}
             onClick={handleIpLookup}
           >
             {busy === "ip" ? (

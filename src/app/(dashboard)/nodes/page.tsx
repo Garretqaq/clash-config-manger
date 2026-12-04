@@ -33,7 +33,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { showToast } from "@/components/ui/toast"
 import { PageLoading } from "@/components/ui/states"
@@ -1456,8 +1455,7 @@ export default function NodesPage() {
   }
 
   return (
-    <TooltipProvider delayDuration={200}>
-      <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
+    <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
         <PageHeader
           title="节点管理"
           description={selectionMode ? "选择节点进行批量操作" : "管理代理节点，拖拽节点到分组中"}
@@ -2286,7 +2284,6 @@ export default function NodesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      </DndContext>
-    </TooltipProvider>
+    </DndContext>
   )
 }

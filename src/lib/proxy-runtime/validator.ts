@@ -28,7 +28,7 @@ const LOAD_BALANCE_STRATEGIES = new Set<ProxyLoadBalanceStrategy>([
 ])
 
 export const CHANNEL_USERNAME_REGEX = /^[a-zA-Z0-9._-]{1,64}$/
-const HASH_KEY_REGEX = /^[a-z][a-z0-9-]{0,31}$/
+const VALID_HASH_KEYS = new Set(['in-user'])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -79,9 +79,9 @@ function validateHops(raw: unknown): { ok: true; value: ProxyChainHop[] } | { ok
       return { ok: false, error: `第 ${index + 1} 跳必须选择节点或节点池分组` }
     }
     const filter = validateRegex(item.filter, `第 ${index + 1} 跳筛选正则`)
-    if (!filter.ok) return filter
+    if (!filter.ok) return { ok: false, error: filter.error }
     const excludeFilter = validateRegex(item.excludeFilter, `第 ${index + 1} 跳排除正则`)
-    if (!excludeFilter.ok) return excludeFilter
+    if (!excludeFilter.ok) return { ok: false, error: excludeFilter.error }
     hops.push({
       ...(nodeId ? { nodeId } : {}),
       ...(groupId ? { groupId } : {}),
@@ -112,7 +112,8 @@ export interface ProxyChannelInput {
   strategy: ProxyChannelStrategy
   loadBalanceStrategy: ProxyLoadBalanceStrategy
   hashKey: string
-  activeNodeId: string | null
+  /** 仅在请求显式传入 activeNodeId 时存在；未传则保留已有值 */
+  activeNodeId?: string | null
   chainHops: ProxyChainHop[]
   probeUrl: string
   probeInterval: number
@@ -149,12 +150,17 @@ export function validateProxyChannelInput(
   if (accessMode === 'gateway' && options.requirePassword && !rawPassword) {
     return { ok: false, error: '共享网关模式必须填写代理密码' }
   }
+  if (accessMode === 'standalone' && username && options.requirePassword && !rawPassword) {
+    return { ok: false, error: '配置代理账号时必须同时填写代理密码' }
+  }
   if (rawPassword !== undefined && rawPassword.length > 128) {
     return { ok: false, error: '代理密码不能超过 128 个字符' }
   }
   if (rawPassword && /[\r\n]/.test(rawPassword)) {
     return { ok: false, error: '代理密码不能包含换行' }
   }
+  // 独立端口未设置账号时显式清空密码，避免残留认证凭据
+  const effectivePassword = accessMode === 'standalone' && !username ? '' : rawPassword
 
   const protocol =
     typeof raw.protocol === 'string' && PROTOCOLS.has(raw.protocol as ProxyChannelProtocol)
@@ -173,9 +179,16 @@ export function validateProxyChannelInput(
       ? (raw.loadBalanceStrategy as ProxyLoadBalanceStrategy)
       : 'round-robin'
 
-  const hashKey = typeof raw.hashKey === 'string' ? raw.hashKey.trim() : ''
-  if (hashKey && !HASH_KEY_REGEX.test(hashKey)) {
-    return { ok: false, error: 'hash-key 只能是小写字母、数字、短横线' }
+  let hashKey = typeof raw.hashKey === 'string' ? raw.hashKey.trim() : ''
+  if (strategy !== 'load-balance') {
+    hashKey = ''
+  } else if (hashKey) {
+    if (loadBalanceStrategy === 'round-robin') {
+      return { ok: false, error: '轮询策略不支持设置 hash-key，仅一致性哈希和会话保持支持' }
+    }
+    if (!VALID_HASH_KEYS.has(hashKey)) {
+      return { ok: false, error: 'hash-key 仅支持留空或 in-user' }
+    }
   }
 
   let listenPort: number | null = null
@@ -198,19 +211,19 @@ export function validateProxyChannelInput(
   }
 
   const nodeIds = asStringArray(raw.nodeIds, '出口节点')
-  if (!nodeIds.ok) return nodeIds
+  if (!nodeIds.ok) return { ok: false, error: nodeIds.error }
   const groupIds = asStringArray(raw.groupIds, '出口分组')
-  if (!groupIds.ok) return groupIds
+  if (!groupIds.ok) return { ok: false, error: groupIds.error }
   const blockedNodeIds = asStringArray(raw.blockedNodeIds, '屏蔽节点')
-  if (!blockedNodeIds.ok) return blockedNodeIds
+  if (!blockedNodeIds.ok) return { ok: false, error: blockedNodeIds.error }
 
   const filter = validateRegex(raw.filter, '节点筛选正则')
-  if (!filter.ok) return filter
+  if (!filter.ok) return { ok: false, error: filter.error }
   const excludeFilter = validateRegex(raw.excludeFilter, '节点排除正则')
-  if (!excludeFilter.ok) return excludeFilter
+  if (!excludeFilter.ok) return { ok: false, error: excludeFilter.error }
 
   const hops = validateHops(raw.chainHops)
-  if (!hops.ok) return hops
+  if (!hops.ok) return { ok: false, error: hops.error }
 
   const probeUrl = typeof raw.probeUrl === 'string' ? raw.probeUrl.trim() : ''
   if (probeUrl) {
@@ -233,6 +246,7 @@ export function validateProxyChannelInput(
         : 300
   const probeInterval = Math.min(86400, Math.max(30, Math.trunc(probeIntervalRaw)))
 
+  const hasActiveNodeId = Object.prototype.hasOwnProperty.call(raw, 'activeNodeId')
   const activeNodeId =
     typeof raw.activeNodeId === 'string' && raw.activeNodeId.trim() ? raw.activeNodeId.trim() : null
 
@@ -247,7 +261,7 @@ export function validateProxyChannelInput(
       sortOrder: typeof raw.sortOrder === 'number' ? Math.trunc(raw.sortOrder) : undefined,
       accessMode,
       username,
-      ...(rawPassword !== undefined ? { password: rawPassword } : {}),
+      ...(effectivePassword !== undefined ? { password: effectivePassword } : {}),
       listenAddress,
       listenPort,
       protocol,
@@ -259,7 +273,7 @@ export function validateProxyChannelInput(
       strategy,
       loadBalanceStrategy,
       hashKey,
-      activeNodeId,
+      ...(hasActiveNodeId ? { activeNodeId } : {}),
       chainHops: hops.value,
       probeUrl: probeUrl || 'https://www.gstatic.com/generate_204',
       probeInterval,

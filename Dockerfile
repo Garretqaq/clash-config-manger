@@ -55,12 +55,12 @@ ARG TARGETARCH
 ARG MIHOMO_VERSION=v1.19.2
 RUN apk add --no-cache curl ca-certificates && \
     case "${TARGETARCH:-$(uname -m)}" in \
-      amd64|x86_64) ARCH=amd64 ;; \
-      arm64|aarch64) ARCH=arm64 ;; \
+      amd64|x86_64) ASSET="mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz" ;; \
+      arm64|aarch64) ASSET="mihomo-linux-arm64-${MIHOMO_VERSION}.gz" ;; \
       *) echo "不支持的架构: ${TARGETARCH}" >&2 && exit 1 ;; \
     esac && \
     curl -fsSL --retry 3 -o /tmp/mihomo.gz \
-      "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${ARCH}-${MIHOMO_VERSION}.gz" && \
+      "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${ASSET}" && \
     gunzip /tmp/mihomo.gz && \
     chmod +x /tmp/mihomo && \
     /tmp/mihomo -v

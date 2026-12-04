@@ -4,6 +4,7 @@ import "./globals.css"
 import { ToastProvider } from "@/components/layout/ToastProvider"
 import { ConfirmProvider } from "@/components/layout/ConfirmProvider"
 import { AuthProvider } from "@/contexts/AuthContext"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { ThemeSync } from "@/hooks/use-theme"
 
 // 正文用 Inter（中文回落到 PingFang SC），端点/端口/YAML 用等宽，保证控制台里数字对齐
@@ -67,10 +68,12 @@ export default function RootLayout({
       </head>
       <body className="min-h-screen bg-background font-sans">
         <AuthProvider>
-          <ThemeSync />
-          {children}
-          <ToastProvider />
-          <ConfirmProvider />
+          <TooltipProvider delayDuration={200}>
+            <ThemeSync />
+            {children}
+            <ToastProvider />
+            <ConfirmProvider />
+          </TooltipProvider>
         </AuthProvider>
       </body>
     </html>

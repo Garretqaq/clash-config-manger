@@ -38,8 +38,9 @@ import {
   type ProxyNode,
 } from "@/lib/types"
 
-/** Radix Select 的 value 不允许空字符串，用它表示「未选择跳点」 */
+/** Radix Select 的 value 不允许空字符串，分别表示「未选择跳点」和「默认 hash-key」 */
 const NO_HOP_TARGET = "__none__"
+const DEFAULT_HASH_KEY = "__default__"
 
 interface HopForm {
   kind: "node" | "group"
@@ -217,6 +218,11 @@ function NodeChecklist({
 }: NodeChecklistProps) {
   const [keyword, setKeyword] = useState("")
   const selectedSet = useMemo(() => new Set(selected), [selected])
+  const validSelectedCount = useMemo(() => {
+    if (nodes.length === 0) return selected.length
+    const existingIds = new Set(nodes.map((node) => node.id))
+    return selected.filter((id) => existingIds.has(id)).length
+  }, [nodes, selected])
 
   const sections = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
@@ -235,9 +241,9 @@ function NodeChecklist({
       <div className="flex items-center justify-between gap-2">
         <Label className="text-[12px]">
           {title}
-          {selected.length > 0 && (
+          {validSelectedCount > 0 && (
             <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
-              已选 {selected.length}
+              已选 {validSelectedCount}
             </span>
           )}
         </Label>
@@ -405,6 +411,9 @@ export function ProxyChannelDialog({
         showToast({ title: "共享网关模式必须填写代理密码", variant: "destructive" })
         return
       }
+    } else if (form.username.trim() && !channel?.hasPassword && !form.password) {
+      showToast({ title: "配置代理账号时必须同时填写代理密码", variant: "destructive" })
+      return
     }
     setSaving(true)
     try {
@@ -476,7 +485,11 @@ export function ProxyChannelDialog({
                 className="h-8 font-mono text-[12px]"
                 value={form.username}
                 onChange={(e) => update("username", e.target.value)}
-                placeholder="字母数字 . _ -"
+                placeholder={
+                  form.accessMode === "standalone"
+                    ? "留空表示无认证（字母数字 . _ -）"
+                    : "字母数字 . _ -"
+                }
               />
             </div>
             <div className="space-y-1.5">
@@ -572,9 +585,14 @@ export function ProxyChannelDialog({
                 <Label className="text-[12px]">负载均衡方式</Label>
                 <Select
                   value={form.loadBalanceStrategy}
-                  onValueChange={(value) =>
-                    update("loadBalanceStrategy", value as ProxyLoadBalanceStrategy)
-                  }
+                  onValueChange={(value) => {
+                    const nextStrategy = value as ProxyLoadBalanceStrategy
+                    setForm((prev) => ({
+                      ...prev,
+                      loadBalanceStrategy: nextStrategy,
+                      ...(nextStrategy === "round-robin" ? { hashKey: "" } : {}),
+                    }))
+                  }}
                 >
                   <SelectTrigger className="h-8 text-[12px]">
                     <SelectValue />
@@ -588,12 +606,28 @@ export function ProxyChannelDialog({
               </div>
               <div className="space-y-1.5">
                 <Label className="text-[12px]">hash-key（可选）</Label>
-                <Input
-                  className="h-8 font-mono text-[12px]"
-                  value={form.hashKey}
-                  onChange={(e) => update("hashKey", e.target.value)}
-                  placeholder="dst-ip"
-                />
+                <Select
+                  disabled={form.loadBalanceStrategy === "round-robin"}
+                  value={
+                    form.loadBalanceStrategy === "round-robin" || form.hashKey !== "in-user"
+                      ? DEFAULT_HASH_KEY
+                      : "in-user"
+                  }
+                  onValueChange={(value) =>
+                    update("hashKey", value === DEFAULT_HASH_KEY ? "" : value)
+                  }
+                >
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={DEFAULT_HASH_KEY}>默认（按目标地址哈希）</SelectItem>
+                    <SelectItem value="in-user">按入站账号（in-user）</SelectItem>
+                  </SelectContent>
+                </Select>
+                {form.loadBalanceStrategy === "round-robin" && (
+                  <p className="text-[11px] text-muted-foreground">轮询策略不使用 hash-key</p>
+                )}
               </div>
             </div>
           )}

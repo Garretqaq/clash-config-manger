@@ -18,7 +18,7 @@ model ProxyNode {
   lastTestStatus String?       // 'connected' | 'failed' | 'unsupported'
   lastLatency    Int?          // 延迟（毫秒）
   lastTestPort   Int?          // 实际测试端口
-  lastTestMethod String?       // 'tcp' | 'tls' | 'quic' | 'unsupported'
+  lastTestMethod String?       // 'tcp' | 'tls' | 'quic' | 'proxy' | 'unsupported'
   lastTestError  String?       @db.VarChar(255) // 失败或不支持原因
   lastTestedAt   DateTime?
   groupId        String?
@@ -169,16 +169,16 @@ model ProxyChannel {
   listenAddress       String   @default("") @db.VarChar(255)
   listenPort          Int?
   protocol            String   @default("mixed") @db.VarChar(16) // 'http' | 'socks5' | 'mixed'
-  nodeIds             String   @default("[]") @db.VarChar(4096)
-  groupIds            String   @default("[]") @db.VarChar(4096)
+  nodeIds             String   @db.LongText
+  groupIds            String   @db.Text
   filter              String   @default("") @db.VarChar(1024)
   excludeFilter       String   @default("") @db.VarChar(1024)
-  blockedNodeIds      String   @default("[]") @db.VarChar(4096)
+  blockedNodeIds      String   @db.Text
   strategy            String   @default("manual") @db.VarChar(32)
   loadBalanceStrategy String   @default("round-robin") @db.VarChar(32)
   hashKey             String   @default("") @db.VarChar(64)
   activeNodeId        String?  @db.VarChar(255)
-  chainHops           String   @default("[]") @db.VarChar(4096)
+  chainHops           String   @db.Text
   probeUrl            String   @default("https://www.gstatic.com/generate_204") @db.VarChar(1024)
   probeInterval       Int      @default(300)
   createdAt           DateTime @default(now())

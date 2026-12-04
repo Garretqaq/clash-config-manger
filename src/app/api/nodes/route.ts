@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
+import { detachNodesFromChannels } from '@/lib/proxy-runtime/store'
 import { reconcileProxyRuntime } from '@/lib/proxy-runtime/manager'
 
 // Mark as dynamic route
@@ -495,6 +496,11 @@ export async function DELETE(request: NextRequest) {
         previousNodes.map((n) => n.groupId),
         request
       )
+      try {
+        await detachNodesFromChannels(uniqueNodeIds)
+      } catch (error) {
+        console.error('删除节点后清理代理通道引用失败:', error)
+      }
       await resyncProxyRuntime()
     }
 

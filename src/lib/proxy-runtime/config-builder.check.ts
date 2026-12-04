@@ -1,15 +1,23 @@
 import assert from 'node:assert'
+import http from 'node:http'
+import net from 'node:net'
+import { deflateRawSync, gzipSync } from 'node:zlib'
 import {
   buildProxyRuntimeConfig,
+  channelMatchKey,
+  connectionMatchKey,
   exitGroupTag,
   exitNodeTag,
   hopGroupTag,
   hopNodeTag,
   parseJsonHops,
   parseJsonStringArray,
+  parseNodeConfig,
   type RuntimeChannel,
   type RuntimeNode,
 } from './config-builder'
+import { extractBinaryFromArchive, selectReleaseAsset } from './binary'
+import { requestViaTunnel } from './probe'
 import {
   CHANNEL_USERNAME_REGEX,
   findPortConflicts,
@@ -217,11 +225,11 @@ const gateway: ProxyGatewaySettings = {
   assert.ok(groupNames.includes(exitGroupTag('c3')))
 }
 
-// 跳点无可用节点：整条通道跳过
+// 跳点无可用节点（含第 2 跳断裂）：整条通道跳过且不向全局 proxies / proxy-groups / listeners 泄漏脏条目
 {
   const result = buildProxyRuntimeConfig({
     gateway,
-    channels: [{ ...baseChannel, chainHops: [{ nodeId: 'missing' }] }],
+    channels: [{ ...baseChannel, chainHops: [{ nodeId: 'n3' }, { nodeId: 'missing' }] }],
     nodes,
     groups: [],
     apiPort: 19090,
@@ -230,9 +238,13 @@ const gateway: ProxyGatewaySettings = {
   assert.strictEqual(result.channels.length, 0)
   assert.strictEqual(result.errors.length, 1)
   assert.match(result.errors[0].error, /跳板链/)
+  assert.deepStrictEqual(result.config.proxies, [])
+  assert.deepStrictEqual(result.config['proxy-groups'], [])
+  assert.strictEqual(result.config.listeners, undefined)
+  assert.deepStrictEqual(result.config.rules, ['MATCH,REJECT'])
 }
 
-// ---------- 策略映射 ----------
+// ---------- 策略映射（hash-key 为标量，round-robin 自动忽略） ----------
 for (const [strategy, expectedType] of [
   ['failover', 'fallback'],
   ['least-latency', 'url-test'],
@@ -251,8 +263,119 @@ for (const [strategy, expectedType] of [
   assert.strictEqual(group.url, baseChannel.probeUrl)
   if (strategy === 'load-balance') {
     assert.strictEqual(group.strategy, 'consistent-hashing')
-    assert.deepStrictEqual(group['hash-key'], ['in-user'])
+    assert.strictEqual(group['hash-key'], 'in-user')
   }
+}
+
+{
+  const result = buildProxyRuntimeConfig({
+    gateway,
+    channels: [{ ...baseChannel, strategy: 'load-balance', loadBalanceStrategy: 'round-robin', hashKey: 'in-user' }],
+    nodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  const group = (result.config['proxy-groups'] as Array<Record<string, unknown>>)[0]
+  assert.strictEqual(group['hash-key'], undefined)
+}
+
+// 共享网关关闭时跳过网关通道，独立端口通道仍正常生成
+{
+  const result = buildProxyRuntimeConfig({
+    gateway: { ...gateway, enabled: false },
+    channels: [
+      baseChannel,
+      {
+        ...baseChannel,
+        id: 'c_std',
+        accessMode: 'standalone',
+        username: '',
+        password: '',
+        listenAddress: '127.0.0.1',
+        listenPort: 18081,
+      },
+    ],
+    nodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  assert.deepStrictEqual(result.errors, [])
+  assert.strictEqual(result.channels.length, 1)
+  assert.strictEqual(result.channels[0].channelId, 'c_std')
+}
+
+// 共享网关开启但所有网关通道均无效/不存在时，不产生无认证监听器
+{
+  const result = buildProxyRuntimeConfig({
+    gateway,
+    channels: [{ ...baseChannel, password: '' }],
+    nodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  assert.strictEqual(result.channels.length, 0)
+  assert.strictEqual(result.config.listeners, undefined)
+  assert.match(result.errors[0].error, /账号或密码/)
+}
+
+// gost-relay 过滤、外部 dialer-proxy 剥离与 tailscale 空 server/port 清理
+{
+  const specialNodes: RuntimeNode[] = [
+    {
+      id: 'gost1',
+      name: 'GOST',
+      type: 'gost-relay',
+      server: '1.1.1.1',
+      port: 1080,
+      config: {},
+    },
+    {
+      id: 'ss_dirty',
+      name: 'SS Dirty',
+      type: 'ss',
+      server: '2.2.2.2',
+      port: 443,
+      config: { cipher: 'aes-128-gcm', password: 'x', 'dialer-proxy': 'NonExistentGroup' },
+    },
+    {
+      id: 'ts1',
+      name: 'Tailscale',
+      type: 'tailscale',
+      server: '',
+      port: 0,
+      config: { auth_key: 'tskey-xxx' },
+    },
+  ]
+
+  const onlyUnsupported = buildProxyRuntimeConfig({
+    gateway,
+    channels: [{ ...baseChannel, nodeIds: ['gost1'] }],
+    nodes: specialNodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  assert.strictEqual(onlyUnsupported.channels.length, 0)
+  assert.match(onlyUnsupported.errors[0].error, /不支持由 Mihomo 代理/)
+
+  const cleaned = buildProxyRuntimeConfig({
+    gateway,
+    channels: [{ ...baseChannel, nodeIds: ['gost1', 'ss_dirty', 'ts1'], activeNodeId: null }],
+    nodes: specialNodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 's',
+  })
+  assert.deepStrictEqual(cleaned.errors, [])
+  const proxies = cleaned.config.proxies as Array<Record<string, unknown>>
+  assert.strictEqual(proxies.length, 2)
+  assert.strictEqual(proxies[0]['dialer-proxy'], undefined)
+  assert.strictEqual(proxies[1].type, 'tailscale')
+  assert.strictEqual(proxies[1].server, undefined)
+  assert.strictEqual(proxies[1].port, undefined)
 }
 
 // 没有节点：跳过且报错
@@ -267,20 +390,6 @@ for (const [strategy, expectedType] of [
   })
   assert.strictEqual(result.channels.length, 0)
   assert.match(result.errors[0].error, /没有可用节点/)
-}
-
-// 网关缺密码：跳过
-{
-  const result = buildProxyRuntimeConfig({
-    gateway,
-    channels: [{ ...baseChannel, password: '' }],
-    nodes,
-    groups: [],
-    apiPort: 19090,
-    apiSecret: 's',
-  })
-  assert.strictEqual(result.channels.length, 0)
-  assert.match(result.errors[0].error, /账号或密码/)
 }
 
 // ---------- JSON 字段解析 ----------
@@ -339,7 +448,134 @@ const goodStandalone = validateProxyChannelInput(
   { requirePassword: false }
 )
 assert.ok(goodStandalone.ok)
-if (goodStandalone.ok) assert.strictEqual(goodStandalone.value.listenPort, 18080)
+if (goodStandalone.ok) {
+  assert.strictEqual(goodStandalone.value.listenPort, 18080)
+  assert.strictEqual(goodStandalone.value.password, '')
+  assert.strictEqual(goodStandalone.value.activeNodeId, undefined)
+}
+
+// 未传 activeNodeId 时保持 undefined（更新不误清空）；显式传入时正常解析
+{
+  const withActive = validateProxyChannelInput(
+    { ...validInput, activeNodeId: 'n2' },
+    { requirePassword: false }
+  )
+  assert.ok(withActive.ok && withActive.value.activeNodeId === 'n2')
+}
+
+// 独立端口填了账号但新建缺少密码应报错
+{
+  const standaloneMissingPw = validateProxyChannelInput(
+    { ...validInput, accessMode: 'standalone', username: 'user1', password: '', listenPort: 18080 },
+    { requirePassword: true }
+  )
+  assert.ok(!standaloneMissingPw.ok)
+}
+
+// hash-key 校验：round-robin 拒绝、非法值拒绝、manual 自动清空
+{
+  const rrWithHashKey = validateProxyChannelInput(
+    { ...validInput, strategy: 'load-balance', loadBalanceStrategy: 'round-robin', hashKey: 'in-user' },
+    { requirePassword: true }
+  )
+  assert.ok(!rrWithHashKey.ok)
+
+  const invalidHashKey = validateProxyChannelInput(
+    { ...validInput, strategy: 'load-balance', loadBalanceStrategy: 'consistent-hashing', hashKey: 'dst-ip' },
+    { requirePassword: true }
+  )
+  assert.ok(!invalidHashKey.ok)
+
+  const validHashKey = validateProxyChannelInput(
+    { ...validInput, strategy: 'load-balance', loadBalanceStrategy: 'sticky-sessions', hashKey: 'in-user' },
+    { requirePassword: true }
+  )
+  assert.ok(validHashKey.ok && validHashKey.value.hashKey === 'in-user')
+
+  const manualClearsHashKey = validateProxyChannelInput(
+    { ...validInput, strategy: 'manual', hashKey: 'in-user' },
+    { requirePassword: true }
+  )
+  assert.ok(manualClearsHashKey.ok && manualClearsHashKey.value.hashKey === '')
+}
+
+// ---------- MySQL/SQLite config 兼容与连接匹配键 ----------
+assert.deepStrictEqual(parseNodeConfig({ cipher: 'aes-128-gcm' }), { cipher: 'aes-128-gcm' })
+assert.deepStrictEqual(parseNodeConfig('{"cipher":"aes-128-gcm"}'), { cipher: 'aes-128-gcm' })
+assert.deepStrictEqual(parseNodeConfig('invalid'), {})
+
+assert.strictEqual(
+  channelMatchKey({ accessMode: 'gateway', username: 'hk', listenerName: null }),
+  'gateway:hk'
+)
+assert.strictEqual(
+  channelMatchKey({ accessMode: 'standalone', username: 'user1', listenerName: 'c_std' }),
+  'standalone:c_std'
+)
+assert.strictEqual(
+  connectionMatchKey({ inboundName: 'gateway', inboundUser: 'hk' }),
+  'gateway:hk'
+)
+assert.strictEqual(
+  connectionMatchKey({ inboundName: 'c_std', inboundUser: 'user1' }),
+  'standalone:c_std'
+)
+
+// ---------- 二进制挑选与解压 ----------
+{
+  const mockAssets = [
+    { name: 'mihomo-linux-amd64-v1.19.2.gz', browser_download_url: 'https://example.com/v3.gz' },
+    { name: 'mihomo-linux-amd64-compatible-v1.19.2.gz', browser_download_url: 'https://example.com/compat.gz' },
+    { name: 'mihomo-windows-amd64-v1.19.2.zip', browser_download_url: 'https://example.com/win.zip' },
+    { name: 'mihomo-windows-amd64-compatible-v1.19.2.zip', browser_download_url: 'https://example.com/win-compat.zip' },
+  ]
+  assert.strictEqual(
+    selectReleaseAsset(mockAssets, 'linux', 'amd64')?.name,
+    'mihomo-linux-amd64-compatible-v1.19.2.gz'
+  )
+  assert.strictEqual(
+    selectReleaseAsset(mockAssets, 'windows', 'amd64')?.name,
+    'mihomo-windows-amd64-compatible-v1.19.2.zip'
+  )
+
+  const sample = Buffer.from('mihomo-binary-payload')
+  assert.deepStrictEqual(
+    extractBinaryFromArchive(gzipSync(sample), 'mihomo-linux-amd64-compatible-v1.19.2.gz'),
+    sample
+  )
+
+  // 构造最小有效 Deflate 单文件 ZIP 验证 extractBinaryFromArchive
+  const fileName = Buffer.from('mihomo.exe', 'utf8')
+  const compressed = deflateRawSync(sample)
+  const lfh = Buffer.alloc(30)
+  lfh.writeUInt32LE(0x04034b50, 0)
+  lfh.writeUInt16LE(20, 4)
+  lfh.writeUInt16LE(8, 8)
+  lfh.writeUInt32LE(compressed.length, 18)
+  lfh.writeUInt32LE(sample.length, 22)
+  lfh.writeUInt16LE(fileName.length, 26)
+  const cdOffset = lfh.length + fileName.length + compressed.length
+  const cdh = Buffer.alloc(46)
+  cdh.writeUInt32LE(0x02014b50, 0)
+  cdh.writeUInt16LE(20, 4)
+  cdh.writeUInt16LE(20, 6)
+  cdh.writeUInt16LE(8, 10)
+  cdh.writeUInt32LE(compressed.length, 20)
+  cdh.writeUInt32LE(sample.length, 24)
+  cdh.writeUInt16LE(fileName.length, 28)
+  const cdSize = cdh.length + fileName.length
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(1, 8)
+  eocd.writeUInt16LE(1, 10)
+  eocd.writeUInt32LE(cdSize, 12)
+  eocd.writeUInt32LE(cdOffset, 16)
+  const zipArchive = Buffer.concat([lfh, fileName, compressed, cdh, fileName, eocd])
+  assert.deepStrictEqual(
+    extractBinaryFromArchive(zipArchive, 'mihomo-windows-amd64-compatible-v1.19.2.zip'),
+    sample
+  )
+}
 
 const badGateway = validateGatewaySettingsInput({
   enabled: true,
@@ -368,4 +604,55 @@ const conflicts = findPortConflicts(
 )
 assert.strictEqual(conflicts.length, 2)
 
-console.log('proxy-runtime config-builder.check passed')
+// ---------- requestViaTunnel 对 chunked HTTP/1.1 响应的端到端解码 ----------
+async function runAsyncChecks() {
+  const upstream = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Transfer-Encoding': 'chunked',
+    })
+    res.write('{"ip":"203.0.113.9",')
+    setTimeout(() => res.end('"country":"JP"}'), 15)
+  })
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const upstreamPort = (upstream.address() as net.AddressInfo).port
+
+  const proxyServer = http.createServer()
+  proxyServer.on('connect', (req, clientSocket, head) => {
+    const [host, portStr] = (req.url || '').split(':')
+    const serverSocket = net.connect(Number(portStr), host, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head.length > 0) serverSocket.write(head)
+      serverSocket.pipe(clientSocket)
+      clientSocket.pipe(serverSocket)
+    })
+    serverSocket.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => serverSocket.destroy())
+  })
+  await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', resolve))
+  const proxyPort = (proxyServer.address() as net.AddressInfo).port
+
+  try {
+    const res = await requestViaTunnel(
+      { type: 'http', host: '127.0.0.1', port: proxyPort },
+      `http://127.0.0.1:${upstreamPort}/geoip`,
+      { timeoutMs: 5000 }
+    )
+    assert.strictEqual(res.status, 200)
+    assert.deepStrictEqual(JSON.parse(res.body), { ip: '203.0.113.9', country: 'JP' })
+  } finally {
+    await Promise.all([
+      new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+      new Promise<void>((resolve) => upstream.close(() => resolve())),
+    ])
+  }
+}
+
+runAsyncChecks()
+  .then(() => {
+    console.log('proxy-runtime config-builder.check passed')
+  })
+  .catch((error) => {
+    console.error(error)
+    process.exit(1)
+  })

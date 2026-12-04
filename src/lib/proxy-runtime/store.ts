@@ -94,6 +94,65 @@ export async function detachGroupFromChannels(groupId: string): Promise<number> 
   return changed
 }
 
+/** 节点删除后清掉通道里的悬空引用（出口节点、屏蔽节点、活跃节点与跳板节点） */
+export async function detachNodesFromChannels(nodeIds: string[]): Promise<number> {
+  const idSet = new Set(nodeIds.map((id) => id.trim()).filter(Boolean))
+  if (idSet.size === 0) return 0
+
+  const rows = await prisma.proxyChannel.findMany({
+    select: {
+      id: true,
+      nodeIds: true,
+      blockedNodeIds: true,
+      activeNodeId: true,
+      chainHops: true,
+    },
+  })
+
+  let changed = 0
+  for (const row of rows) {
+    const nextNodeIds = JSON.stringify(
+      parseJsonStringArray(row.nodeIds).filter((id) => !idSet.has(id))
+    )
+    const nextBlockedIds = JSON.stringify(
+      parseJsonStringArray(row.blockedNodeIds).filter((id) => !idSet.has(id))
+    )
+    const nextActiveNodeId =
+      row.activeNodeId && idSet.has(row.activeNodeId) ? null : row.activeNodeId
+    const nextHops = JSON.stringify(
+      parseJsonHops(row.chainHops)
+        .map((hop) => {
+          if (!hop.nodeId || !idSet.has(hop.nodeId)) return hop
+          const rest = { ...hop }
+          delete rest.nodeId
+          return rest
+        })
+        .filter((hop) => hop.nodeId || hop.groupId)
+    )
+
+    if (
+      nextNodeIds === row.nodeIds &&
+      nextBlockedIds === row.blockedNodeIds &&
+      nextActiveNodeId === row.activeNodeId &&
+      nextHops === row.chainHops
+    ) {
+      continue
+    }
+
+    await prisma.proxyChannel.update({
+      where: { id: row.id },
+      data: {
+        nodeIds: nextNodeIds,
+        blockedNodeIds: nextBlockedIds,
+        activeNodeId: nextActiveNodeId,
+        chainHops: nextHops,
+      },
+    })
+    changed += 1
+  }
+  return changed
+}
+
 export function webPort(): number {
   const raw = Number(process.env.PORT)
   return Number.isInteger(raw) && raw > 0 ? raw : 3000

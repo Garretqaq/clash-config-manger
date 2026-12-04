@@ -22,6 +22,7 @@ import {
 } from '@/lib/clash-proxy-providers'
 import { regenerateConfigsReferencingTargets } from '@/lib/subscription-sync'
 import { findConfigsReferencingTargets } from '@/lib/node-group-references'
+import { detachGroupFromChannels, detachNodesFromChannels } from '@/lib/proxy-runtime/store'
 import { reconcileProxyRuntime } from '@/lib/proxy-runtime/manager'
 
 // Mark as dynamic route
@@ -847,6 +848,7 @@ export async function PUT(request: NextRequest) {
           return {
             defaultGroup,
             previousGroupIds,
+            deletedNodeIds: toDeleteIds,
             stats: {
               updated: toUpdate.length,
               created: toCreate.length,
@@ -872,6 +874,14 @@ export async function PUT(request: NextRequest) {
         resync = await regenerateConfigsReferencingTargets({ groupIds: affectedGroupIds }, baseUrl)
       } catch (error) {
         console.error(`[订阅同步] ${subscription.name}: 联动重生成配置失败`, error)
+      }
+
+      if (syncResult.deletedNodeIds.length > 0) {
+        try {
+          await detachNodesFromChannels(syncResult.deletedNodeIds)
+        } catch (error) {
+          console.error(`[订阅同步] ${subscription.name}: 清理代理通道引用失败`, error)
+        }
       }
 
       await resyncProxyRuntime()
@@ -1034,12 +1044,17 @@ export async function DELETE(request: NextRequest) {
       }
     }
 
-    const deleted = await prisma.$transaction(async (tx) => {
+    const { deleted, deletedNodeIds } = await prisma.$transaction(async (tx) => {
       const existing = await tx.subscription.findUnique({
         where: { id },
         select: { id: true },
       })
-      if (!existing) return false
+      if (!existing) return { deleted: false, deletedNodeIds: [] as string[] }
+
+      const subNodes = await tx.proxyNode.findMany({
+        where: { subscriptionId: id },
+        select: { id: true },
+      })
 
       await tx.proxyNode.deleteMany({
         where: { subscriptionId: id },
@@ -1052,7 +1067,7 @@ export async function DELETE(request: NextRequest) {
       await tx.subscription.delete({
         where: { id },
       })
-      return true
+      return { deleted: true, deletedNodeIds: subNodes.map((n) => n.id) }
     })
 
     if (!deleted) {
@@ -1067,6 +1082,15 @@ export async function DELETE(request: NextRequest) {
       )
     } catch (err) {
       console.error('删除订阅后联动重生成配置失败:', err)
+    }
+
+    try {
+      await detachNodesFromChannels(deletedNodeIds)
+      for (const groupId of groupIds) {
+        await detachGroupFromChannels(groupId)
+      }
+    } catch (err) {
+      console.error('删除订阅后清理代理通道引用失败:', err)
     }
 
     await resyncProxyRuntime()

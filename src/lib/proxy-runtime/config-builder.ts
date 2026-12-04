@@ -108,6 +108,9 @@ const PROTOCOL_TO_LISTENER_TYPE: Record<ProxyChannelProtocol, string> = {
   mixed: 'mixed',
 }
 
+/** Mihomo 内核不支持的节点类型（仅用于 Clash 配置透传或独立服务） */
+export const UNSUPPORTED_MIHOMO_NODE_TYPES = new Set(['gost-relay'])
+
 function safeTagPart(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, '_')
 }
@@ -143,7 +146,7 @@ interface ResolveContext {
   groupById: Map<string, RuntimeGroup>
 }
 
-/** 展开通道候选节点：显式节点 + 节点池分组，按加入顺序去重，再套用正则与拉黑 */
+/** 展开通道候选节点：显式节点 + 节点池分组，按加入顺序去重，再套用正则、拉黑与协议过滤 */
 function resolveCandidateNodes(
   nodeIds: string[],
   groupIds: string[],
@@ -151,9 +154,10 @@ function resolveCandidateNodes(
   excludeFilter: string,
   blocked: Set<string>,
   ctx: ResolveContext
-): RuntimeNode[] {
+): { nodes: RuntimeNode[]; unsupportedCount: number } {
   const seen = new Set<string>()
   const result: RuntimeNode[] = []
+  let unsupportedCount = 0
 
   const include = compileFilter(filter)
   const exclude = compileFilter(excludeFilter)
@@ -164,6 +168,10 @@ function resolveCandidateNodes(
     if (blocked.has(node.id)) return
     if (include && !include.test(node.name)) return
     if (exclude && exclude.test(node.name)) return
+    if (UNSUPPORTED_MIHOMO_NODE_TYPES.has(node.type)) {
+      unsupportedCount += 1
+      return
+    }
     result.push(node)
   }
 
@@ -173,7 +181,7 @@ function resolveCandidateNodes(
     if (!group) continue
     for (const id of group.nodeIds) push(ctx.nodeById.get(id))
   }
-  return result
+  return { nodes: result, unsupportedCount }
 }
 
 function resolveHopNodes(
@@ -192,6 +200,7 @@ function resolveHopNodes(
     if (blocked.has(node.id)) return
     if (include && !include.test(node.name)) return
     if (exclude && exclude.test(node.name)) return
+    if (UNSUPPORTED_MIHOMO_NODE_TYPES.has(node.type)) return
     result.push(node)
   }
 
@@ -204,14 +213,17 @@ function resolveHopNodes(
 }
 
 function buildProxyEntry(node: RuntimeNode, tag: string, dialerProxy: string | null): Record<string, unknown> {
-  const { name: _dbName, ...rest } = node.config
+  // 剔除节点原始配置里的 name 与外部 dialer-proxy，避免与通道跳板链或全局不存在的组冲突
+  const { name: _dbName, 'dialer-proxy': _rawDialerProxy, ...rest } = node.config
   void _dbName
+  void _rawDialerProxy
+  const isTailscale = node.type === 'tailscale'
   return {
     ...rest,
     name: tag,
     type: node.type,
-    server: node.server,
-    port: node.port,
+    ...(!isTailscale || node.server ? { server: node.server } : {}),
+    ...(!isTailscale || node.port > 0 ? { port: node.port } : {}),
     ...(dialerProxy ? { 'dialer-proxy': dialerProxy } : {}),
   }
 }
@@ -239,7 +251,9 @@ function buildExitGroup(
         url: channel.probeUrl,
         interval,
         strategy: channel.loadBalanceStrategy,
-        ...(channel.hashKey.trim() ? { 'hash-key': [channel.hashKey.trim()] } : {}),
+        ...(channel.loadBalanceStrategy !== 'round-robin' && channel.hashKey.trim() === 'in-user'
+          ? { 'hash-key': 'in-user' }
+          : {}),
       }
     case 'manual':
     default:
@@ -260,6 +274,7 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
   const listeners: Array<Record<string, unknown>> = []
   const rules: string[] = []
   const builtChannels: BuiltChannel[] = []
+  const builtGatewayUsers: Array<{ username: string; password: string }> = []
   const errors: BuildChannelError[] = []
 
   const enabledChannels = [...input.channels]
@@ -271,10 +286,26 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
       errors.push({ channelId: channel.id, channelName: channel.name, error })
     }
 
+    if (channel.accessMode === 'gateway') {
+      // 共享网关关闭时不构建依赖网关的通道，避免启动无监听器空进程
+      if (!input.gateway.enabled) continue
+      if (!channel.username.trim() || !channel.password) {
+        fail('共享网关通道缺少账号或密码')
+        continue
+      }
+    } else {
+      const port = channel.listenPort
+      if (!port || port < 1 || port > 65535) {
+        fail('独立端口通道缺少有效监听端口')
+        continue
+      }
+    }
+
     let candidates: RuntimeNode[]
+    let unsupportedCount = 0
     const blocked = new Set(channel.blockedNodeIds)
     try {
-      candidates = resolveCandidateNodes(
+      const resolved = resolveCandidateNodes(
         channel.nodeIds,
         channel.groupIds,
         channel.filter,
@@ -282,14 +313,24 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
         blocked,
         ctx
       )
+      candidates = resolved.nodes
+      unsupportedCount = resolved.unsupportedCount
     } catch (error) {
       fail(error instanceof Error ? error.message : '节点筛选失败')
       continue
     }
     if (candidates.length === 0) {
-      fail('通道没有可用节点')
+      fail(
+        unsupportedCount > 0
+          ? '通道所选节点协议暂不支持由 Mihomo 代理'
+          : '通道没有可用节点'
+      )
       continue
     }
+
+    // 使用单通道局部数组暂存，校验全部通过后再原子提交到全局配置
+    const channelProxies: Array<Record<string, unknown>> = []
+    const channelProxyGroups: Array<Record<string, unknown>> = []
 
     // 前置跳板链：每跳一个 select 组，节点逐跳设置 dialer-proxy
     const hopTags: string[] = []
@@ -305,7 +346,7 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
       const previousTag = index > 0 ? hopGroupTag(channel.id, index - 1) : null
       const hopProxyTags = hopNodes.map((node) => {
         const nodeTag = hopNodeTag(channel.id, index, node.id)
-        proxies.push(buildProxyEntry(node, nodeTag, previousTag))
+        channelProxies.push(buildProxyEntry(node, nodeTag, previousTag))
         hopNodeInfos.push({
           nodeId: node.id,
           nodeName: node.name,
@@ -314,12 +355,12 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
         })
         return nodeTag
       })
-      proxyGroups.push({ name: tag, type: 'select', proxies: hopProxyTags })
+      channelProxyGroups.push({ name: tag, type: 'select', proxies: hopProxyTags })
       hopTags.push(tag)
     })
 
     if (hopBroken) {
-      // 跳板链有断点：整条通道不生成，避免流量绕过预期链路
+      // 跳板链有断点：丢弃局部数组，避免流量绕过预期链路或遗留无用节点
       fail('前置跳板链存在没有可用节点的跳点')
       continue
     }
@@ -327,11 +368,11 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
     const lastHopTag = hopTags.length > 0 ? hopTags[hopTags.length - 1] : null
     const exitTags = candidates.map((node) => {
       const tag = exitNodeTag(channel.id, node.id)
-      proxies.push(buildProxyEntry(node, tag, lastHopTag))
+      channelProxies.push(buildProxyEntry(node, tag, lastHopTag))
       return tag
     })
     const exitTag = exitGroupTag(channel.id)
-    proxyGroups.push(buildExitGroup(channel, exitTags))
+    channelProxyGroups.push(buildExitGroup(channel, exitTags))
 
     const activeTag =
       channel.activeNodeId && candidates.some((node) => node.id === channel.activeNodeId)
@@ -345,18 +386,14 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
       dialerProxy: lastHopTag,
     }))
 
+    proxies.push(...channelProxies)
+    proxyGroups.push(...channelProxyGroups)
+
     if (channel.accessMode === 'gateway') {
-      if (!channel.username.trim() || !channel.password) {
-        fail('共享网关通道缺少账号或密码')
-        continue
-      }
       rules.push(`IN-USER,${channel.username},${exitTag}`)
+      builtGatewayUsers.push({ username: channel.username, password: channel.password })
     } else {
-      const port = channel.listenPort
-      if (!port || port < 1 || port > 65535) {
-        fail('独立端口通道缺少有效监听端口')
-        continue
-      }
+      const port = channel.listenPort!
       listeners.push({
         name: safeTagPart(channel.id),
         type: PROTOCOL_TO_LISTENER_TYPE[channel.protocol] ?? 'mixed',
@@ -385,18 +422,9 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
     })
   }
 
-  // 共享网关监听器：多账号 + IN-USER 规则，兜底拒绝
-  if (input.gateway.enabled) {
-    const users = input.channels
-      .filter(
-        (channel) =>
-          channel.enabled &&
-          channel.accessMode === 'gateway' &&
-          channel.username.trim() &&
-          channel.password
-      )
-      .map((channel) => ({ username: channel.username, password: channel.password }))
-      .sort((a, b) => a.username.localeCompare(b.username))
+  // 共享网关监听器：仅接纳已成功构建的通道账号，避免孤立凭据或暴露无认证端口
+  if (input.gateway.enabled && builtGatewayUsers.length > 0) {
+    const users = [...builtGatewayUsers].sort((a, b) => a.username.localeCompare(b.username))
 
     listeners.unshift({
       name: 'gateway',
@@ -404,7 +432,7 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
       port: input.gateway.listenPort,
       listen: input.gateway.listenAddress,
       ...(input.gateway.protocol !== 'http' ? { udp: true } : {}),
-      ...(users.length > 0 ? { users } : {}),
+      users,
     })
   }
 
@@ -462,4 +490,44 @@ export function parseJsonHops(raw: string | null | undefined): ProxyChainHop[] {
   } catch {
     return []
   }
+}
+
+/** 兼容 MySQL Json 列（可能已是对象）与 SQLite Text 列（JSON 字符串）的节点配置解析 */
+export function parseNodeConfig(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 生成通道在运行态统计与断开连接时的唯一匹配键 */
+export function channelMatchKey(
+  channel: Pick<BuiltChannel, 'accessMode' | 'username' | 'listenerName'>
+): string {
+  if (channel.accessMode === 'gateway') {
+    return channel.username ? `gateway:${channel.username}` : ''
+  }
+  return channel.listenerName ? `standalone:${channel.listenerName}` : ''
+}
+
+/** 从 Mihomo 连接元数据提取匹配键，避免带认证的独立端口误匹配 */
+export function connectionMatchKey(metadata?: {
+  inboundUser?: string
+  inboundName?: string
+}): string {
+  if (metadata?.inboundName === 'gateway') {
+    return metadata.inboundUser ? `gateway:${metadata.inboundUser}` : ''
+  }
+  if (metadata?.inboundName) {
+    return `standalone:${metadata.inboundName}`
+  }
+  return metadata?.inboundUser ? `gateway:${metadata.inboundUser}` : ''
 }

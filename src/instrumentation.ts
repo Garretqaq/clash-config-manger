@@ -8,7 +8,7 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
 
   try {
-    const { ensureProxyRuntimeStarted, shutdownProxyRuntime } = await import(
+    const { ensureProxyRuntimeStarted, killProxyRuntimeSync, shutdownProxyRuntime } = await import(
       './lib/proxy-runtime/manager'
     )
 
@@ -16,13 +16,22 @@ export async function register() {
     const holder = globalThis as unknown as Record<string, boolean | undefined>
     if (!holder[globalKey]) {
       holder[globalKey] = true
-      const shutdown = () => {
-        shutdownProxyRuntime()
-          .catch(() => undefined)
-          .finally(() => process.exit(0))
+      const registerSignal = (signal: NodeJS.Signals) => {
+        const hadExternal = process.listenerCount(signal) > 0
+        process.once(signal, () => {
+          // 若宿主（Next.js）自身监听了信号，交由其完成连接排空后退出，避免强制中断在途请求
+          const hasHostHandlers = hadExternal || process.listenerCount(signal) > 0
+          const done = shutdownProxyRuntime().catch(() => undefined)
+          if (!hasHostHandlers) {
+            done.finally(() => process.exit(0))
+          }
+        })
       }
-      process.once('SIGTERM', shutdown)
-      process.once('SIGINT', shutdown)
+      registerSignal('SIGTERM')
+      registerSignal('SIGINT')
+      process.once('exit', () => {
+        killProxyRuntimeSync()
+      })
     }
 
     await ensureProxyRuntimeStarted()

@@ -35,9 +35,17 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
     return NextResponse.json({ error: validated.error }, { status: 400 })
   }
   const input = validated.value
-  const password = input.password !== undefined ? input.password : existing.password
+  const password =
+    input.accessMode === 'standalone' && !input.username
+      ? ''
+      : input.password !== undefined
+        ? input.password
+        : existing.password
   if (input.accessMode === 'gateway' && !password) {
     return NextResponse.json({ error: '共享网关模式必须填写代理密码' }, { status: 400 })
+  }
+  if (input.accessMode === 'standalone' && input.username && !password) {
+    return NextResponse.json({ error: '配置代理账号时必须同时填写代理密码' }, { status: 400 })
   }
 
   const usernameConflict = await findUsernameConflict(input.username, params.id)
@@ -82,7 +90,7 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
       strategy: input.strategy,
       loadBalanceStrategy: input.loadBalanceStrategy,
       hashKey: input.hashKey,
-      activeNodeId: input.activeNodeId,
+      ...(input.activeNodeId !== undefined ? { activeNodeId: input.activeNodeId } : {}),
       chainHops: JSON.stringify(input.chainHops),
       probeUrl: input.probeUrl,
       probeInterval: input.probeInterval,

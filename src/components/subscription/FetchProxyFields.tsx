@@ -307,9 +307,11 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
                   ))}
                 </SelectContent>
               </Select>
-              {value.channelId && !selectedChannel && value.channelName ? (
+              {value.channelId && !selectedChannel ? (
                 <p className="text-[11px] text-muted-foreground">
-                  当前通道：{value.channelName}（当前不可用）
+                  {value.channelName
+                    ? `当前通道：${value.channelName}（已停用）`
+                    : "当前所选通道已不存在，请重新选择"}
                 </p>
               ) : null}
             </>

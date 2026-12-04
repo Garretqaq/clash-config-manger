@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
       strategy: input.strategy,
       loadBalanceStrategy: input.loadBalanceStrategy,
       hashKey: input.hashKey,
-      activeNodeId: input.activeNodeId,
+      activeNodeId: input.activeNodeId ?? null,
       chainHops: JSON.stringify(input.chainHops),
       probeUrl: input.probeUrl,
       probeInterval: input.probeInterval,

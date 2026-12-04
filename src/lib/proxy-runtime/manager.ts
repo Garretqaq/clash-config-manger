@@ -20,16 +20,21 @@ import {
 } from './binary'
 import {
   buildProxyRuntimeConfig,
+  channelMatchKey,
+  connectionMatchKey,
   exitGroupTag,
   exitNodeTag,
   parseJsonHops,
   parseJsonStringArray,
+  parseNodeConfig,
   type BuiltChannel,
   type BuildChannelError,
   type RuntimeChannel,
   type RuntimeGroup,
   type RuntimeNode,
 } from './config-builder'
+
+export { channelMatchKey, connectionMatchKey, parseNodeConfig }
 
 /**
  * Mihomo 内核进程管理：单例状态 + 串行 reconcile 队列。
@@ -41,6 +46,10 @@ import {
 const MAX_LOGS = 200
 const MAX_RESTART_ATTEMPTS = 5
 const API_TIMEOUT_MS = 5_000
+const NODE_DELAY_TIMEOUT_MS = 8_000
+const NODE_DELAY_API_TIMEOUT_MS = 12_000
+const NODE_TEST_CONCURRENCY = 8
+const MAX_TEST_ERROR_LENGTH = 180
 
 interface RuntimeLogLine {
   at: string
@@ -138,7 +147,12 @@ async function ensureApiPort(state: RuntimeState): Promise<void> {
   state.apiPort = await findFreePort()
 }
 
-async function mihomoApi<T>(method: string, pathname: string, body?: unknown): Promise<T> {
+async function mihomoApi<T>(
+  method: string,
+  pathname: string,
+  body?: unknown,
+  timeoutMs = API_TIMEOUT_MS
+): Promise<T> {
   const state = getState()
   const response = await fetch(`http://127.0.0.1:${state.apiPort}${pathname}`, {
     method,
@@ -147,7 +161,7 @@ async function mihomoApi<T>(method: string, pathname: string, body?: unknown): P
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) {
     throw new Error(`Mihomo API ${method} ${pathname} 失败: HTTP ${response.status}`)
@@ -166,15 +180,6 @@ interface BuildSource {
 
 function parseIntOr(value: number | null | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
-}
-
-function parseNodeConfig(raw: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
-  } catch {
-    return {}
-  }
 }
 
 async function loadBuildSource(): Promise<BuildSource> {
@@ -261,6 +266,14 @@ function attachLogs(state: RuntimeState, child: ChildProcess) {
   child.stderr?.on('data', (chunk: Buffer) => appendLog(state, 'stderr', chunk.toString()))
 }
 
+function resetRestartBackoff(state: RuntimeState) {
+  if (state.restartTimer) {
+    clearTimeout(state.restartTimer)
+    state.restartTimer = null
+  }
+  state.restartAttempts = 0
+}
+
 function scheduleRestart(state: RuntimeState, reason: string) {
   if (state.stopping) return
   if (state.restartAttempts >= MAX_RESTART_ATTEMPTS) {
@@ -268,6 +281,7 @@ function scheduleRestart(state: RuntimeState, reason: string) {
     appendLog(state, 'system', state.lastError)
     return
   }
+  state.lastError = reason
   const delay = Math.min(30_000, 1_000 * 2 ** state.restartAttempts)
   state.restartAttempts += 1
   appendLog(state, 'system', `${reason}；${delay}ms 后尝试重启`)
@@ -289,8 +303,7 @@ function spawnProcess(state: RuntimeState, binary: string, configPath: string) {
   })
   state.child = child
   state.running = true
-  state.lastError = null
-  state.restartAttempts = 0
+  // 不在这里重置 restartAttempts / lastError，需等 API 实际就绪才视为恢复成功
   attachLogs(state, child)
   appendLog(state, 'system', `Mihomo 已启动（pid ${child.pid ?? '?'}）`)
 
@@ -347,6 +360,10 @@ interface ApiProxyGroup {
   all?: string[]
 }
 
+interface ApiProxiesResponse {
+  proxies?: Record<string, ApiProxyGroup>
+}
+
 interface ApiConnections {
   connections?: Array<{
     id: string
@@ -354,10 +371,6 @@ interface ApiConnections {
     download?: number
     metadata?: { inboundUser?: string; inboundName?: string }
   }>
-}
-
-function channelMatchKey(channel: BuiltChannel): string {
-  return channel.accessMode === 'gateway' ? channel.username : channel.listenerName ?? ''
 }
 
 function resolveActiveNode(channel: BuiltChannel, proxyGroup: ApiProxyGroup | undefined) {
@@ -410,7 +423,16 @@ async function doReconcile(): Promise<void> {
 
   const hasBuildable = result.channels.length > 0
   if (!hasBuildable) {
-    state.lastError = result.errors[0]?.error ?? '没有可运行的代理通道'
+    const hasPendingGatewayChannel = source.channels.some(
+      (channel) => channel.enabled && channel.accessMode === 'gateway'
+    )
+    if (result.errors.length > 0) {
+      state.lastError = result.errors[0].error
+    } else if (hasPendingGatewayChannel && !source.gateway.enabled) {
+      state.lastError = '共享网关未启用，通道暂未运行'
+    } else {
+      state.lastError = null
+    }
     if (state.running) {
       await stopProcess()
       appendLog(state, 'system', '没有可用通道，已停止 Mihomo')
@@ -429,6 +451,8 @@ async function doReconcile(): Promise<void> {
   if (state.running && state.child) {
     try {
       await mihomoApi('PUT', '/configs?force=true', { path: configPath })
+      state.restartAttempts = 0
+      state.lastError = null
       appendLog(state, 'system', '配置已热重载')
       await restoreManualSelections(result.channels)
       return
@@ -443,22 +467,29 @@ async function doReconcile(): Promise<void> {
   }
 
   spawnProcess(state, binary, configPath)
-  await waitForApi(state)
-  await restoreManualSelections(result.channels)
+  const ready = await waitForApi(state)
+  if (ready) {
+    state.restartAttempts = 0
+    state.lastError = null
+    await restoreManualSelections(result.channels)
+  } else if (state.running) {
+    appendLog(state, 'system', 'Mihomo API 就绪超时，跳过恢复手动节点')
+  }
 }
 
-/** 给 Mihomo 一点启动时间，超时不算致命错误 */
-async function waitForApi(state: RuntimeState): Promise<void> {
+/** 给 Mihomo 一点启动时间，返回是否成功连通 API */
+async function waitForApi(state: RuntimeState): Promise<boolean> {
   const deadline = Date.now() + 5_000
   while (Date.now() < deadline) {
-    if (!state.running) return
+    if (!state.running) return false
     try {
       await mihomoApi('GET', '/version')
-      return
+      return true
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 200))
     }
   }
+  return false
 }
 
 export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
@@ -478,11 +509,11 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
   let connections: ApiConnections['connections'] = []
   if (state.running) {
     try {
-      const [groups, conns] = await Promise.all([
-        mihomoApi<Record<string, ApiProxyGroup>>('GET', '/proxies'),
+      const [proxiesRes, conns] = await Promise.all([
+        mihomoApi<ApiProxiesResponse>('GET', '/proxies'),
         mihomoApi<ApiConnections>('GET', '/connections'),
       ])
-      proxyGroups = groups
+      proxyGroups = proxiesRes?.proxies ?? {}
       connections = conns.connections ?? []
     } catch (error) {
       base.lastError = base.lastError ?? (error instanceof Error ? error.message : '读取运行状态失败')
@@ -491,7 +522,7 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
 
   const usage = new Map<string, { connections: number; upload: number; download: number }>()
   for (const conn of connections) {
-    const key = conn.metadata?.inboundUser || conn.metadata?.inboundName || ''
+    const key = connectionMatchKey(conn.metadata)
     if (!key) continue
     const entry = usage.get(key) ?? { connections: 0, upload: 0, download: 0 }
     entry.connections += 1
@@ -540,11 +571,13 @@ export async function performRuntimeAction(action: RuntimeAction): Promise<Proxy
   }
 
   await enqueue(async () => {
+    const state = getState()
+    resetRestartBackoff(state)
     if (action === 'stop') {
       await stopProcess()
-      const state = getState()
       state.channels = []
       state.buildErrors = []
+      state.lastError = null
       state.updatedAt = new Date().toISOString()
       return
     }
@@ -571,7 +604,36 @@ export async function ensureProxyRuntimeStarted(): Promise<void> {
 }
 
 export async function reconcileProxyRuntime(): Promise<void> {
-  await enqueue(() => doReconcile())
+  await enqueue(() => {
+    resetRestartBackoff(getState())
+    return doReconcile()
+  })
+}
+
+export function isChannelRunning(channelId: string): boolean {
+  const state = getState()
+  if (!state.running) return false
+  const channel = state.channels.find((item) => item.channelId === channelId)
+  if (!channel) return false
+  return channel.accessMode === 'standalone' || state.gatewayEnabled
+}
+
+export function killProxyRuntimeSync(): void {
+  const state = getState()
+  if (state.restartTimer) {
+    clearTimeout(state.restartTimer)
+    state.restartTimer = null
+  }
+  const child = state.child
+  if (!child) return
+  state.stopping = true
+  state.child = null
+  state.running = false
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // 进程可能已退出
+  }
 }
 
 export async function shutdownProxyRuntime(): Promise<void> {
@@ -589,6 +651,34 @@ export interface ChannelNodeTestResult {
   ok: boolean
   latency: number | null
   error: string | null
+}
+
+function truncateTestError(error: string | null | undefined): string {
+  const clean = (error ?? '').replace(/\s+/g, ' ').trim()
+  if (!clean) return '测试失败'
+  return clean.length > MAX_TEST_ERROR_LENGTH
+    ? `${clean.slice(0, MAX_TEST_ERROR_LENGTH - 1)}…`
+    : clean
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(limit, items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex
+        nextIndex += 1
+        results[index] = await worker(items[index])
+      }
+    })
+  )
+  return results
 }
 
 /** 通过 Mihomo 内核做真代理延迟测试，并回写节点池测试结果 */
@@ -609,24 +699,24 @@ export async function testChannelNodes(
   if (targets.length === 0) return []
 
   const probeUrl = encodeURIComponent(channel.probeUrl)
-  const results = await Promise.all(
-    targets.map(async (node): Promise<ChannelNodeTestResult> => {
-      try {
-        const data = await mihomoApi<{ delay: number }>(
-          'GET',
-          `/proxies/${encodeURIComponent(node.tag)}/delay?timeout=8000&url=${probeUrl}`
-        )
-        return { nodeId: node.nodeId, ok: true, latency: data.delay ?? null, error: null }
-      } catch (error) {
-        return {
-          nodeId: node.nodeId,
-          ok: false,
-          latency: null,
-          error: error instanceof Error ? error.message : '测试失败',
-        }
+  const results = await runWithConcurrency(targets, NODE_TEST_CONCURRENCY, async (node): Promise<ChannelNodeTestResult> => {
+    try {
+      const data = await mihomoApi<{ delay: number }>(
+        'GET',
+        `/proxies/${encodeURIComponent(node.tag)}/delay?timeout=${NODE_DELAY_TIMEOUT_MS}&url=${probeUrl}`,
+        undefined,
+        NODE_DELAY_API_TIMEOUT_MS
+      )
+      return { nodeId: node.nodeId, ok: true, latency: data.delay ?? null, error: null }
+    } catch (error) {
+      return {
+        nodeId: node.nodeId,
+        ok: false,
+        latency: null,
+        error: error instanceof Error ? error.message : '测试失败',
       }
-    })
-  )
+    }
+  })
 
   const testedAt = new Date()
   await prisma.$transaction(
@@ -637,7 +727,7 @@ export async function testChannelNodes(
           lastTestStatus: item.ok ? 'connected' : 'failed',
           lastLatency: item.latency,
           lastTestMethod: 'proxy',
-          lastTestError: item.ok ? null : item.error?.slice(0, 500) ?? '测试失败',
+          lastTestError: item.ok ? null : truncateTestError(item.error),
           lastTestedAt: testedAt,
         },
       })
@@ -673,7 +763,7 @@ export async function disconnectChannel(channelId: string): Promise<number> {
 
   const data = await mihomoApi<ApiConnections>('GET', '/connections')
   const matched = (data.connections ?? []).filter(
-    (conn) => (conn.metadata?.inboundUser || conn.metadata?.inboundName || '') === key
+    (conn) => connectionMatchKey(conn.metadata) === key
   )
   await Promise.all(
     matched.map((conn) =>

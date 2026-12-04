@@ -95,15 +95,29 @@ function encodeSocks5Address(host: string): Buffer {
 export async function socks5Connect(
   proxy: ProxyTarget,
   targetHost: string,
-  targetPort: number
+  targetPort: number,
+  timeoutMs?: number
 ): Promise<net.Socket> {
   const socket = net.connect(proxy.port, proxy.host)
+  if (timeoutMs && timeoutMs > 0) {
+    socket.setTimeout(timeoutMs, () => {
+      socket.destroy(new Error('连接代理超时'))
+    })
+  }
   const reader = new SocketReader(socket)
 
   try {
     await new Promise<void>((resolve, reject) => {
-      socket.once('connect', () => resolve())
-      socket.once('error', (err) => reject(err))
+      const onConnect = () => {
+        socket.off('error', onError)
+        resolve()
+      }
+      const onError = (err: Error) => {
+        socket.off('connect', onConnect)
+        reject(err)
+      }
+      socket.once('connect', onConnect)
+      socket.once('error', onError)
     })
 
     const useAuth = Boolean(proxy.username)
@@ -154,6 +168,7 @@ export async function socks5Connect(
 
     const rest = reader.release()
     if (rest.length > 0) socket.unshift(rest)
+    if (timeoutMs && timeoutMs > 0) socket.setTimeout(0)
     socket.setNoDelay(true)
     return socket
   } catch (error) {
@@ -166,7 +181,8 @@ export async function socks5Connect(
 export function httpConnect(
   proxy: ProxyTarget,
   targetHost: string,
-  targetPort: number
+  targetPort: number,
+  timeoutMs?: number
 ): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const authority = `${targetHost}:${targetPort}`
@@ -187,8 +203,26 @@ export function httpConnect(
       },
     })
 
-    request.once('error', reject)
+    let settled = false
+    const fail = (err: Error) => {
+      if (settled) return
+      settled = true
+      request.destroy()
+      reject(err)
+    }
+
+    if (timeoutMs && timeoutMs > 0) {
+      request.setTimeout(timeoutMs, () => fail(new Error('连接代理超时')))
+    }
+
+    request.once('error', fail)
     request.once('connect', (response, socket) => {
+      request.setTimeout(0)
+      if (settled) {
+        socket.destroy()
+        return
+      }
+      settled = true
       if (response.statusCode !== 200) {
         socket.destroy()
         reject(new Error(`代理 CONNECT 失败: HTTP ${response.statusCode}`))

@@ -1,3 +1,4 @@
+import http from 'node:http'
 import net from 'node:net'
 import tls from 'node:tls'
 import type { Duplex } from 'node:stream'
@@ -70,18 +71,10 @@ interface RawRequestOptions {
   headers?: Record<string, string>
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-  })
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) clearTimeout(timer)
-  }) as Promise<T>
-}
+const MAX_PROBE_BODY_BYTES = 1024 * 1024
 
 /**
- * 经隧道发起一次 HTTP(S) 请求，返回状态码、响应体与到首字节的延迟。
+ * 经隧道发起一次 HTTP(S) 请求，借助 Node HTTP 解析器兼容 chunked 响应与超时销毁。
  */
 export async function requestViaTunnel(
   target: ProxyTarget,
@@ -100,93 +93,98 @@ export async function requestViaTunnel(
 
   const rawSocket =
     target.type === 'socks5'
-      ? await withTimeout(socks5Connect(target, host, port), timeoutMs, '连接代理超时')
-      : await withTimeout(httpConnect(target, host, port), timeoutMs, '连接代理超时')
+      ? await socks5Connect(target, host, port, timeoutMs)
+      : await httpConnect(target, host, port, timeoutMs)
 
-  let socket: Duplex = rawSocket
+  let tunnelStream: Duplex = rawSocket
   if (isHttps) {
-    socket = tls.connect({
+    tunnelStream = tls.connect({
       socket: rawSocket,
       host,
       ...(net.isIP(host) ? {} : { servername: host }),
     })
   }
 
+  const remainingMs = Math.max(1000, timeoutMs - (Date.now() - startAt))
   const path = `${url.pathname || '/'}${url.search}`
   const headers: Record<string, string> = {
     Host: url.host,
     'User-Agent': 'clash-config-manage-probe',
     Accept: '*/*',
+    'Accept-Encoding': 'identity',
     Connection: 'close',
     ...(options.headers ?? {}),
   }
-  const headerText = Object.entries(headers)
-    .map(([key, value]) => `${key}: ${value}`)
-    .join('\r\n')
 
   return new Promise<RawResponse>((resolve, reject) => {
     let settled = false
-    let headersDone = false
-    let latency = 0
-    const chunks: Buffer[] = []
-    let buffer = Buffer.alloc(0)
+    let ended = false
+    let totalBytes = 0
+    let req: http.ClientRequest | null = null
 
     const finish = (error: Error | null, response?: RawResponse) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      socket.destroy()
+      req?.destroy()
+      tunnelStream.destroy()
       if (error) reject(error)
       else if (response) resolve(response)
     }
 
-    const timer = setTimeout(
-      () => finish(new Error('探测超时')),
-      timeoutMs
-    )
+    const timer = setTimeout(() => finish(new Error('探测超时')), remainingMs)
 
-    socket.on('error', (error) => {
+    tunnelStream.on('error', (error) => {
       finish(error instanceof Error ? error : new Error(String(error)))
     })
-    socket.on('close', () => {
-      if (!headersDone) {
-        finish(new Error('连接在响应前关闭'))
-        return
+
+    req = http.request(
+      {
+        host,
+        port,
+        path,
+        method: 'GET',
+        agent: false,
+        createConnection: () => tunnelStream,
+        headers,
+      },
+      (res) => {
+        const latency = Date.now() - startAt
+        const chunks: Buffer[] = []
+
+        res.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length
+          if (totalBytes > MAX_PROBE_BODY_BYTES) {
+            finish(new Error('探测响应体过大'))
+            return
+          }
+          chunks.push(chunk)
+        })
+
+        res.on('end', () => {
+          ended = true
+          const body = Buffer.concat(chunks).toString('utf8')
+          finish(null, { status: res.statusCode ?? 0, body, latency })
+        })
+
+        res.on('close', () => {
+          if (!ended) {
+            finish(new Error('连接在响应前关闭'))
+          }
+        })
+
+        res.on('error', (error) => {
+          finish(error instanceof Error ? error : new Error(String(error)))
+        })
       }
-      const text = Buffer.concat(chunks).toString('utf8')
-      finish(null, { status: parseStatus(buffer), body: text, latency })
-    })
-    socket.on('data', (chunk: Buffer) => {
-      if (!headersDone) {
-        buffer = Buffer.concat([buffer, chunk])
-        const headerEnd = buffer.indexOf('\r\n\r\n')
-        if (headerEnd === -1) return
-        headersDone = true
-        latency = Date.now() - startAt
-        const bodyStart = buffer.subarray(headerEnd + 4)
-        if (bodyStart.length > 0) chunks.push(bodyStart)
-        buffer = buffer.subarray(0, headerEnd)
-        return
-      }
-      chunks.push(chunk)
+    )
+
+    req.on('error', (error) => {
+      finish(error instanceof Error ? error : new Error(String(error)))
     })
 
-    socket.once(isHttps ? 'secureConnect' : 'connect', () => {
-      // net.Socket 在隧道建立后已触发过 connect；TLS 需要等 secureConnect
-      socket.write(`GET ${path} HTTP/1.1\r\n${headerText}\r\n\r\n`)
-    })
-
-    // 非 TLS 且隧道已连接时，connect 事件可能已经错过
-    if (!isHttps) {
-      socket.write(`GET ${path} HTTP/1.1\r\n${headerText}\r\n\r\n`)
-    }
+    req.end()
   })
-}
-
-function parseStatus(headerBuffer: Buffer): number {
-  const text = headerBuffer.toString('latin1')
-  const match = text.match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})/)
-  return match ? Number(match[1]) : 0
 }
 
 /** 端到端探测：通过代理访问 probe URL，成功返回延迟 */
