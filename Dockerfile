@@ -1,72 +1,88 @@
-# 使用官方 Node.js 运行时作为基础镜像
-FROM node:20-alpine AS base
+# syntax=docker/dockerfile:1
 
-# 安装依赖阶段
-FROM base AS deps
-# 安装 libc6-compat 以支持某些 npm 包
+# 构建期通用基础镜像（固定在宿主机原生架构运行，避免 QEMU 模拟编译耗时）
+FROM --platform=$BUILDPLATFORM node:20-alpine AS build-base
 RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
-# 复制 package.json 和 package-lock.json
+# 1. 安装依赖（npm 下载缓存在 BuildKit 挂载中复用，不写入镜像层）
+FROM build-base AS deps
 COPY package.json package-lock.json* ./
-# 安装依赖；同层清掉 npm 缓存，避免 tarball 缓存在构建层里堆积
-RUN npm ci --no-audit --no-fund && npm cache clean --force
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
 
-# 生成 Prisma Client 阶段
-FROM base AS prisma
-# 安装必要的依赖
-RUN apk add --no-cache libc6-compat openssl openssl-dev
-WORKDIR /app
-# 从 deps 阶段复制 node_modules
+# 2. 构建 Next.js standalone（同样只在原生 BUILDPLATFORM 执行）
+FROM build-base AS builder
 COPY --from=deps /app/node_modules ./node_modules
-# 复制 Prisma schema 文件
-COPY prisma ./prisma
-# 设置占位符 DATABASE_URL（生成 Client 时只需要验证格式，不需要真实连接）
-ENV DATABASE_URL="mysql://placeholder:placeholder@localhost:3306/placeholder"
-# 镜像只跑在 alpine(linux-musl) 上：把 binaryTargets 里的 debian 目标去掉，
-# 生成出来的 client 只带 native/musl 一份引擎（少约 15MB），运行时 generate 也不再联网拉 debian 引擎。
-# 然后生成 Prisma Client，并精简 CLI 自带的多平台引擎二进制（运行时 generate / db push 只用到 musl 那份）
-RUN sed -i 's/, "debian-openssl-3.0.x"//' \
-      prisma/schema.prisma prisma/schema.mysql.prisma prisma/schema.sqlite.prisma && \
-    npx prisma generate && \
-    rm -f node_modules/prisma/libquery_engine-darwin-*.dylib.node \
-          node_modules/prisma/libquery_engine-debian-*.so.node
-
-# 构建阶段
-FROM base AS builder
-WORKDIR /app
-# 从 deps 阶段复制 node_modules
-COPY --from=deps /app/node_modules ./node_modules
-# 从 prisma 阶段复制生成的 Prisma Client
-COPY --from=prisma /app/node_modules/.prisma ./node_modules/.prisma
-# 复制源代码
 COPY . .
 
-# 设置环境变量
+ENV DATABASE_URL="mysql://placeholder:placeholder@localhost:3306/placeholder"
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
-# 构建 Next.js 应用
-RUN npm run build
+# 构建期只需原生架构 Prisma Client 用于类型校验与打包，然后剔除 standalone 中冗余的 Prisma 目录
+RUN sed -i 's/binaryTargets = \[.*\]/binaryTargets = ["native"]/' prisma/schema.prisma && \
+    npx prisma generate
+RUN --mount=type=cache,target=/app/.next/cache \
+    npm run build && \
+    rm -rf .next/standalone/node_modules/.prisma .next/standalone/node_modules/@prisma
 
-# Mihomo 内核下载阶段：代理网关运行时会调用 mihomo 子进程
-FROM alpine:3.20 AS mihomo
+# 3. 为每个 TARGETARCH 精准准备单架构 Prisma 运行时与 CLI（同样在原生 BUILDPLATFORM 执行）
+FROM build-base AS prisma-runtime
+ARG TARGETARCH
+COPY --from=deps /app/package.json ./package.json
+COPY --from=deps /app/node_modules/prisma ./node_modules/prisma
+COPY --from=deps /app/node_modules/@prisma ./node_modules/@prisma
+COPY prisma ./prisma
+
+ENV DATABASE_URL="mysql://placeholder:placeholder@localhost:3306/placeholder"
+
+# 镜像仅运行在 alpine(linux-musl) 上：按目标架构锁定单个 PRISMA_TARGET，
+# 清除其余平台（darwin/debian/另一架构）引擎并生成对应 @prisma/client，
+# 避免构建机架构二进制混入跨架构镜像，也防止运行时 prisma generate 再联网拉其他引擎。
+RUN set -eux; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+      amd64|x86_64) PRISMA_TARGET="linux-musl-openssl-3.0.x" ;; \
+      arm64|aarch64) PRISMA_TARGET="linux-musl-arm64-openssl-3.0.x" ;; \
+      *) echo "不支持的架构: ${ARCH}" >&2; exit 1 ;; \
+    esac; \
+    sed -i "s/binaryTargets = \\[.*\\]/binaryTargets = [\"${PRISMA_TARGET}\"]/" \
+      prisma/schema.prisma prisma/schema.mysql.prisma prisma/schema.sqlite.prisma; \
+    rm -f node_modules/@prisma/engines/libquery_engine-* \
+          node_modules/@prisma/engines/schema-engine-* \
+          node_modules/prisma/libquery_engine-*; \
+    PRISMA_CLI_BINARY_TARGETS="${PRISMA_TARGET}" \
+      node node_modules/@prisma/engines/scripts/postinstall.js; \
+    PRISMA_CLI_BINARY_TARGETS="${PRISMA_TARGET}" \
+      node node_modules/prisma/build/index.js generate; \
+    find node_modules/prisma node_modules/@prisma/engines node_modules/.prisma/client \
+      -maxdepth 2 -type f \( -name "libquery_engine-*" -o -name "schema-engine-*" \) \
+      ! -name "*${PRISMA_TARGET}*" -delete; \
+    test -f "node_modules/@prisma/engines/schema-engine-${PRISMA_TARGET}"; \
+    test -f "node_modules/.prisma/client/libquery_engine-${PRISMA_TARGET}.so.node"
+
+# 4. Mihomo 内核下载阶段（按 TARGETARCH 拉取对应架构二进制，proxy-gateway 运行时会调用 /usr/local/bin/mihomo）
+FROM --platform=$BUILDPLATFORM alpine:3.20 AS mihomo
+ARG BUILDARCH
 ARG TARGETARCH
 ARG MIHOMO_VERSION=v1.19.2
 RUN apk add --no-cache curl ca-certificates && \
-    case "${TARGETARCH:-$(uname -m)}" in \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
       amd64|x86_64) ASSET="mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz" ;; \
       arm64|aarch64) ASSET="mihomo-linux-arm64-${MIHOMO_VERSION}.gz" ;; \
-      *) echo "不支持的架构: ${TARGETARCH}" >&2 && exit 1 ;; \
+      *) echo "不支持的架构: ${ARCH}" >&2; exit 1 ;; \
     esac && \
     curl -fsSL --retry 3 -o /tmp/mihomo.gz \
       "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${ASSET}" && \
     gunzip /tmp/mihomo.gz && \
     chmod +x /tmp/mihomo && \
-    /tmp/mihomo -v
+    test -s /tmp/mihomo && \
+    if [ "${ARCH}" = "${BUILDARCH:-${ARCH}}" ]; then /tmp/mihomo -v; fi
 
-# 生产运行阶段
-FROM base AS runner
+# 5. 最终生产运行镜像（目标架构，仅做最小系统依赖安装与直接 --chown 复制，消除 chown -R 重复层）
+FROM node:20-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -74,41 +90,33 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-# 安装运行时所需 OpenSSL、兼容库与 su-exec（entrypoint 降权用），同时创建非 root 运行用户与用户组
+# 安装运行时所需 OpenSSL、兼容库与 su-exec（entrypoint 降权用），创建非 root 运行用户与持久化目录
 RUN apk add --no-cache openssl libc6-compat su-exec && \
     addgroup -g 1001 -S nodejs && \
-    adduser -S -u 1001 -G nodejs nextjs
+    adduser -S -u 1001 -G nodejs nextjs && \
+    mkdir -p /app/data /home/nextjs && \
+    chown -R nextjs:nodejs /app/data /home/nextjs
 
-# Mihomo 内核：代理网关运行时会按 /usr/local/bin/mihomo 自动发现
+# Mihomo 内核与 Next.js standalone 产物
 COPY --from=mihomo /tmp/mihomo /usr/local/bin/mihomo
-
-# 复制应用本体
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
-# Prisma：直接复用已安装好的阶段产物，不在 runner 里重新 npm install。
-# 原先的 `npm install --no-save prisma` 会再拉一份 prisma + @prisma/engines，
-# 并把 npm 缓存留在 /root/.npm/_cacache，白占近 200MB 镜像体积。
-COPY --from=prisma /app/node_modules/prisma ./node_modules/prisma
-COPY --from=prisma /app/node_modules/@prisma ./node_modules/@prisma
-COPY --from=prisma /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=prisma /app/prisma ./prisma
+# Prisma 运行时与 CLI：直接用 --chown 授权给 nextjs，避免再用 chown -R 复制一层近 90MB 文件
+COPY --chown=nextjs:nodejs --from=prisma-runtime /app/node_modules/prisma ./node_modules/prisma
+COPY --chown=nextjs:nodejs --from=prisma-runtime /app/node_modules/@prisma ./node_modules/@prisma
+COPY --chown=nextjs:nodejs --from=prisma-runtime /app/node_modules/.prisma ./node_modules/.prisma
+COPY --chown=nextjs:nodejs --from=prisma-runtime /app/prisma ./prisma
 
 # 启动脚本：修正挂载目录属主、降权到 nextjs，再按运行期配置同步表结构并启动应用
-COPY docker-entrypoint.sh ./docker-entrypoint.sh
+COPY --chmod=755 docker-entrypoint.sh ./docker-entrypoint.sh
 
-# entrypoint 通过 ./node_modules/.bin/prisma 调用 CLI，这里补上软链；
-# 同时把运行期需要写入的目录授权给 nextjs（generate / db push 前 Prisma 会校验可写性）
-RUN mkdir -p ./node_modules/.bin /app/data /home/nextjs && \
-    ln -sf ../prisma/build/index.js ./node_modules/.bin/prisma && \
-    chmod +x ./docker-entrypoint.sh && \
-    chown -R nextjs:nodejs /app/data /app/prisma /home/nextjs /app/node_modules/prisma /app/node_modules/.prisma /app/node_modules/@prisma
+# entrypoint 与初始化向导通过 ./node_modules/.bin/prisma 调用 CLI，这里仅补一条 1KB 软链
+RUN mkdir -p ./node_modules/.bin && \
+    ln -sf ../prisma/build/index.js ./node_modules/.bin/prisma
 
-# 不在此处切换用户：entrypoint 需要以 root 修正绑定挂载的 /app/data 属主，
-# 随后通过 su-exec 降权到 nextjs 运行应用（构建镜像仍用 Dockerfile 默认 root 即可）
-
-# 暴露端口：3000 为 Web 管理界面，10808 为代理网关默认监听端口（可在界面修改，需在 compose 中映射才能对外使用）
+# 暴露端口：3000 为 Web 管理界面，10808 为代理网关默认监听端口
 EXPOSE 3000
 EXPOSE 10808
 

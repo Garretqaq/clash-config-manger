@@ -4,11 +4,12 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# 构建输出
+# 构建输出与缓存
 .next
 out
 dist
 build
+*.tsbuildinfo
 
 # 环境变量文件
 .env
@@ -16,24 +17,32 @@ build
 
 # 运行时数据与本地数据库
 data/
+clash-data/
 prisma/data/
 *.db
 *.db-*
 *.sqlite
 *.sqlite3
 
-# 测试文件
+# 测试与自检文件
 coverage
 .nyc_output
 *.test.ts
 *.test.tsx
 *.spec.ts
 *.spec.tsx
+*.check.ts
+**/*.check.ts
+*.check.js
+**/*.check.js
 
-# Git
+# Git 与 AI 辅助目录
 .git
 .gitignore
 .github
+.claude
+.cursor
+.superpowers
 
 # IDE
 .vscode
@@ -45,11 +54,13 @@ coverage
 # 文档
 README.md
 *.md
+docs/
 
 # Docker
 Dockerfile
 .dockerignore
 docker-compose.yml
+docker-compose*.yml
 
 # 其他
 .DS_Store

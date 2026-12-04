@@ -1,6 +1,9 @@
 services:
   clash-config-manage:
-    image: registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage
+    # 默认使用 GitHub Container Registry 公共多架构镜像（支持 linux/amd64、linux/arm64）
+    image: ghcr.io/garretqaq/clash-config-manage:latest
+    # 国内网络若拉取 GHCR 较慢，可切换为阿里云镜像：
+    # image: registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage:latest
     # 本地改了代码想自己构建时，注释掉上面的 image，改用：
     # build: .
     container_name: clash-config-manage

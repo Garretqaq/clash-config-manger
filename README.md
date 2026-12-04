@@ -8,7 +8,7 @@
 
 **适合谁用**：手上有多个机场订阅、想把节点重新分组、按自己的规则集拼出一份干净配置，并且不愿把配置交给第三方在线转换服务的人。
 
-**最短上手方式**（Docker，零配置，默认 SQLite）：
+**最短上手方式**（Docker，零配置，默认 SQLite，支持 `linux/amd64` / `linux/arm64`）：
 
 ```bash
 docker run -d \
@@ -16,8 +16,10 @@ docker run -d \
   -p 3000:3000 \
   -v ./clash-data:/app/data \
   -e TZ=Asia/Shanghai \
-  registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage
+  ghcr.io/garretqaq/clash-config-manage:latest
 ```
+
+> 国内服务器若拉取 GHCR 较慢，可将镜像替换为阿里云镜像：`registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage:latest`。
 
 打开 http://localhost:3000 ，按初始化向导走完即可。
 
@@ -65,7 +67,7 @@ npm run dev          # 启动开发服务器
 
 ### Docker 部署
 
-镜像已发布到阿里云容器镜像服务，基于 `node:20-alpine` 的 Next.js standalone 产物，宿主机不需要装 Node。
+公共多架构镜像（`linux/amd64`、`linux/arm64`）默认推送至 GitHub Container Registry（GHCR），同时会按需同步推送至阿里云容器镜像服务与 Docker Hub（可选），基于 `node:20-alpine` 的 Next.js standalone 产物，宿主机不需要装 Node：
 
 ```bash
 docker run -d \
@@ -74,8 +76,10 @@ docker run -d \
   -p 3000:3000 \
   -v ./clash-data:/app/data \
   -e TZ=Asia/Shanghai \
-  registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage
+  ghcr.io/garretqaq/clash-config-manage:latest
 ```
+
+如需在国内环境使用阿里云镜像，可将上述镜像替换为 `registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage:latest`。
 
 然后访问 http://localhost:3000/setup 完成初始化向导。数据库选 SQLite 无需任何外部依赖；选 MySQL 则在向导里填连接信息，程序会自动建库（`utf8mb4` / `utf8mb4_unicode_ci`）。
 
@@ -91,11 +95,13 @@ docker run -d \
 常用运维命令：
 
 ```bash
-docker pull registry.cn-hangzhou.aliyuncs.com/dato/clash-config-manage  # 拉取最新镜像
+docker pull ghcr.io/garretqaq/clash-config-manage:latest  # 拉取最新公共镜像
 docker logs -f clash-config-manage    # 查看日志
 docker restart clash-config-manage    # 重启
 docker rm -f clash-config-manage      # 删除容器（数据目录保留）
 ```
+
+> **CI 自动推送说明**：`.github/workflows/docker-build-push.yml` 默认使用内置 `GITHUB_TOKEN` 推送 `ghcr.io/<owner>/clash-config-manage`（支持 `amd64`/`arm64`）；若仓库 Secrets 配置了 `DOCKER_USERNAME` / `DOCKER_PASSWORD` 会同时推送阿里云 ACR，配置了 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 会同时推送 Docker Hub。首次推送 GHCR 后，如需公开拉取，请在 GitHub Package 设置中确认其可见性为 **Public**。
 
 容器以 root 启动，entrypoint 会先把 `./clash-data` 的属主修正为容器内运行用户（uid/gid 1001），再降权到非 root 用户 `nextjs` 运行应用；因此宿主机目录原本由谁创建都不影响写入。若仍报权限错误，检查该目录是否被挂载为只读（`ro`）。
 
