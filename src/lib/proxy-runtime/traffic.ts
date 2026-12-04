@@ -1,4 +1,4 @@
-import type { ProxyRuntimeHistoryPoint } from '../types'
+import type { ProxyChannelHistoryMetrics, ProxyRuntimeHistoryPoint } from '../types'
 import { connectionMatchKey } from './config-builder'
 
 /**
@@ -41,10 +41,16 @@ export interface ConnectionsSnapshot {
 
 export interface ChannelTrafficSnapshot {
   connections: number
+  tcpConnections: number
+  udpConnections: number
   upload: number
   download: number
   uploadSpeed: number
   downloadSpeed: number
+  peakUploadSpeed: number
+  peakUploadAt: string | null
+  peakDownloadSpeed: number
+  peakDownloadAt: string | null
 }
 
 export interface TrafficSnapshot {
@@ -60,6 +66,7 @@ export interface TrafficSnapshot {
   peakDownloadSpeed: number
   peakDownloadAt: string | null
   history: ProxyRuntimeHistoryPoint[]
+  channelHistory: Array<Map<string, ProxyChannelHistoryMetrics>>
   channels: Map<string, ChannelTrafficSnapshot>
 }
 
@@ -73,6 +80,18 @@ interface SpeedPair {
   downloadSpeed: number
 }
 
+interface ChannelPeakRecord {
+  peakUploadSpeed: number
+  peakUploadAt: string | null
+  peakDownloadSpeed: number
+  peakDownloadAt: string | null
+}
+
+interface HistoryEntry {
+  point: ProxyRuntimeHistoryPoint
+  channels: Map<string, ProxyChannelHistoryMetrics>
+}
+
 function toSafeBytes(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
 }
@@ -82,6 +101,7 @@ export class TrafficTracker {
   private channelTotals = new Map<string, BytePair>()
   private lastChannelTotals = new Map<string, BytePair>()
   private lastChannelSpeeds = new Map<string, SpeedPair>()
+  private channelPeaks = new Map<string, ChannelPeakRecord>()
   private lastGlobalTotal: BytePair = { upload: 0, download: 0 }
   private lastGlobalSpeed: SpeedPair = { uploadSpeed: 0, downloadSpeed: 0 }
   private lastSpeedSampleAt = 0
@@ -90,7 +110,7 @@ export class TrafficTracker {
   private peakUploadAt: string | null = null
   private peakDownloadSpeed = 0
   private peakDownloadAt: string | null = null
-  private history: ProxyRuntimeHistoryPoint[] = []
+  private history: HistoryEntry[] = []
 
   /** 更新采样快照并返回最新累计流量、实时速率与历史时间序列 */
   update(nowMs: number, snapshot: ConnectionsSnapshot): TrafficSnapshot {
@@ -109,6 +129,8 @@ export class TrafficTracker {
 
     const nextSeen = new Map<string, BytePair>()
     const activeCounts = new Map<string, number>()
+    const activeTcpCounts = new Map<string, number>()
+    const activeUdpCounts = new Map<string, number>()
     const conns = snapshot.connections ?? []
     let tcpConnections = 0
     let udpConnections = 0
@@ -126,6 +148,8 @@ export class TrafficTracker {
       if (!key) continue
 
       activeCounts.set(key, (activeCounts.get(key) ?? 0) + 1)
+      if (netType === 'tcp') activeTcpCounts.set(key, (activeTcpCounts.get(key) ?? 0) + 1)
+      else if (netType === 'udp') activeUdpCounts.set(key, (activeUdpCounts.get(key) ?? 0) + 1)
 
       const prev = this.seenConns.get(conn.id)
       const deltaUp = prev ? Math.max(0, curUp - prev.upload) : curUp
@@ -165,13 +189,26 @@ export class TrafficTracker {
       this.lastGlobalSpeed = { uploadSpeed: 0, downloadSpeed: 0 }
       this.lastChannelTotals = this.cloneTotals()
       this.lastChannelSpeeds.clear()
-      this.pushHistory({
-        at: pointAt,
-        uploadSpeed: 0,
-        downloadSpeed: 0,
-        connections: conns.length,
-        memory,
+      const tickChannels = new Map<string, ProxyChannelHistoryMetrics>()
+      activeCounts.forEach((connCount, key) => {
+        if (connCount > 0) {
+          tickChannels.set(key, {
+            uploadSpeed: 0,
+            downloadSpeed: 0,
+            connections: connCount,
+          })
+        }
       })
+      this.pushHistory(
+        {
+          at: pointAt,
+          uploadSpeed: 0,
+          downloadSpeed: 0,
+          connections: conns.length,
+          memory,
+        },
+        tickChannels
+      )
     } else if (nowMs - this.lastSpeedSampleAt >= MIN_SPEED_WINDOW_MS) {
       const elapsedSec = (nowMs - this.lastSpeedSampleAt) / 1000
       this.lastGlobalSpeed = {
@@ -196,37 +233,79 @@ export class TrafficTracker {
         const prev = this.lastChannelTotals.get(key)
         const dUp = prev ? Math.max(0, total.upload - prev.upload) : total.upload
         const dDown = prev ? Math.max(0, total.download - prev.download) : total.download
-        nextSpeeds.set(key, {
-          uploadSpeed: Math.round(dUp / elapsedSec),
-          downloadSpeed: Math.round(dDown / elapsedSec),
-        })
+        const uploadSpeed = Math.round(dUp / elapsedSec)
+        const downloadSpeed = Math.round(dDown / elapsedSec)
+        nextSpeeds.set(key, { uploadSpeed, downloadSpeed })
+
+        const peak = this.channelPeaks.get(key) ?? {
+          peakUploadSpeed: 0,
+          peakUploadAt: null,
+          peakDownloadSpeed: 0,
+          peakDownloadAt: null,
+        }
+        if (uploadSpeed > peak.peakUploadSpeed) {
+          peak.peakUploadSpeed = uploadSpeed
+          peak.peakUploadAt = pointAt
+        }
+        if (downloadSpeed > peak.peakDownloadSpeed) {
+          peak.peakDownloadSpeed = downloadSpeed
+          peak.peakDownloadAt = pointAt
+        }
+        this.channelPeaks.set(key, peak)
       })
       this.lastChannelSpeeds = nextSpeeds
       this.lastChannelTotals = this.cloneTotals()
       this.lastSpeedSampleAt = nowMs
 
-      this.pushHistory({
-        at: pointAt,
-        uploadSpeed: this.lastGlobalSpeed.uploadSpeed,
-        downloadSpeed: this.lastGlobalSpeed.downloadSpeed,
-        connections: conns.length,
-        memory,
+      const tickChannels = new Map<string, ProxyChannelHistoryMetrics>()
+      const tickKeys = new Set<string>()
+      nextSpeeds.forEach((_, key) => tickKeys.add(key))
+      activeCounts.forEach((_, key) => tickKeys.add(key))
+      tickKeys.forEach((key) => {
+        const speed = nextSpeeds.get(key) ?? { uploadSpeed: 0, downloadSpeed: 0 }
+        const connCount = activeCounts.get(key) ?? 0
+        if (speed.uploadSpeed > 0 || speed.downloadSpeed > 0 || connCount > 0) {
+          tickChannels.set(key, {
+            uploadSpeed: speed.uploadSpeed,
+            downloadSpeed: speed.downloadSpeed,
+            connections: connCount,
+          })
+        }
       })
+
+      this.pushHistory(
+        {
+          at: pointAt,
+          uploadSpeed: this.lastGlobalSpeed.uploadSpeed,
+          downloadSpeed: this.lastGlobalSpeed.downloadSpeed,
+          connections: conns.length,
+          memory,
+        },
+        tickChannels
+      )
     }
 
     const channels = new Map<string, ChannelTrafficSnapshot>()
     const allKeys = new Set<string>()
     this.channelTotals.forEach((_, key) => allKeys.add(key))
     activeCounts.forEach((_, key) => allKeys.add(key))
+    this.channelPeaks.forEach((_, key) => allKeys.add(key))
     allKeys.forEach((key) => {
       const total = this.channelTotals.get(key) ?? { upload: 0, download: 0 }
       const speed = this.lastChannelSpeeds.get(key) ?? { uploadSpeed: 0, downloadSpeed: 0 }
+      const peak = this.channelPeaks.get(key)
       channels.set(key, {
         connections: activeCounts.get(key) ?? 0,
+        tcpConnections: activeTcpCounts.get(key) ?? 0,
+        udpConnections: activeUdpCounts.get(key) ?? 0,
         upload: total.upload,
         download: total.download,
         uploadSpeed: speed.uploadSpeed,
         downloadSpeed: speed.downloadSpeed,
+        peakUploadSpeed: peak?.peakUploadSpeed ?? 0,
+        peakUploadAt: peak?.peakUploadAt ?? null,
+        peakDownloadSpeed: peak?.peakDownloadSpeed ?? 0,
+        peakDownloadAt: peak?.peakDownloadAt ?? null,
       })
     })
 
@@ -242,7 +321,8 @@ export class TrafficTracker {
       peakUploadAt: this.peakUploadAt,
       peakDownloadSpeed: this.peakDownloadSpeed,
       peakDownloadAt: this.peakDownloadAt,
-      history: [...this.history],
+      history: this.history.map((item) => item.point),
+      channelHistory: this.history.map((item) => new Map(item.channels)),
       channels,
     }
   }
@@ -253,6 +333,7 @@ export class TrafficTracker {
     this.channelTotals.clear()
     this.lastChannelTotals.clear()
     this.lastChannelSpeeds.clear()
+    this.channelPeaks.clear()
     this.lastGlobalTotal = { upload: 0, download: 0 }
     this.lastGlobalSpeed = { uploadSpeed: 0, downloadSpeed: 0 }
     this.lastSpeedSampleAt = 0
@@ -264,8 +345,11 @@ export class TrafficTracker {
     this.history = []
   }
 
-  private pushHistory(point: ProxyRuntimeHistoryPoint): void {
-    this.history.push(point)
+  private pushHistory(
+    point: ProxyRuntimeHistoryPoint,
+    channels: Map<string, ProxyChannelHistoryMetrics>
+  ): void {
+    this.history.push({ point, channels })
     if (this.history.length > MAX_HISTORY_POINTS) {
       this.history.splice(0, this.history.length - MAX_HISTORY_POINTS)
     }

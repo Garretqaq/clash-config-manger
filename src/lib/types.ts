@@ -316,13 +316,25 @@ export interface ProxyChannelRuntimeStatus {
   activeTestStatus?: ProxyNodeTestState
   activeTestError?: string | null
   connections: number
+  tcpConnections: number
+  udpConnections: number
   /** 通道本次内核运行期累计上行/下行字节数 */
   upload: number
   download: number
   /** 通道实时上行/下行速率（字节/秒） */
   uploadSpeed: number
   downloadSpeed: number
+  peakUploadSpeed: number
+  peakUploadAt: string | null
+  peakDownloadSpeed: number
+  peakDownloadAt: string | null
   lastError?: string | null
+}
+
+export interface ProxyChannelHistoryMetrics {
+  uploadSpeed: number
+  downloadSpeed: number
+  connections: number
 }
 
 export interface ProxyRuntimeHistoryPoint {
@@ -331,6 +343,8 @@ export interface ProxyRuntimeHistoryPoint {
   downloadSpeed: number
   connections: number
   memory: number
+  /** 按 channelId 稀疏记录该采样点有活动的通道指标 */
+  channels?: Record<string, ProxyChannelHistoryMetrics>
 }
 
 export interface ProxyConnectionItem {
@@ -362,7 +376,7 @@ export interface ProxyRuntimeStatus {
   /** 内核当前实时总速率（字节/秒） */
   uploadSpeed: number
   downloadSpeed: number
-  /** 内核内存占用（字节，来自 Mihomo /connections.memory） */
+  /** 内核进程常驻内存占用（字节，RSS） */
   memory: number
   pid: number | null
   startedAt: string | null

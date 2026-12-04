@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { prisma } from '../db'
 import {
   PROXY_DIRECT_NODE_ID,
+  type ProxyChannelHistoryMetrics,
   type ProxyChannelNodeStatus,
   type ProxyChannelRuntimeStatus,
   type ProxyConnectionItem,
@@ -38,6 +39,7 @@ import {
   type RuntimeNode,
 } from './config-builder'
 import { TrafficTracker, type ConnectionsSnapshot, type TrafficSnapshot } from './traffic'
+import { readProcessRssBytes } from './process-memory'
 
 export { channelMatchKey, connectionMatchKey, parseNodeConfig }
 
@@ -574,12 +576,19 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
   let traffic: TrafficSnapshot | null = null
   if (state.running) {
     try {
-      const [proxiesRes, conns] = await Promise.all([
+      const [proxiesRes, conns, processRss] = await Promise.all([
         mihomoApi<ApiProxiesResponse>('GET', '/proxies'),
         mihomoApi<ApiConnections>('GET', '/connections'),
+        readProcessRssBytes(state.child?.pid),
       ])
       proxyGroups = proxiesRes?.proxies ?? {}
-      traffic = getTrafficTracker(state).update(Date.now(), conns)
+      const resolvedMemory =
+        processRss !== null && processRss > 0
+          ? processRss
+          : typeof conns?.memory === 'number' && Number.isFinite(conns.memory) && conns.memory > 0
+            ? conns.memory
+            : 0
+      traffic = getTrafficTracker(state).update(Date.now(), { ...conns, memory: resolvedMemory })
       base.uploadTotal = traffic.uploadTotal
       base.downloadTotal = traffic.downloadTotal
       base.uploadSpeed = traffic.uploadSpeed
@@ -591,7 +600,25 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
       base.peakUploadAt = traffic.peakUploadAt
       base.peakDownloadSpeed = traffic.peakDownloadSpeed
       base.peakDownloadAt = traffic.peakDownloadAt
-      base.history = traffic.history
+      const keyToChannelId = new Map<string, string>()
+      for (const ch of state.channels) {
+        const key = channelMatchKey(ch)
+        if (key) keyToChannelId.set(key, ch.channelId)
+      }
+      base.history = traffic.history.map((point, index) => {
+        const tickMap = traffic?.channelHistory[index]
+        if (!tickMap || tickMap.size === 0) return point
+        const channels: Record<string, ProxyChannelHistoryMetrics> = {}
+        let hasEntry = false
+        tickMap.forEach((metrics, matchKey) => {
+          const channelId = keyToChannelId.get(matchKey)
+          if (channelId) {
+            channels[channelId] = metrics
+            hasEntry = true
+          }
+        })
+        return hasEntry ? { ...point, channels } : point
+      })
       base.updatedAt = new Date().toISOString()
     } catch (error) {
       base.lastError = base.lastError ?? (error instanceof Error ? error.message : '读取运行状态失败')
@@ -631,10 +658,16 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
       activeTestStatus: activeNodeInfo?.testStatus ?? 'untested',
       activeTestError: activeNodeInfo?.testError ?? null,
       connections: channelTraffic?.connections ?? 0,
+      tcpConnections: channelTraffic?.tcpConnections ?? 0,
+      udpConnections: channelTraffic?.udpConnections ?? 0,
       upload: channelTraffic?.upload ?? 0,
       download: channelTraffic?.download ?? 0,
       uploadSpeed: channelTraffic?.uploadSpeed ?? 0,
       downloadSpeed: channelTraffic?.downloadSpeed ?? 0,
+      peakUploadSpeed: channelTraffic?.peakUploadSpeed ?? 0,
+      peakUploadAt: channelTraffic?.peakUploadAt ?? null,
+      peakDownloadSpeed: channelTraffic?.peakDownloadSpeed ?? 0,
+      peakDownloadAt: channelTraffic?.peakDownloadAt ?? null,
       lastError: buildError?.error ?? null,
     }
   })

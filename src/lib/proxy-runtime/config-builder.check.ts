@@ -22,6 +22,12 @@ import {
   type RuntimeNode,
 } from './config-builder'
 import { compareMihomoVersions, extractBinaryFromArchive, selectReleaseAsset } from './binary'
+import {
+  parseProcStatusVmRss,
+  parsePsRssOutput,
+  parseWindowsTasklistRss,
+  readProcessRssBytes,
+} from './process-memory'
 import { TrafficTracker } from './traffic'
 import { requestViaTunnel } from './probe'
 import {
@@ -776,6 +782,12 @@ function startTestSocks5Server(
 
 // ---------- requestViaTunnel 对 HTTP/HTTPS 与 SOCKS5 隧道的端到端解码 ----------
 async function runAsyncChecks() {
+  const selfRss = await readProcessRssBytes(process.pid)
+  assert.ok(typeof selfRss === 'number' && selfRss > 1_000_000, `expected selfRss > 1MB, got ${selfRss}`)
+  assert.strictEqual(await readProcessRssBytes(null), null)
+  assert.strictEqual(await readProcessRssBytes(0), null)
+  assert.strictEqual(await readProcessRssBytes(-1), null)
+
   const upstream = http.createServer((_req, res) => {
     res.writeHead(200, {
       'Content-Type': 'application/json',
@@ -922,7 +934,7 @@ async function runAsyncChecks() {
 {
   const tracker = new TrafficTracker()
 
-  // 1. 首次采样：累计值正确、速率必须为 0，且记录协议数/内存/第 1 条历史
+  // 1. 首次采样：累计值正确、速率必须为 0，且记录协议数/内存/第 1 条历史与通道历史
   const s1 = tracker.update(10_000, {
     uploadTotal: 1024,
     downloadTotal: 2048,
@@ -950,15 +962,29 @@ async function runAsyncChecks() {
   assert.strictEqual(s1.tcpConnections, 1)
   assert.strictEqual(s1.udpConnections, 1)
   assert.strictEqual(s1.history.length, 1)
+  assert.strictEqual(s1.channelHistory.length, 1)
+  assert.deepStrictEqual(s1.channelHistory[0].get('gateway:u1'), {
+    uploadSpeed: 0,
+    downloadSpeed: 0,
+    connections: 2,
+  })
+  assert.strictEqual(s1.channelHistory[0].get('gateway:u2'), undefined)
   assert.deepStrictEqual(s1.channels.get('gateway:u1'), {
     connections: 2,
+    tcpConnections: 1,
+    udpConnections: 1,
     upload: 1024,
     download: 2048,
     uploadSpeed: 0,
     downloadSpeed: 0,
+    peakUploadSpeed: 0,
+    peakUploadAt: null,
+    peakDownloadSpeed: 0,
+    peakDownloadAt: null,
   })
 
-  // 2. 正常增量采样（+3000ms）：累计递增，速率为 Δbytes / 3s，峰值同步更新
+  // 2. 正常增量采样（+3000ms）：累计递增，速率为 Δbytes / 3s，峰值与通道历史同步更新
+  const t2Iso = new Date(13_000).toISOString()
   const s2 = tracker.update(13_000, {
     uploadTotal: 4096,
     downloadTotal: 8192,
@@ -974,12 +1000,24 @@ async function runAsyncChecks() {
   assert.strictEqual(s2.peakUploadSpeed, 1024)
   assert.strictEqual(s2.peakDownloadSpeed, 2048)
   assert.strictEqual(s2.history.length, 2)
+  assert.strictEqual(s2.channelHistory.length, 2)
+  assert.deepStrictEqual(s2.channelHistory[1].get('gateway:u1'), {
+    uploadSpeed: 1024,
+    downloadSpeed: 2048,
+    connections: 1,
+  })
   assert.deepStrictEqual(s2.channels.get('gateway:u1'), {
     connections: 1,
+    tcpConnections: 1,
+    udpConnections: 0,
     upload: 4096,
     download: 8192,
     uploadSpeed: 1024,
     downloadSpeed: 2048,
+    peakUploadSpeed: 1024,
+    peakUploadAt: t2Iso,
+    peakDownloadSpeed: 2048,
+    peakDownloadAt: t2Iso,
   })
 
   // 3. 短时间重复轮询（+200ms < 1000ms）：累计即时更新，速率保持上次有效值，不追加重复历史点
@@ -995,58 +1033,115 @@ async function runAsyncChecks() {
   assert.strictEqual(s3.uploadSpeed, 1024)
   assert.strictEqual(s3.downloadSpeed, 2048)
   assert.strictEqual(s3.history.length, 2)
+  assert.strictEqual(s3.channelHistory.length, 2)
   assert.strictEqual(s3.channels.get('gateway:u1')?.upload, 5096)
   assert.strictEqual(s3.channels.get('gateway:u1')?.uploadSpeed, 1024)
 
-  // 4. 活跃连接关闭后：累计流量保持不回落，速率回落后峰值仍保留
+  // 4. 活跃连接关闭后与多通道并发：累计流量保持不回落，关闭当轮有速率仍入通道历史，多通道独立统计协议/速率/峰值
+  const t4Iso = new Date(16_000).toISOString()
   const s4 = tracker.update(16_000, {
-    uploadTotal: 5096,
-    downloadTotal: 9192,
-    connections: [],
+    uploadTotal: 5696,
+    downloadTotal: 10_692,
+    connections: [
+      { id: 'c3', upload: 600, download: 1500, metadata: { network: 'udp', inboundName: 'gateway', inboundUser: 'u2' } },
+    ],
   })
-  assert.strictEqual(s4.uploadTotal, 5096)
-  assert.strictEqual(s4.downloadTotal, 9192)
-  assert.strictEqual(s4.uploadSpeed, 333)
-  assert.strictEqual(s4.downloadSpeed, 333)
+  assert.strictEqual(s4.uploadTotal, 5696)
+  assert.strictEqual(s4.downloadTotal, 10_692)
+  assert.strictEqual(s4.uploadSpeed, 533)
+  assert.strictEqual(s4.downloadSpeed, 833)
   assert.strictEqual(s4.peakUploadSpeed, 1024)
   assert.strictEqual(s4.peakDownloadSpeed, 2048)
+  assert.strictEqual(s4.history.length, 3)
+  assert.strictEqual(s4.channelHistory.length, 3)
+  assert.deepStrictEqual(s4.channelHistory[2].get('gateway:u1'), {
+    uploadSpeed: 333,
+    downloadSpeed: 333,
+    connections: 0,
+  })
+  assert.deepStrictEqual(s4.channelHistory[2].get('gateway:u2'), {
+    uploadSpeed: 200,
+    downloadSpeed: 500,
+    connections: 1,
+  })
   assert.deepStrictEqual(s4.channels.get('gateway:u1'), {
     connections: 0,
+    tcpConnections: 0,
+    udpConnections: 0,
     upload: 5096,
     download: 9192,
     uploadSpeed: 333,
     downloadSpeed: 333,
+    peakUploadSpeed: 1024,
+    peakUploadAt: t2Iso,
+    peakDownloadSpeed: 2048,
+    peakDownloadAt: t2Iso,
+  })
+  assert.deepStrictEqual(s4.channels.get('gateway:u2'), {
+    connections: 1,
+    tcpConnections: 0,
+    udpConnections: 1,
+    upload: 600,
+    download: 1500,
+    uploadSpeed: 200,
+    downloadSpeed: 500,
+    peakUploadSpeed: 200,
+    peakUploadAt: t4Iso,
+    peakDownloadSpeed: 500,
+    peakDownloadAt: t4Iso,
   })
 
   const s4Idle = tracker.update(19_000, {
-    uploadTotal: 5096,
-    downloadTotal: 9192,
+    uploadTotal: 5696,
+    downloadTotal: 10_692,
     connections: [],
   })
-  assert.strictEqual(s4Idle.uploadTotal, 5096)
-  assert.strictEqual(s4Idle.downloadTotal, 9192)
+  assert.strictEqual(s4Idle.uploadTotal, 5696)
+  assert.strictEqual(s4Idle.downloadTotal, 10_692)
   assert.strictEqual(s4Idle.uploadSpeed, 0)
   assert.strictEqual(s4Idle.downloadSpeed, 0)
   assert.strictEqual(s4Idle.peakUploadSpeed, 1024)
   assert.strictEqual(s4Idle.peakDownloadSpeed, 2048)
+  assert.strictEqual(s4Idle.channelHistory[3].get('gateway:u1'), undefined)
+  assert.strictEqual(s4Idle.channelHistory[3].get('gateway:u2'), undefined)
   assert.deepStrictEqual(s4Idle.channels.get('gateway:u1'), {
     connections: 0,
+    tcpConnections: 0,
+    udpConnections: 0,
     upload: 5096,
     download: 9192,
     uploadSpeed: 0,
     downloadSpeed: 0,
+    peakUploadSpeed: 1024,
+    peakUploadAt: t2Iso,
+    peakDownloadSpeed: 2048,
+    peakDownloadAt: t2Iso,
+  })
+  assert.deepStrictEqual(s4Idle.channels.get('gateway:u2'), {
+    connections: 0,
+    tcpConnections: 0,
+    udpConnections: 0,
+    upload: 600,
+    download: 1500,
+    uploadSpeed: 0,
+    downloadSpeed: 0,
+    peakUploadSpeed: 200,
+    peakUploadAt: t4Iso,
+    peakDownloadSpeed: 500,
+    peakDownloadAt: t4Iso,
   })
 
-  // 5. 环形历史点上限验证（> 60 次采样保持最多 60 条）
+  // 5. 环形历史点上限验证（> 60 次采样保持最多 60 条，channelHistory 与 history 对齐）
   let lastSnap = s4Idle
   for (let i = 1; i <= 70; i += 1) {
     lastSnap = tracker.update(19_000 + i * 3_000, {
-      uploadTotal: 5096,
-      downloadTotal: 9192,
+      uploadTotal: 5696,
+      downloadTotal: 10_692,
       connections: [],
     })
   }
   assert.strictEqual(lastSnap.history.length, 60)
+  assert.strictEqual(lastSnap.channelHistory.length, 60)
 
   // 6. reset() 后计数、速率、峰值与历史全部清零
   tracker.reset()
@@ -1063,7 +1158,35 @@ async function runAsyncChecks() {
   assert.strictEqual(s5.peakDownloadSpeed, 0)
   assert.strictEqual(s5.peakUploadAt, null)
   assert.strictEqual(s5.history.length, 1)
+  assert.strictEqual(s5.channelHistory.length, 1)
   assert.strictEqual(s5.channels.get('gateway:u1'), undefined)
+  assert.strictEqual(s5.channels.get('gateway:u2'), undefined)
+}
+
+// ---------- process-memory 各平台 RSS 输出解析 ----------
+{
+  const procStatusSample = [
+    'Name:\tmihomo',
+    'State:\tS (sleeping)',
+    'Pid:\t172',
+    'VmSize:\t  123456 kB',
+    'VmRSS:\t   24576 kB',
+    'Threads:\t8',
+  ].join('\n')
+  assert.strictEqual(parseProcStatusVmRss(procStatusSample), 24576 * 1024)
+  assert.strictEqual(parseProcStatusVmRss('Name:\tmihomo\nVmRSS:\t0 kB\n'), null)
+  assert.strictEqual(parseProcStatusVmRss('Name:\tmihomo\nThreads:\t4\n'), null)
+
+  assert.strictEqual(parsePsRssOutput('  18432 \n'), 18432 * 1024)
+  assert.strictEqual(parsePsRssOutput('0\n'), null)
+  assert.strictEqual(parsePsRssOutput('invalid'), null)
+  assert.strictEqual(parsePsRssOutput(''), null)
+
+  assert.strictEqual(
+    parseWindowsTasklistRss('"mihomo.exe","172","Console","1","28,412 K"\r\n'),
+    28412 * 1024
+  )
+  assert.strictEqual(parseWindowsTasklistRss('INFO: No tasks are running which match the specified criteria.\r\n'), null)
 }
 
 runAsyncChecks()

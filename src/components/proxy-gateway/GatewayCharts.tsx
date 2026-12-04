@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useState, type MouseEvent } from "react"
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react"
 import { cn } from "@/lib/utils"
 
 /**
@@ -56,10 +56,43 @@ export function AreaTrendChart({
   emptyText = "正在收集采样点（每 3 秒采集一次）…",
 }: AreaTrendChartProps) {
   const uid = useId().replace(/:/g, "")
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [containerWidth, setContainerWidth] = useState(640)
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
 
   const count = timestamps.length
-  if (count < 2) {
+  const hasData = count >= 2
+
+  useEffect(() => {
+    if (!hasData) return
+    const el = containerRef.current
+    if (!el) return
+
+    const updateWidth = (rawWidth: number) => {
+      if (rawWidth <= 0) return
+      const next = Math.max(240, Math.round(rawWidth))
+      setContainerWidth((prev) => (prev === next ? prev : next))
+    }
+
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver((entries) => {
+        const measured = entries[0]?.contentRect.width ?? el.clientWidth
+        updateWidth(measured)
+      })
+      observer.observe(el)
+      return () => observer.disconnect()
+    }
+
+    const rafId = window.requestAnimationFrame(() => updateWidth(el.clientWidth))
+    const handleResize = () => updateWidth(el.clientWidth)
+    window.addEventListener("resize", handleResize)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      window.removeEventListener("resize", handleResize)
+    }
+  }, [hasData])
+
+  if (!hasData) {
     return (
       <div
         className="flex items-center justify-center rounded-md border border-dashed border-border/70 bg-muted/15 text-[12px] text-muted-foreground"
@@ -70,14 +103,14 @@ export function AreaTrendChart({
     )
   }
 
-  const vbW = 640
+  const vbW = containerWidth
   const vbH = height
   const padLeft = 58
   const padRight = 14
   const padTop = 12
   const padBottom = 22
-  const plotW = vbW - padLeft - padRight
-  const plotH = vbH - padTop - padBottom
+  const plotW = Math.max(1, vbW - padLeft - padRight)
+  const plotH = Math.max(1, vbH - padTop - padBottom)
 
   const allValues = secondary ? [...primary.values, ...secondary.values] : primary.values
   const rawMax = allValues.reduce((m, v) => (Number.isFinite(v) && v > m ? v : m), 0)
@@ -109,9 +142,38 @@ export function AreaTrendChart({
   const labelIndices = count >= 3 ? [0, midIdx, count - 1] : [0, count - 1]
 
   const handleMouseMove = (event: MouseEvent<SVGSVGElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const svgX = ((event.clientX - rect.left) / rect.width) * vbW
+    const svg = event.currentTarget
+    let svgX: number | null = null
+
+    const ctm = typeof svg.getScreenCTM === "function" ? svg.getScreenCTM() : null
+    if (ctm && typeof svg.createSVGPoint === "function") {
+      try {
+        const pt = svg.createSVGPoint()
+        pt.x = event.clientX
+        pt.y = event.clientY
+        const transformed = pt.matrixTransform(ctm.inverse())
+        if (Number.isFinite(transformed.x)) {
+          svgX = transformed.x
+        }
+      } catch {
+        svgX = null
+      }
+    }
+
+    if (svgX === null) {
+      const rect = svg.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const scale = Math.min(rect.width / vbW, rect.height / vbH)
+      if (scale <= 0) return
+      const offsetX = (rect.width - vbW * scale) / 2
+      svgX = (event.clientX - rect.left - offsetX) / scale
+    }
+
+    if (svgX < padLeft - 10 || svgX > vbW - padRight + 10) {
+      setHoverIndex(null)
+      return
+    }
+
     const ratio = (svgX - padLeft) / plotW
     const idx = Math.max(0, Math.min(count - 1, Math.round(ratio * (count - 1))))
     setHoverIndex(idx)
@@ -124,7 +186,7 @@ export function AreaTrendChart({
   const activeTime = activeIdx !== null ? formatShortTime(timestamps[activeIdx]) : ""
 
   return (
-    <div className="relative select-none">
+    <div ref={containerRef} className="relative select-none">
       <svg
         viewBox={`0 0 ${vbW} ${vbH}`}
         className="block w-full overflow-visible"
@@ -399,12 +461,16 @@ export interface HorizontalBarListProps {
   items: BarItem[]
   max?: number
   emptyText?: string
+  activeKey?: string | null
+  onSelect?: (key: string) => void
 }
 
 export function HorizontalBarList({
   items,
   max,
   emptyText = "暂无统计数据",
+  activeKey,
+  onSelect,
 }: HorizontalBarListProps) {
   if (items.length === 0) {
     return (
@@ -418,14 +484,16 @@ export function HorizontalBarList({
     max && max > 0
       ? max
       : items.reduce((m, item) => (item.value > m ? item.value : m), 0) || 1
+  const hasActive = Boolean(activeKey)
 
   return (
-    <div className="space-y-2.5">
+    <div className={onSelect ? "space-y-1.5" : "space-y-2.5"}>
       {items.map((item) => {
         const rawPct = (Math.max(0, item.value) / maxVal) * 100
         const widthPct = item.value > 0 ? Math.min(100, Math.max(3, rawPct)) : 0
-        return (
-          <div key={item.key} className="space-y-1">
+        const isActive = activeKey === item.key
+        const inner = (
+          <>
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate font-medium text-foreground" title={item.label}>
@@ -450,6 +518,29 @@ export function HorizontalBarList({
                 }}
               />
             </div>
+          </>
+        )
+
+        if (onSelect) {
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => onSelect(item.key)}
+              className={cn(
+                "-mx-2 block w-[calc(100%+1rem)] space-y-1 rounded-md px-2 py-1.5 text-left transition-all hover:bg-muted/60",
+                isActive && "bg-primary/10 ring-1 ring-primary/35 hover:bg-primary/15",
+                hasActive && !isActive && "opacity-60 hover:opacity-100"
+              )}
+            >
+              {inner}
+            </button>
+          )
+        }
+
+        return (
+          <div key={item.key} className="space-y-1">
+            {inner}
           </div>
         )
       })}
