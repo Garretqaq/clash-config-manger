@@ -1348,6 +1348,7 @@ function ProxyGatewayContent() {
         open={dialog.open}
         onOpenChange={(open) => setDialog((prev) => ({ ...prev, open }))}
         channel={dialog.channel}
+        runtime={runtime}
         prefillNodeIds={dialog.prefillNodeIds}
         prefillGroupIds={dialog.prefillGroupIds}
         onSaved={() => {

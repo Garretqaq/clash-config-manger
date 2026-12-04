@@ -15,6 +15,7 @@ import {
   MoreHorizontal,
   Pencil,
   PlugZap,
+  Power,
   RefreshCw,
   Trash2,
   Unplug,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import {
   Card,
   CardContent,
@@ -409,9 +411,11 @@ export function ProxyChannelCard({
   const [showPassword, setShowPassword] = useState(false)
   const [cachedPassword, setCachedPassword] = useState<string | null>(null)
   const [loadingPassword, setLoadingPassword] = useState(false)
+  const [optimisticEnabled, setOptimisticEnabled] = useState<boolean | null>(null)
   const [copiedFlags, setCopiedFlags] = useState<Partial<Record<CopyKey, boolean>>>({})
   const copiedTimersRef = useRef<Partial<Record<CopyKey, ReturnType<typeof setTimeout>>>>({})
 
+  const effectiveEnabled = optimisticEnabled ?? channel.enabled
   const copiedAddress = Boolean(copiedFlags.address)
   const copiedUsername = Boolean(copiedFlags.username)
   const copiedPassword = Boolean(copiedFlags.password)
@@ -420,6 +424,10 @@ export function ProxyChannelCard({
   useEffect(() => {
     setPreferLocal(false)
   }, [status])
+
+  useEffect(() => {
+    setOptimisticEnabled(null)
+  }, [channel.id, channel.enabled])
 
   useEffect(() => {
     setCachedPassword(null)
@@ -805,6 +813,28 @@ export function ProxyChannelCard({
     }
   }
 
+  const handleToggleEnabled = async (nextEnabled: boolean) => {
+    if (busy !== null || nextEnabled === effectiveEnabled) return
+    setOptimisticEnabled(nextEnabled)
+    const result = await runAction(
+      "toggle",
+      () =>
+        fetch(`/api/proxy-gateway/channels/${channel.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: nextEnabled }),
+        }),
+      {
+        successToast: nextEnabled
+          ? `已启用通道「${channel.name}」`
+          : `已停用通道「${channel.name}」`,
+      }
+    )
+    if (!result.ok) {
+      setOptimisticEnabled(null)
+    }
+  }
+
   const scheme = resolveScheme(channel, gateway)
   const endpoint =
     channel.accessMode === "gateway"
@@ -856,12 +886,7 @@ export function ProxyChannelCard({
   const visibleTestedNodes = showAllLatencies ? testedNodes : testedNodes.slice(0, 6)
 
   return (
-    <Card
-      className={cn(
-        "flex h-full flex-col overflow-hidden transition-colors hover:border-foreground/15",
-        !channel.enabled && "opacity-85"
-      )}
-    >
+    <Card className="flex h-full flex-col overflow-hidden transition-colors hover:border-foreground/15">
       <CardHeader className="p-3.5 pb-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
@@ -869,7 +894,7 @@ export function ProxyChannelCard({
               <CardTitle className="truncate text-[13.5px] font-semibold leading-5">
                 {channel.name}
               </CardTitle>
-              {!channel.enabled ? (
+              {!effectiveEnabled ? (
                 <Badge variant="secondary" className="shrink-0">
                   已停用
                 </Badge>
@@ -909,6 +934,23 @@ export function ProxyChannelCard({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex items-center">
+                  <Switch
+                    size="sm"
+                    checked={effectiveEnabled}
+                    disabled={busy !== null}
+                    onCheckedChange={(checked) => void handleToggleEnabled(checked)}
+                    aria-label={effectiveEnabled ? "停用通道" : "启用通道"}
+                  />
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                {effectiveEnabled ? "点击停用通道" : "点击启用通道"}
+              </TooltipContent>
+            </Tooltip>
+            <span className="mx-1 h-3.5 w-px bg-border/70" aria-hidden="true" />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -954,6 +996,13 @@ export function ProxyChannelCard({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={busy !== null}
+                  onSelect={() => void handleToggleEnabled(!effectiveEnabled)}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {effectiveEnabled ? "停用通道" : "启用通道"}
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => onEdit(channel)}>
                   <Pencil className="h-3.5 w-3.5" />
                   编辑通道
@@ -989,7 +1038,12 @@ export function ProxyChannelCard({
         </div>
       </CardHeader>
 
-      <CardContent className="flex flex-1 flex-col gap-2.5 px-3.5 pb-3 pt-0">
+      <CardContent
+        className={cn(
+          "flex flex-1 flex-col gap-2.5 px-3.5 pb-3 pt-0 transition-opacity",
+          !effectiveEnabled && "opacity-75"
+        )}
+      >
         {channelStatus?.lastError && (
           <p className="rounded-md bg-destructive-soft px-2.5 py-1.5 text-[11px] text-destructive">
             {channelStatus.lastError}
@@ -1262,7 +1316,12 @@ export function ProxyChannelCard({
         />
       </CardContent>
 
-      <CardFooter className="mt-auto flex flex-wrap items-center gap-1 border-t border-border/70 bg-muted/20 px-3 py-2">
+      <CardFooter
+        className={cn(
+          "mt-auto flex flex-wrap items-center gap-1 border-t border-border/70 bg-muted/20 px-3 py-2 transition-opacity",
+          !effectiveEnabled && "opacity-75"
+        )}
+      >
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

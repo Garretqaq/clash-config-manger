@@ -104,6 +104,63 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
   return NextResponse.json({ channel: serializeProxyChannel(row) })
 }
 
+export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
+  const auth = await requireAuth(request)
+  if ('response' in auth) return auth.response
+
+  const existing = await prisma.proxyChannel.findUnique({ where: { id: params.id } })
+  if (!existing) {
+    return NextResponse.json({ error: '代理通道不存在' }, { status: 404 })
+  }
+
+  let raw: unknown
+  try {
+    raw = await request.json()
+  } catch {
+    return NextResponse.json({ error: '请求体不是合法 JSON' }, { status: 400 })
+  }
+
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    typeof (raw as Record<string, unknown>).enabled !== 'boolean'
+  ) {
+    return NextResponse.json({ error: '请提供合法的 enabled 布尔值' }, { status: 400 })
+  }
+
+  const enabled = (raw as { enabled: boolean }).enabled
+
+  if (enabled) {
+    const [gateway, rows] = await Promise.all([getGatewaySettings(), listChannels()])
+    const conflicts = findPortConflicts(
+      gateway,
+      rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        enabled: row.id === params.id ? true : row.enabled,
+        accessMode: row.accessMode,
+        listenPort: row.listenPort,
+      })),
+      webPort()
+    )
+    if (conflicts.length > 0) {
+      return NextResponse.json({ error: conflicts[0], conflicts }, { status: 409 })
+    }
+  }
+
+  const row = await prisma.proxyChannel.update({
+    where: { id: params.id },
+    data: { enabled },
+  })
+
+  await reconcileProxyRuntime().catch((error) => {
+    console.error('切换代理通道启用状态后重载代理运行时失败:', error)
+  })
+
+  return NextResponse.json({ channel: serializeProxyChannel(row) })
+}
+
 export async function DELETE(request: NextRequest, { params }: { params: { id: string } }) {
   const auth = await requireAuth(request)
   if ('response' in auth) return auth.response
