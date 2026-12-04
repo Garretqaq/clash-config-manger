@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   Loader2,
+  Play,
   Plus,
   Power,
   RefreshCw,
@@ -19,18 +20,25 @@ import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent } from "@/components/ui/card"
-import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { EmptyState, PageLoading } from "@/components/ui/states"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import { copyToClipboard } from "@/lib/utils"
 import { ProxyChannelCard } from "@/components/proxy-gateway/ProxyChannelCard"
 import { ProxyChannelDialog } from "@/components/proxy-gateway/ProxyChannelDialog"
-import type {
-  ProxyChannel,
-  ProxyChannelProtocol,
-  ProxyGatewaySettings,
-  ProxyRuntimeStatus,
+import {
+  PROXY_CHANNEL_PROTOCOL_LABELS,
+  type ProxyChannel,
+  type ProxyChannelProtocol,
+  type ProxyGatewaySettings,
+  type ProxyRuntimeStatus,
 } from "@/lib/types"
 
 const DEFAULT_SETTINGS: ProxyGatewaySettings = {
@@ -38,6 +46,20 @@ const DEFAULT_SETTINGS: ProxyGatewaySettings = {
   listenAddress: "127.0.0.1",
   listenPort: 10808,
   protocol: "mixed",
+}
+
+interface GatewayDraft {
+  listenAddress: string
+  listenPort: string
+  protocol: ProxyChannelProtocol
+}
+
+function toDraft(settings: ProxyGatewaySettings): GatewayDraft {
+  return {
+    listenAddress: settings.listenAddress,
+    listenPort: String(settings.listenPort),
+    protocol: settings.protocol,
+  }
 }
 
 interface RuntimeLogLine {
@@ -57,7 +79,7 @@ function ProxyGatewayContent() {
   const searchParams = useSearchParams()
   const [channels, setChannels] = useState<ProxyChannel[]>([])
   const [settings, setSettings] = useState<ProxyGatewaySettings>(DEFAULT_SETTINGS)
-  const [settingsDraft, setSettingsDraft] = useState<ProxyGatewaySettings>(DEFAULT_SETTINGS)
+  const [draft, setDraft] = useState<GatewayDraft>(() => toDraft(DEFAULT_SETTINGS))
   const [runtime, setRuntime] = useState<ProxyRuntimeStatus | null>(null)
   const [logs, setLogs] = useState<RuntimeLogLine[]>([])
   const [loading, setLoading] = useState(true)
@@ -100,7 +122,7 @@ function ProxyGatewayContent() {
       const data = (await settingsRes.json()) as { settings?: ProxyGatewaySettings }
       if (data.settings) {
         setSettings(data.settings)
-        setSettingsDraft(data.settings)
+        setDraft(toDraft(data.settings))
       }
     }
     setLoading(false)
@@ -132,31 +154,67 @@ function ProxyGatewayContent() {
     })
   }, [loading, searchParams])
 
-  const saveSettings = async () => {
+  const parseDraft = (): Omit<ProxyGatewaySettings, "enabled"> | null => {
+    const listenAddress = draft.listenAddress.trim()
+    if (!listenAddress || /[\s/]/.test(listenAddress)) {
+      showToast({
+        title: "监听地址无效",
+        description: "监听地址不能为空，且不能包含空白或斜杠",
+        variant: "destructive",
+      })
+      return null
+    }
+    const portText = draft.listenPort.trim()
+    const listenPort = /^\d+$/.test(portText) ? Number(portText) : NaN
+    if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) {
+      showToast({
+        title: "网关端口无效",
+        description: "网关端口必须为 1-65535 的整数",
+        variant: "destructive",
+      })
+      return null
+    }
+    return { listenAddress, listenPort, protocol: draft.protocol }
+  }
+
+  const commitSettings = async (
+    next: ProxyGatewaySettings,
+    successTitle: string,
+    syncDraft = true
+  ) => {
     setSavingSettings(true)
     try {
       const res = await fetch("/api/proxy-gateway/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(settingsDraft),
+        body: JSON.stringify(next),
       })
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: unknown }
         showToast({
-          title: "保存失败",
+          title: "操作失败",
           description: typeof data.error === "string" ? data.error : undefined,
           variant: "destructive",
         })
         return
       }
-      setSettings(settingsDraft)
-      showToast({ title: "网关设置已保存", variant: "success" })
-      void loadRuntime()
+      const data = (await res.json().catch(() => ({}))) as { settings?: ProxyGatewaySettings }
+      const saved = data.settings ?? next
+      setSettings(saved)
+      if (syncDraft) setDraft(toDraft(saved))
+      await loadRuntime()
+      showToast({ title: successTitle, variant: "success" })
     } catch {
-      showToast({ title: "保存失败", description: "网络错误", variant: "destructive" })
+      showToast({ title: "操作失败", description: "网络错误", variant: "destructive" })
     } finally {
       setSavingSettings(false)
     }
+  }
+
+  const handleSaveDraft = (enabled: boolean, successTitle: string) => {
+    const parsed = parseDraft()
+    if (!parsed) return
+    void commitSettings({ ...parsed, enabled }, successTitle, true)
   }
 
   const runRuntimeAction = async (action: string) => {
@@ -209,6 +267,14 @@ function ProxyGatewayContent() {
 
   const scheme = settings.protocol === "http" ? "http" : "socks5"
   const gatewayUrl = `${scheme}://${settings.listenAddress}:${settings.listenPort}`
+  const isDirty =
+    draft.listenAddress.trim() !== settings.listenAddress ||
+    draft.listenPort.trim() !== String(settings.listenPort) ||
+    draft.protocol !== settings.protocol
+  const hasEnabledGatewayChannel = channels.some(
+    (item) => item.enabled && item.accessMode === "gateway"
+  )
+  const busy = savingSettings || actionBusy !== null
   const statusByChannel = new Map(
     (runtime?.channels ?? []).map((item) => [item.channelId, item])
   )
@@ -225,7 +291,7 @@ function ProxyGatewayContent() {
         <Button
           variant="outline"
           size="sm"
-          disabled={actionBusy !== null}
+          disabled={busy}
           onClick={() => runRuntimeAction("reload")}
         >
           <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
@@ -234,7 +300,7 @@ function ProxyGatewayContent() {
         <Button
           variant="outline"
           size="sm"
-          disabled={actionBusy !== null}
+          disabled={busy}
           onClick={() => runRuntimeAction("restart")}
         >
           <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
@@ -253,10 +319,19 @@ function ProxyGatewayContent() {
               <p className="text-[13px] font-medium text-foreground">共享网关</p>
               {!runtime?.installed ? (
                 <Badge variant="warning">未安装内核</Badge>
-              ) : runtime?.running ? (
-                <Badge variant="success">内核运行中</Badge>
+              ) : settings.enabled ? (
+                runtime.running ? (
+                  <Badge variant="success">运行中</Badge>
+                ) : hasEnabledGatewayChannel ? (
+                  <Badge variant="warning">未运行</Badge>
+                ) : (
+                  <Badge variant="secondary">已开启 · 待建通道</Badge>
+                )
               ) : (
-                <Badge variant="warning">内核未运行</Badge>
+                <>
+                  <Badge variant="secondary">未启动</Badge>
+                  {runtime.running && <Badge variant="success">独立端口运行中</Badge>}
+                </>
               )}
               {runtime?.version && (
                 <span className="font-mono text-[11px] text-muted-foreground">
@@ -265,14 +340,14 @@ function ProxyGatewayContent() {
               )}
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-[1fr_100px_130px]">
+            <div className="grid gap-2 sm:grid-cols-[1fr_92px_168px]">
               <div className="space-y-1">
                 <Label className="text-[11px]">监听地址</Label>
                 <Input
                   className="h-8 font-mono text-[12px]"
-                  value={settingsDraft.listenAddress}
+                  value={draft.listenAddress}
                   onChange={(e) =>
-                    setSettingsDraft((prev) => ({ ...prev, listenAddress: e.target.value }))
+                    setDraft((prev) => ({ ...prev, listenAddress: e.target.value }))
                   }
                 />
               </div>
@@ -280,68 +355,191 @@ function ProxyGatewayContent() {
                 <Label className="text-[11px]">端口</Label>
                 <Input
                   className="h-8 font-mono text-[12px]"
-                  value={String(settingsDraft.listenPort)}
+                  value={draft.listenPort}
                   onChange={(e) =>
-                    setSettingsDraft((prev) => ({
-                      ...prev,
-                      listenPort: Number(e.target.value) || 0,
-                    }))
+                    setDraft((prev) => ({ ...prev, listenPort: e.target.value }))
                   }
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-[11px]">协议</Label>
-                <select
-                  className="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                  value={settingsDraft.protocol}
-                  onChange={(e) =>
-                    setSettingsDraft((prev) => ({
-                      ...prev,
-                      protocol: e.target.value as ProxyChannelProtocol,
-                    }))
+                <Select
+                  value={draft.protocol}
+                  onValueChange={(value) =>
+                    setDraft((prev) => ({ ...prev, protocol: value as ProxyChannelProtocol }))
                   }
                 >
-                  <option value="mixed">Mixed（HTTP + SOCKS5）</option>
-                  <option value="http">HTTP</option>
-                  <option value="socks5">SOCKS5</option>
-                </select>
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(PROXY_CHANNEL_PROTOCOL_LABELS).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-[12px]">
-                <Checkbox
-                  checked={settingsDraft.enabled}
-                  onCheckedChange={(checked) =>
-                    setSettingsDraft((prev) => ({ ...prev, enabled: checked === true }))
-                  }
-                />
-                启用共享网关
-              </label>
-              <Button size="sm" variant="outline" onClick={saveSettings} disabled={savingSettings}>
-                {savingSettings ? "保存中…" : "保存设置"}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={actionBusy !== null}
-                onClick={() => runRuntimeAction("stop")}
-              >
-                <Square className="mr-1.5 h-3.5 w-3.5" />
-                停止内核
-              </Button>
-              {!runtime?.installed && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={actionBusy !== null}
-                  onClick={() => runRuntimeAction("download-binary")}
-                >
-                  <Download className="mr-1.5 h-3.5 w-3.5" />
-                  下载 Mihomo
-                </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!runtime?.installed ? (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => runRuntimeAction("download-binary")}
+                  >
+                    {actionBusy === "download-binary" ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {actionBusy === "download-binary" ? "下载中…" : "下载 Mihomo"}
+                  </Button>
+                  {isDirty && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => handleSaveDraft(settings.enabled, "网关设置已保存")}
+                    >
+                      保存设置
+                    </Button>
+                  )}
+                </>
+              ) : !settings.enabled ? (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() =>
+                      handleSaveDraft(
+                        true,
+                        hasEnabledGatewayChannel ? "共享网关已启动" : "共享网关已开启"
+                      )
+                    }
+                  >
+                    {savingSettings ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    启动共享网关
+                  </Button>
+                  {isDirty && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => handleSaveDraft(false, "网关设置已保存")}
+                    >
+                      仅保存设置
+                    </Button>
+                  )}
+                  {runtime.running && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => runRuntimeAction("stop")}
+                    >
+                      <Square className="mr-1.5 h-3.5 w-3.5" />
+                      停止内核
+                    </Button>
+                  )}
+                </>
+              ) : runtime.running ? (
+                <>
+                  {isDirty && (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => handleSaveDraft(true, "设置已保存并应用")}
+                      >
+                        保存并应用
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setDraft(toDraft(settings))}
+                      >
+                        取消
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      commitSettings({ ...settings, enabled: false }, "共享网关已停止", false)
+                    }
+                  >
+                    <Square className="mr-1.5 h-3.5 w-3.5" />
+                    停止共享网关
+                  </Button>
+                </>
+              ) : hasEnabledGatewayChannel ? (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      if (isDirty) {
+                        handleSaveDraft(true, "共享网关已启动")
+                      } else {
+                        void runRuntimeAction("reload")
+                      }
+                    }}
+                  >
+                    <Play className="mr-1.5 h-3.5 w-3.5" />
+                    启动内核
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      commitSettings({ ...settings, enabled: false }, "共享网关已关闭", false)
+                    }
+                  >
+                    关闭共享网关
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {isDirty && (
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => handleSaveDraft(true, "网关设置已保存")}
+                    >
+                      保存设置
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      commitSettings({ ...settings, enabled: false }, "共享网关已关闭", false)
+                    }
+                  >
+                    关闭共享网关
+                  </Button>
+                </>
               )}
             </div>
+
+            {settings.enabled && !runtime?.running && !hasEnabledGatewayChannel && (
+              <p className="text-[11px] text-muted-foreground">
+                共享网关已开启，新建并启用一个共享网关通道后将自动启动内核。
+              </p>
+            )}
 
             <p className="flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
               {gatewayUrl}
