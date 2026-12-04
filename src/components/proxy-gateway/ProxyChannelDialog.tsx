@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Plus, Trash2 } from "lucide-react"
+import { Eye, EyeOff, Loader2, Plus, Trash2 } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -327,6 +327,10 @@ export function ProxyChannelDialog({
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [saving, setSaving] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
+  const [loadedSavedPassword, setLoadedSavedPassword] = useState<string | null>(null)
+  const [loadingPassword, setLoadingPassword] = useState(false)
+  const [passwordModified, setPasswordModified] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -339,6 +343,10 @@ export function ProxyChannelDialog({
             groupIds: prefillGroupIds ?? [],
           }
     )
+    setShowPassword(false)
+    setLoadedSavedPassword(null)
+    setLoadingPassword(false)
+    setPasswordModified(false)
   }, [open, channel, prefillNodeIds, prefillGroupIds])
 
   useEffect(() => {
@@ -398,6 +406,42 @@ export function ProxyChannelDialog({
       hops: prev.hops.map((hop, i) => (i === index ? { ...hop, ...patch } : hop)),
     }))
   }
+
+  const handleTogglePassword = async () => {
+    if (showPassword) {
+      setShowPassword(false)
+      return
+    }
+    if (channel?.hasPassword && !passwordModified && loadedSavedPassword === null) {
+      if (loadingPassword) return
+      setLoadingPassword(true)
+      try {
+        const res = await fetch(`/api/proxy-gateway/channels/${channel.id}/password`)
+        if (!res.ok) {
+          showToast({
+            title: "获取密码失败",
+            description: await readErrorMessage(res, "请稍后重试"),
+            variant: "destructive",
+          })
+          return
+        }
+        const data = (await res.json()) as { password?: unknown }
+        setLoadedSavedPassword(typeof data.password === "string" ? data.password : "")
+      } catch {
+        showToast({ title: "获取密码失败", description: "网络错误", variant: "destructive" })
+        return
+      } finally {
+        setLoadingPassword(false)
+      }
+    }
+    setShowPassword(true)
+  }
+
+  const passwordDisplayValue = passwordModified
+    ? form.password
+    : showPassword && loadedSavedPassword !== null
+      ? loadedSavedPassword
+      : form.password
 
   const handleSave = async () => {
     if (!form.name.trim()) {
@@ -496,13 +540,33 @@ export function ProxyChannelDialog({
             </div>
             <div className="space-y-1.5">
               <Label className="text-[12px]">代理密码</Label>
-              <Input
-                type="password"
-                className="h-8 text-[12px]"
-                value={form.password}
-                onChange={(e) => update("password", e.target.value)}
-                placeholder={channel?.hasPassword ? "已保存，留空不修改" : "密码"}
-              />
+              <div className="relative">
+                <Input
+                  type={showPassword ? "text" : "password"}
+                  className="h-8 pr-8 font-mono text-[12px]"
+                  value={passwordDisplayValue}
+                  onChange={(e) => {
+                    setPasswordModified(true)
+                    update("password", e.target.value)
+                  }}
+                  placeholder={channel?.hasPassword ? "已保存，留空不修改" : "密码"}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePassword()}
+                  disabled={loadingPassword}
+                  aria-label={showPassword ? "隐藏代理密码" : "查看代理密码"}
+                  className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  {loadingPassword ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : showPassword ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
 

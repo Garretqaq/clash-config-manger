@@ -762,7 +762,7 @@ function ProxyGatewayContent() {
               }
             />
           ) : (
-            <div className="grid gap-4 xl:grid-cols-2">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               {filteredChannels.map((channel) => (
                 <ProxyChannelCard
                   key={channel.id}

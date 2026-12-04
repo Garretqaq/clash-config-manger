@@ -8,6 +8,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   Globe2,
   Loader2,
   MoreHorizontal,
@@ -23,7 +25,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
@@ -42,7 +43,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Separator } from "@/components/ui/separator"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { showToast } from "@/components/ui/toast"
 import { getLatencyTone, getShortErrorLabel } from "@/lib/node-test-utils"
@@ -71,14 +71,25 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 100 || index === 0 ? 0 : 1)} ${units[index]}`
 }
 
-function copyTarget(channel: ProxyChannel, gateway: ProxyGatewaySettings): string {
-  const authPrefix = channel.username ? `${channel.username}@` : ""
-  if (channel.accessMode === "gateway") {
-    const scheme = gateway.protocol === "http" ? "http" : "socks5"
-    return `${scheme}://${authPrefix}${gateway.listenAddress}:${gateway.listenPort}`
-  }
-  const scheme = channel.protocol === "http" ? "http" : "socks5"
-  return `${scheme}://${authPrefix}${channel.listenAddress}:${channel.listenPort}`
+function resolveScheme(channel: ProxyChannel, gateway: ProxyGatewaySettings): "http" | "socks5" {
+  const protocol = channel.accessMode === "gateway" ? gateway.protocol : channel.protocol
+  return protocol === "http" ? "http" : "socks5"
+}
+
+function copyTarget(
+  channel: ProxyChannel,
+  gateway: ProxyGatewaySettings,
+  password?: string
+): string {
+  const scheme = resolveScheme(channel, gateway)
+  const host = channel.accessMode === "gateway" ? gateway.listenAddress : channel.listenAddress
+  const port = channel.accessMode === "gateway" ? gateway.listenPort : channel.listenPort
+  const authPrefix = channel.username
+    ? password
+      ? `${encodeURIComponent(channel.username)}:${encodeURIComponent(password)}@`
+      : `${channel.username}@`
+    : ""
+  return `${scheme}://${authPrefix}${host}:${port ?? "-"}`
 }
 
 interface ProxyChannelCardProps {
@@ -374,6 +385,8 @@ function ChannelDiagnosticPanel({
   )
 }
 
+type CopyKey = "address" | "username" | "password" | "ip"
+
 export function ProxyChannelCard({
   channel,
   status,
@@ -389,13 +402,26 @@ export function ProxyChannelCard({
   const [probeRecord, setProbeRecord] = useState<ProbeRecord | null>(null)
   const [egressRecord, setEgressRecord] = useState<EgressRecord | null>(null)
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null)
-  const [copiedAddress, setCopiedAddress] = useState(false)
-  const [copiedIp, setCopiedIp] = useState(false)
-  const copiedTimersRef = useRef<Partial<Record<"address" | "ip", ReturnType<typeof setTimeout>>>>({})
+  const [showPassword, setShowPassword] = useState(false)
+  const [cachedPassword, setCachedPassword] = useState<string | null>(null)
+  const [loadingPassword, setLoadingPassword] = useState(false)
+  const [copiedFlags, setCopiedFlags] = useState<Partial<Record<CopyKey, boolean>>>({})
+  const copiedTimersRef = useRef<Partial<Record<CopyKey, ReturnType<typeof setTimeout>>>>({})
+
+  const copiedAddress = Boolean(copiedFlags.address)
+  const copiedUsername = Boolean(copiedFlags.username)
+  const copiedPassword = Boolean(copiedFlags.password)
+  const copiedIp = Boolean(copiedFlags.ip)
 
   useEffect(() => {
     setPreferLocal(false)
   }, [status])
+
+  useEffect(() => {
+    setCachedPassword(null)
+    setShowPassword(false)
+    setLoadingPassword(false)
+  }, [channel.id, channel.updatedAt, channel.hasPassword])
 
   useEffect(() => {
     const timers = copiedTimersRef.current
@@ -406,13 +432,13 @@ export function ProxyChannelCard({
     }
   }, [])
 
-  const triggerCopiedFlag = (key: "address" | "ip", setter: (value: boolean) => void) => {
+  const triggerCopiedFlag = (key: CopyKey) => {
     const timers = copiedTimersRef.current
     const prev = timers[key]
     if (prev) clearTimeout(prev)
-    setter(true)
+    setCopiedFlags((current) => ({ ...current, [key]: true }))
     timers[key] = setTimeout(() => {
-      setter(false)
+      setCopiedFlags((current) => ({ ...current, [key]: false }))
       delete timers[key]
     }, 1800)
   }
@@ -455,10 +481,50 @@ export function ProxyChannelCard({
     }
   }
 
+  const ensurePassword = async (): Promise<string | null> => {
+    if (cachedPassword !== null) return cachedPassword
+    if (loadingPassword) return null
+    setLoadingPassword(true)
+    try {
+      const res = await fetch(`/api/proxy-gateway/channels/${channel.id}/password`)
+      if (!res.ok) {
+        let message = "获取密码失败"
+        try {
+          const data = (await res.json()) as { error?: unknown }
+          if (typeof data.error === "string" && data.error) message = data.error
+        } catch {
+          // 忽略
+        }
+        showToast({ title: message, variant: "destructive" })
+        return null
+      }
+      const data = (await res.json()) as { password?: unknown }
+      const pwd = typeof data.password === "string" ? data.password : ""
+      setCachedPassword(pwd)
+      return pwd
+    } catch {
+      showToast({ title: "网络错误，获取密码失败", variant: "destructive" })
+      return null
+    } finally {
+      setLoadingPassword(false)
+    }
+  }
+
+  const handleTogglePassword = async () => {
+    if (showPassword) {
+      setShowPassword(false)
+      return
+    }
+    const pwd = await ensurePassword()
+    if (pwd !== null) {
+      setShowPassword(true)
+    }
+  }
+
   const handleCopyAddress = async () => {
     const ok = await copyToClipboard(copyTarget(channel, gateway))
     if (ok) {
-      triggerCopiedFlag("address", setCopiedAddress)
+      triggerCopiedFlag("address")
     }
     showToast({
       title: ok ? "代理地址已复制" : "复制失败",
@@ -466,10 +532,55 @@ export function ProxyChannelCard({
     })
   }
 
+  const handleCopyUsername = async () => {
+    if (!channel.username) return
+    const ok = await copyToClipboard(channel.username)
+    if (ok) {
+      triggerCopiedFlag("username")
+    }
+    showToast({
+      title: ok ? "账号已复制" : "复制失败",
+      variant: ok ? "success" : "destructive",
+    })
+  }
+
+  const handleCopyPassword = async () => {
+    const pwd = cachedPassword !== null ? cachedPassword : await ensurePassword()
+    if (pwd === null) return
+    const ok = await copyToClipboard(pwd)
+    if (ok) {
+      triggerCopiedFlag("password")
+      showToast({ title: "密码已复制", variant: "success" })
+    } else {
+      // HTTP 环境下异步请求后浏览器可能收回剪贴板权限，自动展开方便再次点击或手动复制
+      setShowPassword(true)
+      showToast({ title: "密码已展开，请再次点击复制" })
+    }
+  }
+
+  const handleCopyAddressWithPassword = async () => {
+    const pwd = channel.hasPassword
+      ? cachedPassword !== null
+        ? cachedPassword
+        : await ensurePassword()
+      : ""
+    if (pwd === null) return
+    const ok = await copyToClipboard(copyTarget(channel, gateway, pwd || undefined))
+    if (ok) {
+      triggerCopiedFlag("address")
+      showToast({ title: "含密码代理地址已复制", variant: "success" })
+    } else if (channel.hasPassword) {
+      setShowPassword(true)
+      showToast({ title: "密码已展开，请再次点击复制" })
+    } else {
+      showToast({ title: "复制失败", variant: "destructive" })
+    }
+  }
+
   const handleCopyIp = async (ip: string) => {
     const ok = await copyToClipboard(ip)
     if (ok) {
-      triggerCopiedFlag("ip", setCopiedIp)
+      triggerCopiedFlag("ip")
     } else {
       showToast({ title: "复制出口 IP 失败", variant: "destructive" })
     }
@@ -690,10 +801,12 @@ export function ProxyChannelCard({
     }
   }
 
+  const scheme = resolveScheme(channel, gateway)
   const endpoint =
     channel.accessMode === "gateway"
       ? `${gateway.listenAddress}:${gateway.listenPort}`
       : `${channel.listenAddress}:${channel.listenPort ?? "-"}`
+  const proxyUrl = `${scheme}://${endpoint}`
   const channelStatus = status
 
   const mergedNodes = useMemo<ProxyChannelNodeStatus[]>(() => {
@@ -739,42 +852,68 @@ export function ProxyChannelCard({
   const visibleTestedNodes = showAllLatencies ? testedNodes : testedNodes.slice(0, 6)
 
   return (
-    <Card>
-      <CardHeader className="p-4 pb-3">
+    <Card
+      className={cn(
+        "flex h-full flex-col overflow-hidden transition-colors hover:border-foreground/15",
+        !channel.enabled && "opacity-85"
+      )}
+    >
+      <CardHeader className="p-3.5 pb-2.5">
         <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <CardTitle className="truncate text-[14px]">{channel.name}</CardTitle>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <CardTitle className="truncate text-[13.5px] font-semibold leading-5">
+                {channel.name}
+              </CardTitle>
               {!channel.enabled ? (
-                <Badge variant="secondary">已停用</Badge>
+                <Badge variant="secondary" className="shrink-0">
+                  已停用
+                </Badge>
               ) : channelStatus?.running ? (
-                <Badge variant="success">运行中</Badge>
+                <Badge variant="success" className="shrink-0">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                  运行中
+                </Badge>
               ) : (
-                <Badge variant="warning">未运行</Badge>
-              )}
-              <Badge variant="mono">
-                {channel.accessMode === "gateway" ? "共享网关" : "独立端口"}
-              </Badge>
-              {channel.accessMode === "standalone" && (
-                <Badge variant="outline">
-                  {PROXY_CHANNEL_PROTOCOL_LABELS[channel.protocol]}
+                <Badge variant="warning" className="shrink-0">
+                  未运行
                 </Badge>
               )}
-              <Badge variant="outline">{PROXY_STRATEGY_LABELS[channel.strategy]}</Badge>
             </div>
-            <CardDescription className="space-y-0.5 text-[12px]">
-              <span className="block font-mono tabular-nums text-muted-foreground">
-                {endpoint}
-                {channel.username ? ` · 账号 ${channel.username}` : ""}
+
+            <div className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+              <span className="shrink-0">
+                {channel.accessMode === "gateway" ? "共享网关" : "独立端口"}
               </span>
-              {channel.remark && <span className="block truncate">{channel.remark}</span>}
-            </CardDescription>
+              {channel.accessMode === "standalone" && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0">{PROXY_CHANNEL_PROTOCOL_LABELS[channel.protocol]}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">{PROXY_STRATEGY_LABELS[channel.strategy]}</span>
+              <span aria-hidden="true">·</span>
+              <span className="min-w-0 truncate font-mono tabular-nums" title={proxyUrl}>
+                {endpoint}
+              </span>
+            </div>
+
+            {channel.remark && (
+              <p className="mt-1 truncate text-[11px] text-muted-foreground/80">{channel.remark}</p>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="复制代理地址" onClick={handleCopyAddress}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-6 w-6"
+                  aria-label="复制代理地址"
+                  onClick={handleCopyAddress}
+                >
                   {copiedAddress ? (
                     <Check className="h-3.5 w-3.5 text-success" />
                   ) : (
@@ -786,7 +925,13 @@ export function ProxyChannelCard({
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="编辑通道" onClick={() => onEdit(channel)}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-6 w-6"
+                  aria-label="编辑通道"
+                  onClick={() => onEdit(channel)}
+                >
                   <Pencil className="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>
@@ -794,7 +939,7 @@ export function ProxyChannelCard({
             </Tooltip>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="更多操作">
+                <Button variant="ghost" size="icon-sm" className="h-6 w-6" aria-label="更多操作">
                   <MoreHorizontal className="h-3.5 w-3.5" />
                 </Button>
               </DropdownMenuTrigger>
@@ -807,6 +952,18 @@ export function ProxyChannelCard({
                   <Copy className="h-3.5 w-3.5" />
                   复制代理地址
                 </DropdownMenuItem>
+                {channel.hasPassword && (
+                  <>
+                    <DropdownMenuItem onSelect={() => void handleCopyAddressWithPassword()}>
+                      <Copy className="h-3.5 w-3.5" />
+                      复制含密码地址
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void handleCopyPassword()}>
+                      <Copy className="h-3.5 w-3.5" />
+                      复制代理密码
+                    </DropdownMenuItem>
+                  </>
+                )}
                 <DropdownMenuItem
                   disabled={busy !== null || !channelStatus?.running}
                   onSelect={() => void handleDisconnect()}
@@ -828,43 +985,137 @@ export function ProxyChannelCard({
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-3 px-4 pb-3 pt-0">
+      <CardContent className="flex flex-1 flex-col gap-2.5 px-3.5 pb-3 pt-0">
         {channelStatus?.lastError && (
           <p className="rounded-md bg-destructive-soft px-2.5 py-1.5 text-[11px] text-destructive">
             {channelStatus.lastError}
           </p>
         )}
 
-        <div className="grid grid-cols-3 gap-2 rounded-md bg-muted/35 px-3 py-2">
-          <div className="min-w-0">
-            <span className="block text-[11px] text-muted-foreground">出口节点</span>
-            <span className="mt-0.5 block font-mono text-[13px] font-medium tabular-nums text-foreground">
-              {channelStatus?.nodeCount ?? 0}
+        <div className="rounded-md border border-border/60 bg-muted/25 px-2.5 py-1.5 text-[11.5px]">
+          {channel.username || channel.hasPassword ? (
+            <div>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="w-7 shrink-0 text-[11px] text-muted-foreground">账号</span>
+                <span className="min-w-0 flex-1 select-all truncate font-mono text-foreground">
+                  {channel.username || "—"}
+                </span>
+                {channel.username && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="复制代理账号"
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        onClick={() => void handleCopyUsername()}
+                      >
+                        {copiedUsername ? (
+                          <Check className="h-3 w-3 text-success" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>{copiedUsername ? "已复制账号" : "复制代理账号"}</TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+
+              <div className="mt-1.5 flex min-w-0 items-center gap-1.5 border-t border-border/50 pt-1.5">
+                <span className="w-7 shrink-0 text-[11px] text-muted-foreground">密码</span>
+                {channel.hasPassword ? (
+                  <>
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate font-mono",
+                        showPassword
+                          ? "select-all text-foreground"
+                          : "tracking-[0.16em] text-muted-foreground"
+                      )}
+                    >
+                      {showPassword ? cachedPassword ?? "" : "••••••••"}
+                    </span>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={showPassword ? "隐藏密码" : "查看密码"}
+                          disabled={loadingPassword}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                          onClick={() => void handleTogglePassword()}
+                        >
+                          {loadingPassword ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : showPassword ? (
+                            <EyeOff className="h-3 w-3" />
+                          ) : (
+                            <Eye className="h-3 w-3" />
+                          )}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>{showPassword ? "隐藏密码" : "查看密码"}</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="复制代理密码"
+                          disabled={loadingPassword}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                          onClick={() => void handleCopyPassword()}
+                        >
+                          {copiedPassword ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>{copiedPassword ? "已复制密码" : "复制代理密码"}</TooltipContent>
+                    </Tooltip>
+                  </>
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">未设置</span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className="w-7 shrink-0 text-[11px] text-muted-foreground">认证</span>
+              <span className="text-[11px] text-muted-foreground">无认证（免密访问）</span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-3">
+            <span>
+              节点{" "}
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {channelStatus?.nodeCount ?? 0}
+              </span>
+            </span>
+            <span>
+              连接{" "}
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {channelStatus?.connections ?? 0}
+              </span>
             </span>
           </div>
-          <div className="min-w-0">
-            <span className="block text-[11px] text-muted-foreground">活跃连接</span>
-            <span className="mt-0.5 block font-mono text-[13px] font-medium tabular-nums text-foreground">
-              {channelStatus?.connections ?? 0}
+          <div className="flex items-center gap-2 font-mono tabular-nums text-foreground">
+            <span className="inline-flex items-center gap-0.5">
+              <ArrowUp className="h-3 w-3 text-muted-foreground" />
+              {formatBytes(channelStatus?.upload ?? 0)}
             </span>
-          </div>
-          <div className="min-w-0">
-            <span className="block text-[11px] text-muted-foreground">累计流量</span>
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] font-medium tabular-nums text-foreground">
-              <span className="inline-flex items-center gap-0.5">
-                <ArrowUp className="h-3 w-3 text-muted-foreground" />
-                {formatBytes(channelStatus?.upload ?? 0)}
-              </span>
-              <span className="inline-flex items-center gap-0.5">
-                <ArrowDown className="h-3 w-3 text-muted-foreground" />
-                {formatBytes(channelStatus?.download ?? 0)}
-              </span>
+            <span className="inline-flex items-center gap-0.5">
+              <ArrowDown className="h-3 w-3 text-muted-foreground" />
+              {formatBytes(channelStatus?.download ?? 0)}
             </span>
           </div>
         </div>
 
-        {channel.strategy === "manual" && mergedNodes.length > 0 ? (
-          <div className="space-y-1.5">
+        {(channel.strategy === "manual" && mergedNodes.length > 0) || channelStatus?.activeNodeName ? (
+          <div className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="text-muted-foreground">当前出口</span>
               {activeNodeStatus &&
@@ -874,70 +1125,82 @@ export function ProxyChannelCard({
                   activeNodeStatus.testError
                 )}
             </div>
-            <Select
-              value={channelStatus?.activeNodeId || undefined}
-              disabled={busy !== null}
-              onValueChange={(value) => {
-                if (value) void handleSwitch(value)
-              }}
-            >
-              <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="选择出口节点" />
-              </SelectTrigger>
-              <SelectContent className="max-h-72">
-                {mergedNodes.map((node) => (
-                  <SelectItem key={node.nodeId} value={node.nodeId}>
-                    <span className="flex items-center gap-2">
-                      <span>{node.nodeName}</span>
-                      {node.testStatus === "ok" && typeof node.latency === "number" ? (
-                        <span
-                          className={cn(
-                            "font-mono text-[11px] tabular-nums",
-                            getLatencyTone(node.latency) === "fast"
-                              ? "text-success"
-                              : "text-warning"
-                          )}
-                        >
-                          {node.latency}ms
-                        </span>
-                      ) : node.testStatus === "failed" ? (
-                        <span className="text-[11px] text-destructive">
-                          {getShortErrorLabel(node.testError)}
-                        </span>
-                      ) : null}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {channel.strategy === "manual" && mergedNodes.length > 0 ? (
+              <Select
+                value={channelStatus?.activeNodeId || undefined}
+                disabled={busy !== null}
+                onValueChange={(value) => {
+                  if (value) void handleSwitch(value)
+                }}
+              >
+                <SelectTrigger className="h-7 bg-background text-[12px]">
+                  <SelectValue placeholder="选择出口节点" />
+                </SelectTrigger>
+                <SelectContent className="max-h-72">
+                  {mergedNodes.map((node) => (
+                    <SelectItem key={node.nodeId} value={node.nodeId}>
+                      <span className="flex items-center gap-2">
+                        <span>{node.nodeName}</span>
+                        {node.testStatus === "ok" && typeof node.latency === "number" ? (
+                          <span
+                            className={cn(
+                              "font-mono text-[11px] tabular-nums",
+                              getLatencyTone(node.latency) === "fast"
+                                ? "text-success"
+                                : "text-warning"
+                            )}
+                          >
+                            {node.latency}ms
+                          </span>
+                        ) : node.testStatus === "failed" ? (
+                          <span className="text-[11px] text-destructive">
+                            {getShortErrorLabel(node.testError)}
+                          </span>
+                        ) : null}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              channelStatus?.activeNodeName && (
+                <div className="flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 text-[12px]">
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full",
+                      channelStatus.running ? "bg-[hsl(var(--success))]" : "bg-muted-foreground/50"
+                    )}
+                  />
+                  <span className="truncate font-medium text-foreground">
+                    {channelStatus.activeNodeName}
+                  </span>
+                </div>
+              )
+            )}
           </div>
-        ) : (
-          channelStatus?.activeNodeName && (
-            <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5 text-[11px]">
-              <span className="truncate text-muted-foreground">
-                当前出口 <span className="font-medium text-foreground">{channelStatus.activeNodeName}</span>
-              </span>
-              {activeNodeStatus &&
-                renderLatencyBadge(
-                  activeNodeStatus.testStatus,
-                  activeNodeStatus.latency,
-                  activeNodeStatus.testError
-                )}
-            </div>
-          )
-        )}
+        ) : null}
 
         {showLatencyList && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-md bg-muted/40 px-2 py-1.5">
-            {visibleTestedNodes.map((node) => (
-              <span
-                key={node.nodeId}
-                className="inline-flex max-w-full items-center gap-1 rounded border border-border/60 bg-background/80 px-1.5 py-0.5 text-[11px]"
-              >
-                <span className="max-w-[140px] truncate text-foreground">{node.nodeName}</span>
-                {renderLatencyBadge(node.testStatus, node.latency, node.testError)}
-              </span>
-            ))}
+          <div className="flex flex-wrap items-center gap-1">
+            {visibleTestedNodes.map((node) => {
+              const isActive = Boolean(
+                channelStatus?.activeNodeId && node.nodeId === channelStatus.activeNodeId
+              )
+              return (
+                <span
+                  key={node.nodeId}
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[11px]",
+                    isActive
+                      ? "border-primary/35 bg-primary/5"
+                      : "border-border/70 bg-muted/25"
+                  )}
+                >
+                  <span className="max-w-[120px] truncate text-foreground">{node.nodeName}</span>
+                  {renderLatencyBadge(node.testStatus, node.latency, node.testError)}
+                </span>
+              )
+            })}
             {testedNodes.length > 6 && (
               <button
                 type="button"
@@ -964,65 +1227,86 @@ export function ProxyChannelCard({
         />
       </CardContent>
 
-      <Separator />
+      <CardFooter className="mt-auto flex flex-wrap items-center gap-1 border-t border-border/70 bg-muted/20 px-3 py-2">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 bg-background px-2 text-[11px]"
+              disabled={busy !== null || !channelStatus?.running}
+              onClick={handleTest}
+            >
+              {busy === "test" ? (
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-1 h-3 w-3" />
+              )}
+              测速
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>真代理测速</TooltipContent>
+        </Tooltip>
 
-      <CardFooter className="flex-wrap items-center gap-1.5 px-4 py-2.5">
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 px-2.5 text-[11px]"
-          disabled={busy !== null || !channelStatus?.running}
-          onClick={handleTest}
-        >
-          {busy === "test" ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : (
-            <RefreshCw className="mr-1 h-3 w-3" />
-          )}
-          真代理测速
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 px-2.5 text-[11px]"
-          disabled={busy !== null || !channelStatus?.running}
-          onClick={handleProbe}
-        >
-          {busy === "probe" ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : (
-            <PlugZap className="mr-1 h-3 w-3" />
-          )}
-          连通探测
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 px-2.5 text-[11px]"
-          disabled={busy !== null || !channelStatus?.running}
-          onClick={handleIpLookup}
-        >
-          {busy === "ip" ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : (
-            <Globe2 className="mr-1 h-3 w-3" />
-          )}
-          出口 IP
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="ml-auto h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-          disabled={busy !== null || !channelStatus?.running}
-          onClick={handleDisconnect}
-        >
-          {busy === "disconnect" ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : (
-            <Unplug className="mr-1 h-3 w-3" />
-          )}
-          断开连接
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 bg-background px-2 text-[11px]"
+              disabled={busy !== null || !channelStatus?.running}
+              onClick={handleProbe}
+            >
+              {busy === "probe" ? (
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+              ) : (
+                <PlugZap className="mr-1 h-3 w-3" />
+              )}
+              探测
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>连通探测</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 bg-background px-2 text-[11px]"
+              disabled={busy !== null || !channelStatus?.running}
+              onClick={handleIpLookup}
+            >
+              {busy === "ip" ? (
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+              ) : (
+                <Globe2 className="mr-1 h-3 w-3" />
+              )}
+              出口 IP
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>查询出口 IP</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              disabled={busy !== null || !channelStatus?.running}
+              onClick={handleDisconnect}
+            >
+              {busy === "disconnect" ? (
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+              ) : (
+                <Unplug className="mr-1 h-3 w-3" />
+              )}
+              断开
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>断开该通道全部连接</TooltipContent>
+        </Tooltip>
       </CardFooter>
     </Card>
   )
