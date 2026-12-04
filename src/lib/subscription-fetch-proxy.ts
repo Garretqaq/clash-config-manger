@@ -1,12 +1,15 @@
 import { prisma } from './db'
 import type { ProxyTarget } from './proxy-agent'
+import { getGatewaySettings } from './proxy-runtime/store'
+import { resolveChannelProxyTarget } from './proxy-runtime/probe'
 
 /**
- * 拉取代理模式：direct 直连（默认）、node 用节点管理里的节点、manual 直接填代理地址
+ * 拉取代理模式：direct 直连（默认）、node 用节点管理里的节点、manual 直接填代理地址、
+ * channel 走代理网关里的通道（真代理，可承载任意协议）
  * @author sgz
  * @since 2026-12-03
  */
-export type SubscriptionFetchProxyMode = 'direct' | 'node' | 'manual'
+export type SubscriptionFetchProxyMode = 'direct' | 'node' | 'manual' | 'channel'
 
 /**
  * 订阅级拉取代理配置（以 JSON 存于 Subscription.fetchProxy）
@@ -16,6 +19,8 @@ export type SubscriptionFetchProxyMode = 'direct' | 'node' | 'manual'
 export interface SubscriptionFetchProxyConfig {
   mode: SubscriptionFetchProxyMode
   nodeId?: string
+  /** channel 模式：代理网关通道 id */
+  channelId?: string
   /** manual 模式：直接指定的 http / socks5 代理（如容器访问宿主机的 172.17.0.1:7890） */
   type?: 'http' | 'socks5'
   host?: string
@@ -67,6 +72,11 @@ export function parseFetchProxy(raw: string | null | undefined): SubscriptionFet
   }
 
   const nodeId = typeof data.nodeId === 'string' ? data.nodeId.trim() : ''
+  if (data.mode === 'channel') {
+    const channelId = typeof data.channelId === 'string' ? data.channelId.trim() : ''
+    if (!channelId) return defaultFetchProxyConfig()
+    return { mode: 'channel', channelId }
+  }
   // 历史版本的 inherit/direct/custom 统一退化为直连
   if (data.mode !== 'node' || !nodeId) return defaultFetchProxyConfig()
 
@@ -110,8 +120,16 @@ export function validateFetchProxyInput(
     }
   }
 
+  if (data.mode === 'channel') {
+    const channelId = typeof data.channelId === 'string' ? data.channelId.trim() : ''
+    if (!channelId) {
+      return { ok: false, error: '选择代理网关通道时必须指定通道' }
+    }
+    return { ok: true, value: { mode: 'channel', channelId } }
+  }
+
   if (data.mode !== 'node') {
-    return { ok: false, error: '拉取代理模式必须为 direct、node 或 manual' }
+    return { ok: false, error: '拉取代理模式必须为 direct、node、manual 或 channel' }
   }
 
   const nodeId = typeof data.nodeId === 'string' ? data.nodeId.trim() : ''
@@ -139,15 +157,33 @@ export async function assertFetchProxyNodeUsable(
   return { ok: true }
 }
 
+/** 校验所选通道存在且已启用 */
+export async function assertFetchProxyChannelUsable(
+  channelId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const channel = await prisma.proxyChannel.findUnique({
+    where: { id: channelId },
+    select: { id: true, enabled: true },
+  })
+  if (!channel) {
+    return { ok: false, error: '所选代理通道不存在' }
+  }
+  if (!channel.enabled) {
+    return { ok: false, error: '所选代理通道未启用' }
+  }
+  return { ok: true }
+}
+
 /** 序列化到数据库字段 */
 export function serializeFetchProxy(config: SubscriptionFetchProxyConfig): string {
   return JSON.stringify(config)
 }
 
-/** 回传前端的结构（附节点摘要，便于列表回显） */
+/** 回传前端的结构（附节点 / 通道摘要，便于列表回显） */
 export function toFetchProxyPayload(
   config: SubscriptionFetchProxyConfig,
-  node?: { name: string; type: string; server: string; port: number } | null
+  node?: { name: string; type: string; server: string; port: number } | null,
+  channel?: { name: string } | null
 ) {
   return {
     mode: config.mode,
@@ -155,6 +191,8 @@ export function toFetchProxyPayload(
     nodeName: node?.name ?? '',
     nodeType: node?.type ?? '',
     nodeServer: node ? `${node.server}:${node.port}` : '',
+    channelId: config.channelId ?? '',
+    channelName: channel?.name ?? '',
     type: config.type ?? 'http',
     host: config.host ?? '',
     port: config.port ?? 7890,
@@ -192,6 +230,34 @@ export async function resolveFetchProxy(
     }
   }
 
+  if (config.mode === 'channel') {
+    if (!config.channelId) return null
+    const [channel, gateway] = await Promise.all([
+      prisma.proxyChannel.findUnique({ where: { id: config.channelId } }),
+      getGatewaySettings(),
+    ])
+    if (!channel) {
+      console.warn(`[订阅拉取] 代理通道已不存在（${config.channelId}），本次直连`)
+      return null
+    }
+    if (!channel.enabled) {
+      console.warn(`[订阅拉取] 代理通道 ${channel.name} 未启用，本次直连`)
+      return null
+    }
+    try {
+      const { ensureProxyRuntimeStarted } = await import('./proxy-runtime/manager')
+      await ensureProxyRuntimeStarted()
+    } catch (error) {
+      console.warn('[订阅拉取] 启动代理运行时失败，将尝试直连通道端口:', error)
+    }
+    const target = resolveChannelProxyTarget(channel, gateway)
+    if (!target) {
+      console.warn(`[订阅拉取] 代理通道 ${channel.name} 缺少监听端口，本次直连`)
+      return null
+    }
+    return target
+  }
+
   if (config.mode !== 'node' || !config.nodeId) return null
 
   const node = await prisma.proxyNode.findUnique({
@@ -220,6 +286,15 @@ export async function resolveFetchProxy(
     ...(username ? { username } : {}),
     ...(password ? { password } : {}),
   }
+}
+
+/** 读取订阅记录里的 fetchProxy 对应的通道摘要（用于回传前端） */
+export async function findFetchProxyChannel(config: SubscriptionFetchProxyConfig) {
+  if (config.mode !== 'channel' || !config.channelId) return null
+  return prisma.proxyChannel.findUnique({
+    where: { id: config.channelId },
+    select: { name: true },
+  })
 }
 
 /** 读取订阅记录里的 fetchProxy 对应的节点摘要（用于回传前端） */

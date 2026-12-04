@@ -1,6 +1,7 @@
 "use client"
 
 import { memo, useRef } from "react"
+import Link from "next/link"
 import { useDraggable } from "@dnd-kit/core"
 import { CSS } from "@dnd-kit/utilities"
 import { cn } from "@/lib/utils"
@@ -15,6 +16,7 @@ import {
   Loader2,
   Pencil,
   MinusCircle,
+  Waypoints,
 } from "lucide-react"
 import type { NodeTestResultInfo, ProxyNode } from "@/lib/types"
 import {
@@ -51,6 +53,8 @@ const PROTOCOL_LABELS: Record<string, string> = {
   trusttunnel: "TrustTunnel",
   openvpn: "OpenVPN",
   tailscale: "Tailscale",
+  ssh: "SSH",
+  tuic: "TUIC",
   "gost-relay": "GOST",
 }
 
@@ -218,6 +222,16 @@ export const NodeCard = memo(function NodeCard({
 
       {/* 操作区：默认低对比，悬停或聚焦时提亮，避免每行都是三个实心图标 */}
       <div className="flex shrink-0 items-center opacity-60 transition-opacity group-hover/node:opacity-100 group-focus-within/node:opacity-100">
+        <Link
+          href={`/proxy-gateway?nodeId=${encodeURIComponent(node.id)}`}
+          aria-label={`将节点 ${node.name} 暴露为代理`}
+          title="暴露为代理"
+          onClick={(e) => e.stopPropagation()}
+          className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary"
+        >
+          <Waypoints className="h-3.5 w-3.5" />
+        </Link>
+
         {onTest && (
           <button
             type="button"

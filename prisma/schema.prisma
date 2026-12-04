@@ -18,7 +18,7 @@ model ProxyNode {
   lastTestStatus String?       // 'connected' | 'failed' | 'unsupported'
   lastLatency    Int?          // 延迟（毫秒）
   lastTestPort   Int?          // 实际测试端口
-  lastTestMethod String?       // 'tcp' | 'tls' | 'quic' | 'unsupported'
+  lastTestMethod String?       // 'tcp' | 'tls' | 'quic' | 'proxy' | 'unsupported'
   lastTestError  String?       // 失败或不支持原因
   lastTestedAt   DateTime?
   groupId        String?
@@ -145,4 +145,46 @@ model RuleSnippet {
   providerIds String   @default("[]")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model ProxyGatewayConfig {
+  id            String   @id
+  enabled       Boolean  @default(false)
+  listenAddress String   @default("127.0.0.1")
+  listenPort    Int      @default(10808)
+  protocol      String   @default("mixed") // 'http' | 'socks5' | 'mixed'
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model ProxyChannel {
+  id                  String   @id @default(cuid())
+  name                String
+  enabled             Boolean  @default(true)
+  remark              String   @default("")
+  sortOrder           Int      @default(0)
+  accessMode          String   @default("gateway") // 'gateway' | 'standalone'
+  username            String   @default("") // gateway 模式必填且唯一，字符集 [a-zA-Z0-9._-]
+  password            String   @default("")
+  listenAddress       String   @default("") // 仅 standalone
+  listenPort          Int? // 仅 standalone
+  protocol            String   @default("mixed") // 'http' | 'socks5' | 'mixed'
+  nodeIds             String   @default("[]") // JSON string[]
+  groupIds            String   @default("[]") // JSON string[]
+  filter              String   @default("") // 正向正则
+  excludeFilter       String   @default("") // 排除正则
+  blockedNodeIds      String   @default("[]") // JSON string[]
+  strategy            String   @default("manual") // 'manual' | 'failover' | 'least-latency' | 'load-balance'
+  loadBalanceStrategy String   @default("round-robin") // 'round-robin' | 'consistent-hashing' | 'sticky-sessions'
+  hashKey             String   @default("") // load-balance 的 hash-key（如 in-user）
+  activeNodeId        String?
+  chainHops           String   @default("[]") // JSON ProxyChainHop[]
+  probeUrl            String   @default("https://www.gstatic.com/generate_204")
+  probeInterval       Int      @default(300)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([enabled])
+  @@index([sortOrder])
+  @@index([accessMode])
 }

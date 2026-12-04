@@ -133,8 +133,27 @@ docker compose down          # 停止并删除容器（数据目录保留）
 
 - `直连（默认）`：不经过代理
 - `使用节点管理中的节点`：从节点管理里挑一个节点当拉取出口，**只支持 http / socks5 协议的节点**（其他协议需要完整协议栈，无法直接当代理用）
+- `使用代理通道`：选一个代理网关里的通道当拉取出口，任意协议的节点都可以（需要该通道处于启用且内核运行中，失败时降级直连）
 
 配置保存在 `Subscription.fetchProxy`，订阅同步与中转下发都按它拉取；节点被删除或协议不支持时自动降级为直连，并在服务端日志里告警。
+
+## 🌐 代理网关
+
+除生成给 Clash 客户端用的 YAML 外，系统还自带一个「代理网关」：由后台常驻的 **Mihomo（Clash.Meta）内核**把节点池里的节点转换成本机可用的 SOCKS5 / HTTP 代理，适合让服务器上的其他程序、内网设备或订阅同步本身共用这些出口。
+
+入口在侧边栏「代理 → 代理网关」（`/proxy-gateway`）：
+
+- **代理通道**：一条通道 = 一组出口节点（显式选择 / 分组 / 名称正则过滤，可排除或屏蔽指定节点）+ 选路策略 + 访问凭据。
+  - `gateway` 接入方式：所有通道共用一个 `mixed` 端口（默认 `10808`），按每个通道独立的 `username` 用 `IN-USER` 规则分流。
+  - `standalone` 接入方式：通道独占监听端口与协议（`mixed` / `http` / `socks`）。
+  - 选路策略：`手动`、`故障转移`、`最低延迟`（按健康探测自动选最快）、`负载均衡`（按 `hash-key`）。
+  - **前置跳板链**：最多 5 跳，每跳可选节点或分组，用 `dialer-proxy` 串起来，实现「先走自建中转再出机场」。
+- **真代理测速 / 出口 IP**：在运行中的内核里实测每个出口节点的延迟，并按通道真实发起请求查询出口 IP，能区分「端口通但密码错」的节点。
+- **内核维护**：页面上可热重载、重启、停止内核，查看内核日志，以及下载 Mihomo 二进制（本地开发环境用）。
+
+二进制查找顺序：`MIHOMO_BIN` 环境变量 → `data/bin/mihomo` → `/usr/local/bin/mihomo` → `PATH`。Docker 镜像在构建时已内置对应架构的 Mihomo，无需额外安装；容器内网关监听 `0.0.0.0`，需要对外使用时在 `docker-compose.yml` 里取消 `10808:10808` 端口映射（并保证界面里的监听端口一致）。
+
+订阅的「拉取代理」也可以直接选择某个**代理通道**作为拉取出口（见上一节），这样任意协议的节点都能承担拉取任务，而不再局限于 http / socks5。
 
 ## 🧭 使用示例
 
@@ -215,6 +234,44 @@ clash-config-manage/
 | type | String | 分组类型（select / url-test / fallback） |
 | sortOrder | Int | 排序权重 |
 | subscriptionId | String? | 所属订阅 |
+
+### ProxyGatewayConfig（代理网关设置）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | String | 唯一标识，固定为 `default` |
+| enabled | Boolean | 是否启用共享网关监听 |
+| listenAddress | String | 网关监听地址，默认 `127.0.0.1` |
+| listenPort | Int | 网关监听端口，默认 10808 |
+| protocol | String | 监听协议（mixed / http / socks5） |
+
+### ProxyChannel（代理通道）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | String | 唯一标识 |
+| name | String | 通道名称 |
+| enabled | Boolean | 是否启用 |
+| remark | String | 备注 |
+| sortOrder | Int | 排序权重 |
+| accessMode | String | 接入方式（gateway 共享网关 / standalone 独立监听） |
+| username | String | 网关模式的认证用户名，必填且唯一 |
+| password | String | 网关模式密码，不回传前端（仅返回 hasPassword） |
+| listenAddress | String | 独立监听的监听地址，仅 standalone 使用 |
+| listenPort | Int? | 独立监听的端口，仅 standalone 使用 |
+| protocol | String | 监听协议（mixed / http / socks5） |
+| nodeIds | String | 显式选中的节点 ID（JSON 字符串数组） |
+| groupIds | String | 纳入的分组 ID（JSON 字符串数组） |
+| filter | String | 节点名包含正则 |
+| excludeFilter | String | 节点名排除正则 |
+| blockedNodeIds | String | 明确排除的节点 ID（JSON 字符串数组） |
+| strategy | String | 选路策略（manual / failover / least-latency / load-balance） |
+| loadBalanceStrategy | String | 负载均衡方式（round-robin / consistent-hashing / sticky-sessions） |
+| hashKey | String | 负载均衡哈希键，如 `in-user` |
+| activeNodeId | String? | manual 策略当前选中的出口节点 |
+| chainHops | String | 前置跳板链（JSON ProxyChainHop 数组，最多 5 跳） |
+| probeUrl | String | 健康探测地址，默认 `https://www.gstatic.com/generate_204` |
+| probeInterval | Int | 健康探测间隔（秒），默认 300 |
 
 ### Subscription（订阅）
 
@@ -297,8 +354,9 @@ clash-config-manage/
 
 | 资源 | 接口 |
 |------|------|
-| 节点 | `GET/POST/PUT /api/nodes`、`DELETE /api/nodes?id=xxx`、`POST /api/nodes/test`（连通性测试） |
+| 节点 | `GET/POST/PUT /api/nodes`、`DELETE /api/nodes?id=xxx`、`POST /api/nodes/test`（连通性测试）、`POST /api/nodes/import`（批量导入，`preview` 只解析不入库） |
 | 分组 | `GET/POST/PUT /api/groups`、`DELETE /api/groups?id=xxx` |
+| 代理网关 | `GET/PUT /api/proxy-gateway/settings`、`GET/POST /api/proxy-gateway/channels`、`PUT/DELETE /api/proxy-gateway/channels/[id]`、`POST .../[id]/test`、`POST .../[id]/ip-lookup`、`POST .../[id]/switch`、`POST .../[id]/disconnect`、`GET/POST /api/proxy-gateway/runtime`（reload / restart / stop / download-binary） |
 | 订阅 | `GET/POST /api/subscriptions`、`PUT /api/subscriptions`（传 `{ id, action: "sync" }` 同步）、`DELETE /api/subscriptions?id=xxx` |
 | 模板 | `GET/POST/PUT /api/templates`、`DELETE /api/templates?id=xxx` |
 | 配置 | `GET/POST/PUT /api/configs`、`DELETE /api/configs?id=xxx`（读写 `ruleProviderIds`，单条 GET 会收养旧配置的内联规则集） |

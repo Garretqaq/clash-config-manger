@@ -69,7 +69,7 @@ function normalizeStatus(raw: unknown, connectedFallback?: unknown): NodeTestSta
 }
 
 function normalizeMethod(raw: unknown): NodeTestMethod {
-  if (raw === "tcp" || raw === "tls" || raw === "quic" || raw === "unsupported") {
+  if (raw === "tcp" || raw === "tls" || raw === "quic" || raw === "proxy" || raw === "unsupported") {
     return raw
   }
   return "tcp"
@@ -145,6 +145,8 @@ export function getMethodLabel(method?: string | null): string {
       return "TLS"
     case "quic":
       return "QUIC"
+    case "proxy":
+      return "真代理"
     case "unsupported":
       return "不支持"
     default:

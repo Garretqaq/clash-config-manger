@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-export type FetchProxyMode = "direct" | "node" | "manual"
+export type FetchProxyMode = "direct" | "node" | "manual" | "channel"
 
 export interface FetchProxyValue {
   mode: FetchProxyMode
@@ -19,6 +19,9 @@ export interface FetchProxyValue {
   nodeName?: string
   nodeType?: string
   nodeServer?: string
+  /** channel 模式：代理网关通道 */
+  channelId: string
+  channelName?: string
   /** manual 模式：直接填写的 http / socks5 代理 */
   type: "http" | "socks5"
   host: string
@@ -36,12 +39,21 @@ export interface ProxyNodeOption {
   port: number
 }
 
+export interface ProxyChannelOption {
+  id: string
+  name: string
+  enabled: boolean
+  accessMode: "gateway" | "standalone"
+  listenPort: number | null
+}
+
 /** 能直接当代理出口的节点协议 */
 const SUPPORTED_NODE_TYPES = new Set(["http", "socks5"])
 
 export const EMPTY_FETCH_PROXY: FetchProxyValue = {
   mode: "direct",
   nodeId: "",
+  channelId: "",
   type: "http",
   host: "",
   port: "7890",
@@ -66,6 +78,17 @@ export function toFetchProxyValue(raw: unknown): FetchProxyValue {
     }
   }
 
+  if (data.mode === "channel") {
+    const channelId = typeof data.channelId === "string" ? data.channelId : ""
+    if (!channelId) return { ...EMPTY_FETCH_PROXY }
+    return {
+      ...EMPTY_FETCH_PROXY,
+      mode: "channel",
+      channelId,
+      channelName: typeof data.channelName === "string" ? data.channelName : "",
+    }
+  }
+
   const nodeId = typeof data.nodeId === "string" ? data.nodeId : ""
   if (data.mode !== "node" || !nodeId) return { ...EMPTY_FETCH_PROXY }
   return {
@@ -81,6 +104,9 @@ export function toFetchProxyValue(raw: unknown): FetchProxyValue {
 /** 表单值 → 提交给接口的结构 */
 export function toFetchProxyPayload(value: FetchProxyValue) {
   if (value.mode === "node") return { mode: "node" as const, nodeId: value.nodeId }
+  if (value.mode === "channel") {
+    return { mode: "channel" as const, channelId: value.channelId }
+  }
   if (value.mode === "manual") {
     return {
       mode: "manual" as const,
@@ -107,6 +133,7 @@ interface FetchProxyFieldsProps {
  */
 export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFieldsProps) {
   const [nodes, setNodes] = useState<ProxyNodeOption[]>([])
+  const [channels, setChannels] = useState<ProxyChannelOption[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -126,6 +153,20 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
+
+    fetch("/api/proxy-gateway/channels")
+      .then(async (res) => {
+        if (!res.ok) throw new Error("获取代理通道失败")
+        const data = await res.json()
+        if (cancelled || !data || !Array.isArray(data.channels)) return
+        setChannels(
+          (data.channels as ProxyChannelOption[]).filter((channel) => channel.enabled)
+        )
+      })
+      .catch((error) => {
+        if (!cancelled) console.error("获取代理网关通道失败:", error)
+      })
+
     return () => {
       cancelled = true
     }
@@ -134,6 +175,10 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
   const selected = useMemo(
     () => nodes.find((node) => node.id === value.nodeId),
     [nodes, value.nodeId]
+  )
+  const selectedChannel = useMemo(
+    () => channels.find((channel) => channel.id === value.channelId),
+    [channels, value.channelId]
   )
 
   return (
@@ -146,11 +191,24 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
       <Select
         value={value.mode}
         onValueChange={(mode) => {
-          if (mode === "direct") {
-            onChange({ ...EMPTY_FETCH_PROXY })
-          } else {
-            onChange({ ...EMPTY_FETCH_PROXY, mode: "node", nodeId: value.nodeId })
+          const next: FetchProxyValue = { ...EMPTY_FETCH_PROXY, mode: mode as FetchProxyMode }
+          if (next.mode === "node") {
+            next.nodeId = value.nodeId
+            next.nodeName = value.nodeName
+            next.nodeType = value.nodeType
+            next.nodeServer = value.nodeServer
+          } else if (next.mode === "channel") {
+            next.channelId = value.channelId
+            next.channelName = value.channelName
+          } else if (next.mode === "manual") {
+            next.type = value.type
+            next.host = value.host
+            next.port = value.port
+            next.username = value.username
+            next.password = value.password
+            next.hasPassword = value.hasPassword
           }
+          onChange(next)
         }}
       >
         <SelectTrigger className="h-8 text-[12px]">
@@ -159,6 +217,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
         <SelectContent>
           <SelectItem value="direct">直连（默认）</SelectItem>
           <SelectItem value="node">使用节点管理中的节点</SelectItem>
+          <SelectItem value="channel">使用代理网关通道</SelectItem>
           <SelectItem value="manual">手动填写代理地址</SelectItem>
         </SelectContent>
       </Select>
@@ -204,6 +263,53 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
               {value.nodeId && !selected && value.nodeName ? (
                 <p className="text-[11px] text-muted-foreground">
                   当前节点：{value.nodeName}（{value.nodeType} {value.nodeServer}）
+                </p>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+
+      {value.mode === "channel" && (
+        <div className="space-y-1.5">
+          {channels.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              暂无已启用的代理通道，请先在「代理网关」中创建并启用一个通道
+            </p>
+          ) : (
+            <>
+              <Label htmlFor={`${idPrefix}-proxy-channel`} className="text-[12px]">
+                代理网关通道
+              </Label>
+              <Select
+                value={value.channelId}
+                onValueChange={(channelId) => {
+                  const channel = channels.find((item) => item.id === channelId)
+                  onChange({
+                    ...EMPTY_FETCH_PROXY,
+                    mode: "channel",
+                    channelId,
+                    channelName: channel?.name ?? "",
+                  })
+                }}
+              >
+                <SelectTrigger id={`${idPrefix}-proxy-channel`} className="h-8 text-[12px]">
+                  <SelectValue placeholder="选择通道" />
+                </SelectTrigger>
+                <SelectContent>
+                  {channels.map((channel) => (
+                    <SelectItem key={channel.id} value={channel.id}>
+                      {channel.name}
+                      {channel.accessMode === "standalone" && channel.listenPort
+                        ? `（独立端口 ${channel.listenPort}）`
+                        : "（共享网关）"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {value.channelId && !selectedChannel && value.channelName ? (
+                <p className="text-[11px] text-muted-foreground">
+                  当前通道：{value.channelName}（当前不可用）
                 </p>
               ) : null}
             </>
@@ -281,7 +387,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        机场按来源 ASN 封禁机房 IP 时，选一个 http / socks5 节点（例如自建跳板）作为拉取出口
+        机场按来源 ASN 封禁机房 IP 时，用节点或代理网关通道换个出口；固定代理可手填地址
       </p>
     </div>
   )

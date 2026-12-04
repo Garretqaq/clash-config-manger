@@ -4,9 +4,19 @@ import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { findConfigsReferencingGroups } from '@/lib/node-group-references'
 import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
+import { detachGroupFromChannels } from '@/lib/proxy-runtime/store'
+import { reconcileProxyRuntime } from '@/lib/proxy-runtime/manager'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
+
+async function resyncProxyRuntime() {
+  try {
+    await reconcileProxyRuntime()
+  } catch (error) {
+    console.error('分组变更后重载代理运行时失败:', error)
+  }
+}
 
 const ALLOWED_GROUP_TYPES = new Set(['select', 'url-test', 'fallback', 'load-balance'])
 
@@ -109,6 +119,8 @@ export async function POST(request: NextRequest) {
       })
     })
 
+    await resyncProxyRuntime()
+
     return NextResponse.json(group, { status: 201 })
   } catch (error) {
     console.error('创建分组失败:', error)
@@ -148,6 +160,8 @@ export async function PUT(request: NextRequest) {
         ...(typeof type === 'string' ? { type } : {}),
       },
     })
+
+    await resyncProxyRuntime()
 
     return NextResponse.json(group)
   } catch (error) {
@@ -203,6 +217,13 @@ export async function DELETE(request: NextRequest) {
     } catch (error) {
       console.error('删除分组后联动重生成配置失败:', error)
     }
+
+    try {
+      await detachGroupFromChannels(id)
+    } catch (error) {
+      console.error('删除分组后清理代理通道引用失败:', error)
+    }
+    await resyncProxyRuntime()
 
     return NextResponse.json({ success: true })
   } catch (error) {

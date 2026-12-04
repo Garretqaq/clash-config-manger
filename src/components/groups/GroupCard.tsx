@@ -2,10 +2,11 @@
 
 import { useDroppable } from "@dnd-kit/core"
 import { useCallback, useMemo } from "react"
+import Link from "next/link"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Folder, Trash2, Wifi, Loader2, RefreshCw } from "lucide-react"
+import { Folder, Trash2, Wifi, Loader2, RefreshCw, Waypoints } from "lucide-react"
 import type { Group, NodeTestResultInfo, ProxyNode } from "@/lib/types"
 import { summarizeNodeTestResults } from "@/lib/node-test-utils"
 import { NodeCard } from "@/components/nodes/NodeCard"
@@ -210,6 +211,14 @@ export function GroupCard({
             </>
           ) : (
             <>
+              <Link
+                href={`/proxy-gateway?groupId=${encodeURIComponent(group.id)}`}
+                title="暴露为代理"
+                className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent"
+              >
+                <Waypoints className="h-3.5 w-3.5" />
+                代理
+              </Link>
               {onSyncGroup && group.subscriptionId && (
                 <button
                   type="button"

@@ -15,12 +15,13 @@ import {
   LogOut,
   Menu,
   X,
+  Waypoints,
 } from "lucide-react"
 import { ThemeToggle } from "./ThemeToggle"
 import { useAuth } from "@/contexts/AuthContext"
 
 /*
- * 导航分三组：数据来源（订阅 / 节点）、素材（模板 / 规则集）、配置（列表 / 分享）。
+ * 导航分四组：数据来源（订阅 / 节点）、代理（代理网关）、素材（模板 / 规则集）、配置（列表 / 分享）。
  * 「配置生成」是列表页里的动作（新建/编辑时进入 /configs），不占菜单位。
  * 图标只做辅助，靠文字和选中条定位。
  */
@@ -31,6 +32,10 @@ const navGroups = [
       { title: "订阅管理", href: "/subscriptions", icon: Rss },
       { title: "节点管理", href: "/nodes", icon: Network },
     ],
+  },
+  {
+    label: "代理",
+    items: [{ title: "代理网关", href: "/proxy-gateway", icon: Waypoints }],
   },
   {
     label: "素材",
