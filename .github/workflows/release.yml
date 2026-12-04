@@ -127,10 +127,13 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.targets.outputs.images }}
+          # 关闭 metadata-action 自动追加的 latest，只保留下面显式声明的那个
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !contains(steps.version.outputs.version, '-') }}
             type=sha,prefix=sha-,format=short
           labels: |
             org.opencontainers.image.title=Clash Config Manager
