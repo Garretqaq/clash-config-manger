@@ -5,7 +5,7 @@ import { defaultGatewaySettings } from './binary'
 import { parseJsonHops, parseJsonStringArray } from './config-builder'
 
 /**
- * 代理网关的数据库读写辅助：网关设置行、通道序列化（密码只回传 hasPassword）、账号唯一性校验与分组解绑。
+ * 代理网关的数据库读写辅助：网关设置行、通道序列化（含管理端所需密码与 hasPassword 标记）、账号唯一性校验与分组解绑。
  * @author sgz
  * @since 2026-12-04
  */
@@ -37,6 +37,7 @@ export function serializeProxyChannel(row: ProxyChannelRow): ProxyChannel {
     sortOrder: row.sortOrder,
     accessMode: row.accessMode === 'standalone' ? 'standalone' : 'gateway',
     username: row.username,
+    password: row.password,
     hasPassword: Boolean(row.password),
     listenAddress: row.listenAddress,
     listenPort: typeof row.listenPort === 'number' ? row.listenPort : null,

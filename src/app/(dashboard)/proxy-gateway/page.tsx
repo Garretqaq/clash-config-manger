@@ -1,15 +1,17 @@
 "use client"
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useSearchParams } from "next/navigation"
 import {
   Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   Play,
   Plus,
@@ -36,6 +38,14 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -58,11 +68,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import { showToast } from "@/components/ui/toast"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { ProxyChannelCard, formatBytes } from "@/components/proxy-gateway/ProxyChannelCard"
+import { ProxyChannelCard, formatBytes, formatSpeed } from "@/components/proxy-gateway/ProxyChannelCard"
 import { ProxyChannelDialog } from "@/components/proxy-gateway/ProxyChannelDialog"
+import {
+  GatewayInspectorDialog,
+  type GatewayInspectorTab,
+} from "@/components/proxy-gateway/GatewayInspectorDialog"
 import { cn, copyToClipboard } from "@/lib/utils"
 import {
   PROXY_CHANNEL_PROTOCOL_LABELS,
+  type MihomoUpdateInfo,
   type ProxyChannel,
   type ProxyChannelProtocol,
   type ProxyGatewaySettings,
@@ -124,6 +139,11 @@ function ProxyGatewayContent() {
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all")
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
   const [logStreamFilter, setLogStreamFilter] = useState<LogStreamFilter>("all")
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<MihomoUpdateInfo | null>(null)
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null)
+  const [inspectorTab, setInspectorTab] = useState<GatewayInspectorTab | null>(null)
   const appliedQueryRef = useRef(false)
 
   const loadChannels = useCallback(async () => {
@@ -173,7 +193,7 @@ function ProxyGatewayContent() {
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return
       void loadRuntime()
-    }, 5000)
+    }, 3000)
     return () => clearInterval(timer)
   }, [loadRuntime])
 
@@ -254,7 +274,7 @@ function ProxyGatewayContent() {
     void commitSettings({ ...parsed, enabled }, successTitle, true)
   }
 
-  const runRuntimeAction = async (action: string) => {
+  const runRuntimeAction = async (action: string): Promise<boolean> => {
     setActionBusy(action)
     try {
       const res = await fetch("/api/proxy-gateway/runtime", {
@@ -269,20 +289,66 @@ function ProxyGatewayContent() {
           description: typeof data.error === "string" ? data.error : undefined,
           variant: "destructive",
         })
-        return
+        return false
       }
       const data = (await res.json()) as { status?: ProxyRuntimeStatus; logs?: RuntimeLogLine[] }
       if (data.status) setRuntime(data.status)
       if (Array.isArray(data.logs)) setLogs(data.logs)
+      if (action === "download-binary") {
+        setUpdateInfo((prev) =>
+          prev
+            ? {
+                ...prev,
+                installed: true,
+                currentVersion: data.status?.version ?? prev.latestVersion,
+                hasUpdate: false,
+              }
+            : prev
+        )
+      }
       const successTitle =
         action === "download-binary" && data.status?.version
           ? `Mihomo 内核已就绪（${data.status.version}）`
           : "操作已完成"
       showToast({ title: successTitle, variant: "success" })
+      return true
     } catch {
       showToast({ title: "操作失败", description: "网络错误", variant: "destructive" })
+      return false
     } finally {
       setActionBusy(null)
+    }
+  }
+
+  const handleCheckKernelUpdate = async () => {
+    setUpdateDialogOpen(true)
+    setCheckingUpdate(true)
+    setUpdateCheckError(null)
+    try {
+      const res = await fetch("/api/proxy-gateway/runtime", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "check-update" }),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: unknown
+        update?: MihomoUpdateInfo
+        status?: ProxyRuntimeStatus
+        logs?: RuntimeLogLine[]
+      }
+      if (!res.ok || !data.update) {
+        setUpdateCheckError(
+          typeof data.error === "string" && data.error ? data.error : "检查最新版本失败"
+        )
+        return
+      }
+      setUpdateInfo(data.update)
+      if (data.status) setRuntime(data.status)
+      if (Array.isArray(data.logs)) setLogs(data.logs)
+    } catch {
+      setUpdateCheckError("网络错误，无法连接 GitHub 查询最新版本")
+    } finally {
+      setCheckingUpdate(false)
     }
   }
 
@@ -362,8 +428,10 @@ function ProxyGatewayContent() {
     (sum, item) => sum + item.connections,
     0
   )
-  const totalUpload = (runtime?.channels ?? []).reduce((sum, item) => sum + item.upload, 0)
-  const totalDownload = (runtime?.channels ?? []).reduce((sum, item) => sum + item.download, 0)
+  const totalUpload = runtime?.uploadTotal ?? 0
+  const totalDownload = runtime?.downloadTotal ?? 0
+  const totalUploadSpeed = runtime?.uploadSpeed ?? 0
+  const totalDownloadSpeed = runtime?.downloadSpeed ?? 0
   const hasChannelFilters =
     searchKeyword.trim() !== "" || modeFilter !== "all" || statusFilter !== "all"
 
@@ -389,7 +457,7 @@ function ProxyGatewayContent() {
         description="用内置 Mihomo 内核把节点池变成标准的 HTTP / SOCKS5 代理出口：共享网关按账号分流，也可为通道开独立端口。"
         className="mb-0"
       >
-        <DropdownMenu>
+        <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="sm" disabled={busy}>
               <Server className="h-3.5 w-3.5" />
@@ -414,9 +482,9 @@ function ProxyGatewayContent() {
               停止内核
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => void runRuntimeAction("download-binary")}>
+            <DropdownMenuItem onSelect={() => void handleCheckKernelUpdate()}>
               <Download className="h-3.5 w-3.5" />
-              {runtime?.installed ? "更新 Mihomo 内核" : "下载 Mihomo 内核"}
+              {runtime?.installed ? "检查内核更新" : "下载 Mihomo 内核"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setActiveTab("logs")}>
@@ -432,14 +500,29 @@ function ProxyGatewayContent() {
         </Button>
       </PageHeader>
 
-      {/* 运行态概览条 */}
+      {/* 运行态概览条（点击卡片查看详细分析与图表） */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card>
+        <Card
+          role="button"
+          tabIndex={0}
+          className="group cursor-pointer transition-all hover:border-primary/45 hover:shadow-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setInspectorTab("gateway")}
+          onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target !== e.currentTarget) return
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault()
+              setInspectorTab("gateway")
+            }
+          }}
+        >
           <CardContent className="flex h-full flex-col justify-between gap-2.5 p-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-label">共享网关</span>
                 {renderGatewayBadge()}
+                <span className="ml-auto text-[10.5px] font-medium text-primary opacity-0 transition-opacity group-hover:opacity-100">
+                  详情 →
+                </span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="truncate font-mono text-[13px] font-medium tabular-nums text-foreground">
@@ -451,7 +534,8 @@ function ProxyGatewayContent() {
                       type="button"
                       aria-label="复制网关地址"
                       className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-                      onClick={async () => {
+                      onClick={async (e) => {
+                        e.stopPropagation()
                         const ok = await copyToClipboard(gatewayUrl)
                         showToast({
                           title: ok ? "网关地址已复制" : "复制失败",
@@ -473,7 +557,10 @@ function ProxyGatewayContent() {
                   size="sm"
                   className="h-7 px-2.5 text-[11px]"
                   disabled={busy}
-                  onClick={() => runRuntimeAction("download-binary")}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void runRuntimeAction("download-binary")
+                  }}
                 >
                   {actionBusy === "download-binary" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -487,12 +574,13 @@ function ProxyGatewayContent() {
                   size="sm"
                   className="h-7 px-2.5 text-[11px]"
                   disabled={busy}
-                  onClick={() =>
+                  onClick={(e) => {
+                    e.stopPropagation()
                     handleSaveDraft(
                       true,
                       hasEnabledGatewayChannel ? "共享网关已启动" : "共享网关已开启"
                     )
-                  }
+                  }}
                 >
                   {savingSettings ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -507,9 +595,10 @@ function ProxyGatewayContent() {
                   variant="outline"
                   className="h-7 px-2.5 text-[11px]"
                   disabled={busy}
-                  onClick={() =>
-                    commitSettings({ ...settings, enabled: false }, "共享网关已停止", false)
-                  }
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void commitSettings({ ...settings, enabled: false }, "共享网关已停止", false)
+                  }}
                 >
                   <Square className="h-3 w-3" />
                   停止共享网关
@@ -519,7 +608,8 @@ function ProxyGatewayContent() {
                   size="sm"
                   className="h-7 px-2.5 text-[11px]"
                   disabled={busy}
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation()
                     if (isDirty) handleSaveDraft(true, "共享网关已启动")
                     else void runRuntimeAction("reload")
                   }}
@@ -533,9 +623,10 @@ function ProxyGatewayContent() {
                   variant="outline"
                   className="h-7 px-2.5 text-[11px]"
                   disabled={busy}
-                  onClick={() =>
-                    commitSettings({ ...settings, enabled: false }, "共享网关已关闭", false)
-                  }
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void commitSettings({ ...settings, enabled: false }, "共享网关已关闭", false)
+                  }}
                 >
                   关闭共享网关
                 </Button>
@@ -544,7 +635,10 @@ function ProxyGatewayContent() {
                 size="sm"
                 variant="ghost"
                 className="ml-auto h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                onClick={() => setActiveTab("settings")}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setActiveTab("settings")
+                }}
               >
                 <Settings2 className="h-3 w-3" />
                 配置
@@ -553,7 +647,19 @@ function ProxyGatewayContent() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card
+          role="button"
+          tabIndex={0}
+          className="group cursor-pointer transition-all hover:border-primary/45 hover:shadow-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setInspectorTab("channels")}
+          onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target !== e.currentTarget) return
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault()
+              setInspectorTab("channels")
+            }
+          }}
+        >
           <CardContent className="flex h-full flex-col justify-between gap-2 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-label">代理通道</span>
@@ -570,13 +676,30 @@ function ProxyGatewayContent() {
               </span>
               <span className="text-[11px] text-muted-foreground">运行中</span>
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              共享网关 {gatewayChannelCount} · 独立端口 {standaloneChannelCount}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>
+                共享网关 {gatewayChannelCount} · 独立端口 {standaloneChannelCount}
+              </span>
+              <span className="shrink-0 font-medium text-primary opacity-0 transition-opacity group-hover:opacity-100">
+                对比 →
+              </span>
+            </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card
+          role="button"
+          tabIndex={0}
+          className="group cursor-pointer transition-all hover:border-primary/45 hover:shadow-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setInspectorTab("connections")}
+          onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target !== e.currentTarget) return
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault()
+              setInspectorTab("connections")
+            }
+          }}
+        >
           <CardContent className="flex h-full flex-col justify-between gap-2 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-label">活跃连接</span>
@@ -588,34 +711,79 @@ function ProxyGatewayContent() {
               </span>
               <Activity className="h-3.5 w-3.5 text-muted-foreground" />
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              {!runtime?.installed
-                ? "尚未安装 Mihomo 内核"
-                : runtime.running
-                  ? "Mihomo 内核运行中"
-                  : "Mihomo 内核未运行"}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>
+                {!runtime?.installed
+                  ? "尚未安装 Mihomo 内核"
+                  : runtime.running
+                    ? `TCP ${runtime.tcpConnections} · UDP ${runtime.udpConnections}`
+                    : "Mihomo 内核未运行"}
+              </span>
+              <span className="shrink-0 font-medium text-primary opacity-0 transition-opacity group-hover:opacity-100">
+                明细 →
+              </span>
+            </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card
+          role="button"
+          tabIndex={0}
+          className="group cursor-pointer transition-all hover:border-primary/45 hover:shadow-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setInspectorTab("traffic")}
+          onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target !== e.currentTarget) return
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault()
+              setInspectorTab("traffic")
+            }
+          }}
+        >
           <CardContent className="flex h-full flex-col justify-between gap-2 p-4">
-            <span className="text-label">累计流量</span>
-            <div className="space-y-0.5 font-mono text-[13px] font-medium tabular-nums text-foreground">
-              <div className="flex items-center gap-1.5">
-                <ArrowUp className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>上行 {formatBytes(totalUpload)}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-label">累计流量</span>
+              <span className="text-[11px] text-muted-foreground">实时速率</span>
+            </div>
+            <div className="space-y-1 font-mono text-[13px] font-medium tabular-nums text-foreground">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <ArrowUp className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>上行 {formatBytes(totalUpload)}</span>
+                </span>
+                <span
+                  className={cn(
+                    "text-[11px]",
+                    totalUploadSpeed > 0 ? "text-foreground/85" : "text-muted-foreground"
+                  )}
+                >
+                  {formatSpeed(totalUploadSpeed)}
+                </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <ArrowDown className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>下行 {formatBytes(totalDownload)}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <ArrowDown className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>下行 {formatBytes(totalDownload)}</span>
+                </span>
+                <span
+                  className={cn(
+                    "text-[11px]",
+                    totalDownloadSpeed > 0 ? "text-foreground/85" : "text-muted-foreground"
+                  )}
+                >
+                  {formatSpeed(totalDownloadSpeed)}
+                </span>
               </div>
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              {runtime?.updatedAt
-                ? `更新于 ${new Date(runtime.updatedAt).toLocaleTimeString()}`
-                : "暂无运行时数据"}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>
+                {runtime?.updatedAt
+                  ? `更新于 ${new Date(runtime.updatedAt).toLocaleTimeString("zh-CN", { hour12: false })}`
+                  : "暂无运行时数据"}
+              </span>
+              <span className="shrink-0 font-medium text-primary opacity-0 transition-opacity group-hover:opacity-100">
+                图表 →
+              </span>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -1187,6 +1355,163 @@ function ProxyGatewayContent() {
           void loadRuntime()
         }}
       />
+
+      <GatewayInspectorDialog
+        open={inspectorTab !== null}
+        tab={inspectorTab ?? "traffic"}
+        onTabChange={(nextTab) => setInspectorTab(nextTab)}
+        onOpenChange={(open) => {
+          if (!open) setInspectorTab(null)
+        }}
+        runtime={runtime}
+        settings={settings}
+        channels={channels}
+        busy={busy}
+        onRuntimeAction={runRuntimeAction}
+        onCheckUpdate={handleCheckKernelUpdate}
+        onRefreshRuntime={loadRuntime}
+        onSelectChannelEdit={(ch) => {
+          setInspectorTab(null)
+          setDialog({ open: true, channel: ch })
+        }}
+      />
+
+      <Dialog open={updateDialogOpen} onOpenChange={setUpdateDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Mihomo 内核版本</DialogTitle>
+            <DialogDescription>
+              先检查 GitHub Releases 最新稳定版，再决定是否下载或更新。
+            </DialogDescription>
+          </DialogHeader>
+
+          {checkingUpdate ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" />
+              正在查询 GitHub 最新版本…
+            </div>
+          ) : updateCheckError ? (
+            <div className="space-y-2 rounded-md border border-destructive/30 bg-destructive-soft p-3 text-[12px]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-medium">检查更新失败</p>
+                  <p className="break-all opacity-90">{updateCheckError}</p>
+                </div>
+              </div>
+            </div>
+          ) : updateInfo ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-md border border-border/70 bg-muted/25 p-3">
+                  <span className="text-[11px] text-muted-foreground">当前版本</span>
+                  <div className="mt-1 font-mono text-[14px] font-semibold text-foreground">
+                    {updateInfo.installed ? updateInfo.currentVersion ?? "未知" : "未安装"}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border/70 bg-muted/25 p-3">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] text-muted-foreground">最新版本</span>
+                    <a
+                      href={updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 text-[11px] text-primary hover:underline"
+                    >
+                      Release
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  </div>
+                  <div className="mt-1 font-mono text-[14px] font-semibold text-foreground">
+                    {updateInfo.latestVersion}
+                  </div>
+                </div>
+              </div>
+
+              {!updateInfo.hasUpdate ? (
+                <div className="flex items-center gap-2 rounded-md bg-success-soft px-3 py-2 text-[12px]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>当前已是最新稳定版，无需更新。</span>
+                </div>
+              ) : (
+                <div className="space-y-1.5 rounded-md border border-primary/25 bg-primary/5 px-3 py-2.5 text-[12px]">
+                  <p className="font-medium text-foreground">
+                    {updateInfo.installed
+                      ? `发现新版本 ${updateInfo.latestVersion}，可更新替换当前内核`
+                      : `将下载官方最新稳定版 ${updateInfo.latestVersion}`}
+                  </p>
+                  {updateInfo.assetName && (
+                    <p className="truncate font-mono text-[11px] text-muted-foreground">
+                      安装包：{updateInfo.assetName}
+                    </p>
+                  )}
+                  {updateInfo.publishedAt &&
+                    !Number.isNaN(Date.parse(updateInfo.publishedAt)) && (
+                      <p className="text-[11px] text-muted-foreground">
+                        发布时间：
+                        {new Date(updateInfo.publishedAt).toLocaleString("zh-CN", {
+                          timeZone: "Asia/Shanghai",
+                        })}
+                      </p>
+                    )}
+                </div>
+              )}
+
+              {updateInfo.hasUpdate && !updateInfo.canAutoUpdate && updateInfo.cannotUpdateReason && (
+                <div className="flex items-start gap-2 rounded-md bg-warning-soft px-3 py-2 text-[12px]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{updateInfo.cannotUpdateReason}</span>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={checkingUpdate || actionBusy === "download-binary"}
+              onClick={() => void handleCheckKernelUpdate()}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")} />
+              重新检查
+            </Button>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={actionBusy === "download-binary"}
+                onClick={() => setUpdateDialogOpen(false)}
+              >
+                关闭
+              </Button>
+              {updateInfo?.hasUpdate && updateInfo.canAutoUpdate && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={checkingUpdate || actionBusy !== null}
+                  onClick={() => void runRuntimeAction("download-binary")}
+                >
+                  {actionBusy === "download-binary" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  {actionBusy === "download-binary"
+                    ? updateInfo.installed
+                      ? "更新中…"
+                      : "下载中…"
+                    : updateInfo.installed
+                      ? `更新至 ${updateInfo.latestVersion}`
+                      : `下载 ${updateInfo.latestVersion}`}
+                </Button>
+              )}
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

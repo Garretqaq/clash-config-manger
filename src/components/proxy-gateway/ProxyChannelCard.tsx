@@ -71,6 +71,10 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 100 || index === 0 ? 0 : 1)} ${units[index]}`
 }
 
+export function formatSpeed(bytesPerSec: number): string {
+  return `${formatBytes(bytesPerSec)}/s`
+}
+
 function resolveScheme(channel: ProxyChannel, gateway: ProxyGatewaySettings): "http" | "socks5" {
   const protocol = channel.accessMode === "gateway" ? gateway.protocol : channel.protocol
   return protocol === "http" ? "http" : "socks5"
@@ -481,8 +485,10 @@ export function ProxyChannelCard({
     }
   }
 
+  const resolvedPassword = channel.password !== undefined ? channel.password : cachedPassword
+
   const ensurePassword = async (): Promise<string | null> => {
-    if (cachedPassword !== null) return cachedPassword
+    if (resolvedPassword !== null) return resolvedPassword
     if (loadingPassword) return null
     setLoadingPassword(true)
     try {
@@ -515,6 +521,10 @@ export function ProxyChannelCard({
       setShowPassword(false)
       return
     }
+    if (resolvedPassword !== null) {
+      setShowPassword(true)
+      return
+    }
     const pwd = await ensurePassword()
     if (pwd !== null) {
       setShowPassword(true)
@@ -522,6 +532,19 @@ export function ProxyChannelCard({
   }
 
   const handleCopyAddress = async () => {
+    if (channel.hasPassword) {
+      const pwd = resolvedPassword !== null ? resolvedPassword : await ensurePassword()
+      if (pwd === null) return
+      const ok = await copyToClipboard(copyTarget(channel, gateway, pwd || undefined))
+      if (ok) {
+        triggerCopiedFlag("address")
+        showToast({ title: "代理地址（含密码）已复制", variant: "success" })
+      } else {
+        setShowPassword(true)
+        showToast({ title: "密码已展开，请再次点击复制" })
+      }
+      return
+    }
     const ok = await copyToClipboard(copyTarget(channel, gateway))
     if (ok) {
       triggerCopiedFlag("address")
@@ -545,35 +568,16 @@ export function ProxyChannelCard({
   }
 
   const handleCopyPassword = async () => {
-    const pwd = cachedPassword !== null ? cachedPassword : await ensurePassword()
+    const pwd = resolvedPassword !== null ? resolvedPassword : await ensurePassword()
     if (pwd === null) return
     const ok = await copyToClipboard(pwd)
     if (ok) {
       triggerCopiedFlag("password")
       showToast({ title: "密码已复制", variant: "success" })
     } else {
-      // HTTP 环境下异步请求后浏览器可能收回剪贴板权限，自动展开方便再次点击或手动复制
+      // 浏览器收回剪贴板权限时，自动展开方便用户再次点击或手动复制
       setShowPassword(true)
       showToast({ title: "密码已展开，请再次点击复制" })
-    }
-  }
-
-  const handleCopyAddressWithPassword = async () => {
-    const pwd = channel.hasPassword
-      ? cachedPassword !== null
-        ? cachedPassword
-        : await ensurePassword()
-      : ""
-    if (pwd === null) return
-    const ok = await copyToClipboard(copyTarget(channel, gateway, pwd || undefined))
-    if (ok) {
-      triggerCopiedFlag("address")
-      showToast({ title: "含密码代理地址已复制", variant: "success" })
-    } else if (channel.hasPassword) {
-      setShowPassword(true)
-      showToast({ title: "密码已展开，请再次点击复制" })
-    } else {
-      showToast({ title: "复制失败", variant: "destructive" })
     }
   }
 
@@ -921,7 +925,13 @@ export function ProxyChannelCard({
                   )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{copiedAddress ? "已复制代理地址" : "复制代理地址"}</TooltipContent>
+              <TooltipContent>
+                {copiedAddress
+                  ? "已复制"
+                  : channel.hasPassword
+                    ? "复制代理地址（含密码）"
+                    : "复制代理地址"}
+              </TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -937,7 +947,7 @@ export function ProxyChannelCard({
               </TooltipTrigger>
               <TooltipContent>编辑通道</TooltipContent>
             </Tooltip>
-            <DropdownMenu>
+            <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon-sm" className="h-6 w-6" aria-label="更多操作">
                   <MoreHorizontal className="h-3.5 w-3.5" />
@@ -950,19 +960,13 @@ export function ProxyChannelCard({
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void handleCopyAddress()}>
                   <Copy className="h-3.5 w-3.5" />
-                  复制代理地址
+                  {channel.hasPassword ? "复制代理地址（含密码）" : "复制代理地址"}
                 </DropdownMenuItem>
                 {channel.hasPassword && (
-                  <>
-                    <DropdownMenuItem onSelect={() => void handleCopyAddressWithPassword()}>
-                      <Copy className="h-3.5 w-3.5" />
-                      复制含密码地址
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void handleCopyPassword()}>
-                      <Copy className="h-3.5 w-3.5" />
-                      复制代理密码
-                    </DropdownMenuItem>
-                  </>
+                  <DropdownMenuItem onSelect={() => void handleCopyPassword()}>
+                    <Copy className="h-3.5 w-3.5" />
+                    复制代理密码
+                  </DropdownMenuItem>
                 )}
                 <DropdownMenuItem
                   disabled={busy !== null || !channelStatus?.running}
@@ -1033,7 +1037,7 @@ export function ProxyChannelCard({
                           : "tracking-[0.16em] text-muted-foreground"
                       )}
                     >
-                      {showPassword ? cachedPassword ?? "" : "••••••••"}
+                      {showPassword ? resolvedPassword ?? "" : "••••••••"}
                     </span>
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -1087,30 +1091,61 @@ export function ProxyChannelCard({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-          <div className="flex items-center gap-3">
-            <span>
-              节点{" "}
-              <span className="font-mono font-semibold tabular-nums text-foreground">
-                {channelStatus?.nodeCount ?? 0}
+        <div className="space-y-1 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex items-center gap-3">
+              <span>
+                节点{" "}
+                <span className="font-mono font-semibold tabular-nums text-foreground">
+                  {channelStatus?.nodeCount ?? 0}
+                </span>
               </span>
-            </span>
-            <span>
-              连接{" "}
-              <span className="font-mono font-semibold tabular-nums text-foreground">
-                {channelStatus?.connections ?? 0}
+              <span>
+                连接{" "}
+                <span className="font-mono font-semibold tabular-nums text-foreground">
+                  {channelStatus?.connections ?? 0}
+                </span>
               </span>
-            </span>
+            </div>
+            <div
+              className="flex items-center gap-2 font-mono tabular-nums text-foreground"
+              title="本次运行累计流量"
+            >
+              <span className="inline-flex items-center gap-0.5">
+                <ArrowUp className="h-3 w-3 text-muted-foreground" />
+                {formatBytes(channelStatus?.upload ?? 0)}
+              </span>
+              <span className="inline-flex items-center gap-0.5">
+                <ArrowDown className="h-3 w-3 text-muted-foreground" />
+                {formatBytes(channelStatus?.download ?? 0)}
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-2 font-mono tabular-nums text-foreground">
-            <span className="inline-flex items-center gap-0.5">
-              <ArrowUp className="h-3 w-3 text-muted-foreground" />
-              {formatBytes(channelStatus?.upload ?? 0)}
-            </span>
-            <span className="inline-flex items-center gap-0.5">
-              <ArrowDown className="h-3 w-3 text-muted-foreground" />
-              {formatBytes(channelStatus?.download ?? 0)}
-            </span>
+
+          <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1">
+            <span>实时速率</span>
+            <div className="flex items-center gap-2 font-mono tabular-nums">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-0.5",
+                  (channelStatus?.uploadSpeed ?? 0) > 0 ? "text-foreground" : "text-muted-foreground"
+                )}
+              >
+                <ArrowUp className="h-3 w-3 text-muted-foreground" />
+                {formatSpeed(channelStatus?.uploadSpeed ?? 0)}
+              </span>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-0.5",
+                  (channelStatus?.downloadSpeed ?? 0) > 0
+                    ? "text-foreground"
+                    : "text-muted-foreground"
+                )}
+              >
+                <ArrowDown className="h-3 w-3 text-muted-foreground" />
+                {formatSpeed(channelStatus?.downloadSpeed ?? 0)}
+              </span>
+            </div>
           </div>
         </div>
 

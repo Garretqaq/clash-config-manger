@@ -413,6 +413,11 @@ export function ProxyChannelDialog({
       return
     }
     if (channel?.hasPassword && !passwordModified && loadedSavedPassword === null) {
+      if (channel.password !== undefined) {
+        setLoadedSavedPassword(channel.password)
+        setShowPassword(true)
+        return
+      }
       if (loadingPassword) return
       setLoadingPassword(true)
       try {

@@ -8,6 +8,7 @@ import {
   PROXY_DIRECT_NODE_ID,
   type ProxyChannelNodeStatus,
   type ProxyChannelRuntimeStatus,
+  type ProxyConnectionItem,
   type ProxyGatewaySettings,
   type ProxyNodeTestState,
   type ProxyProbeResult,
@@ -36,6 +37,7 @@ import {
   type RuntimeGroup,
   type RuntimeNode,
 } from './config-builder'
+import { TrafficTracker, type ConnectionsSnapshot, type TrafficSnapshot } from './traffic'
 
 export { channelMatchKey, connectionMatchKey, parseNodeConfig }
 
@@ -80,9 +82,12 @@ interface RuntimeState {
   buildErrors: BuildChannelError[]
   channels: BuiltChannel[]
   lastError: string | null
+  startedAt: string | null
+  binaryPath: string | null
   updatedAt: string | null
   logs: RuntimeLogLine[]
   nodeTests: Map<string, NodeTestCache>
+  traffic: TrafficTracker
   queue: Promise<unknown>
   restartTimer: NodeJS.Timeout | null
   restartAttempts: number
@@ -95,6 +100,13 @@ function getNodeTests(state: RuntimeState): Map<string, NodeTestCache> {
     state.nodeTests = new Map<string, NodeTestCache>()
   }
   return state.nodeTests
+}
+
+function getTrafficTracker(state: RuntimeState): TrafficTracker {
+  if (!state.traffic) {
+    state.traffic = new TrafficTracker()
+  }
+  return state.traffic
 }
 
 function getState(): RuntimeState {
@@ -113,9 +125,12 @@ function getState(): RuntimeState {
       buildErrors: [],
       channels: [],
       lastError: null,
+      startedAt: null,
+      binaryPath: null,
       updatedAt: null,
       logs: [],
       nodeTests: new Map<string, NodeTestCache>(),
+      traffic: new TrafficTracker(),
       queue: Promise.resolve(),
       restartTimer: null,
       restartAttempts: 0,
@@ -334,6 +349,8 @@ function spawnProcess(state: RuntimeState, binary: string, configPath: string) {
   })
   state.child = child
   state.running = true
+  state.startedAt = new Date().toISOString()
+  state.binaryPath = binary
   // 不在这里重置 restartAttempts / lastError，需等 API 实际就绪才视为恢复成功
   attachLogs(state, child)
   appendLog(state, 'system', `Mihomo 已启动（pid ${child.pid ?? '?'}）`)
@@ -342,6 +359,7 @@ function spawnProcess(state: RuntimeState, binary: string, configPath: string) {
     if (state.child !== child) return
     state.child = null
     state.running = false
+    state.startedAt = null
     scheduleRestart(state, `Mihomo 启动失败: ${error.message}`)
   })
 
@@ -349,6 +367,7 @@ function spawnProcess(state: RuntimeState, binary: string, configPath: string) {
     if (state.child !== child) return
     state.child = null
     state.running = false
+    state.startedAt = null
     if (state.stopping) {
       appendLog(state, 'system', 'Mihomo 已停止')
       return
@@ -362,6 +381,7 @@ async function stopProcess(): Promise<void> {
   const child = state.child
   if (!child) {
     state.running = false
+    state.startedAt = null
     return
   }
   state.stopping = true
@@ -382,9 +402,11 @@ async function stopProcess(): Promise<void> {
   })
   state.child = null
   state.running = false
+  state.startedAt = null
   state.stopping = false
   state.restartAttempts = 0
   getNodeTests(state).clear()
+  getTrafficTracker(state).reset()
 }
 
 interface ApiProxyGroup {
@@ -398,14 +420,7 @@ interface ApiProxiesResponse {
   proxies?: Record<string, ApiProxyGroup>
 }
 
-interface ApiConnections {
-  connections?: Array<{
-    id: string
-    upload?: number
-    download?: number
-    metadata?: { inboundUser?: string; inboundName?: string }
-  }>
-}
+type ApiConnections = ConnectionsSnapshot
 
 function resolveActiveNode(channel: BuiltChannel, proxyGroup: ApiProxyGroup | undefined) {
   const nowTag = proxyGroup?.now
@@ -454,6 +469,7 @@ async function doReconcile(): Promise<void> {
   const binary = resolveMihomoBinary()
   state.installed = Boolean(binary)
   state.version = binary ? readMihomoVersion(binary) : null
+  state.binaryPath = binary
 
   const hasBuildable = result.channels.length > 0
   if (!hasBuildable) {
@@ -535,12 +551,27 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
     gatewayEnabled: state.gatewayEnabled,
     channels: [],
     buildErrors: state.buildErrors,
+    uploadTotal: 0,
+    downloadTotal: 0,
+    uploadSpeed: 0,
+    downloadSpeed: 0,
+    memory: 0,
+    pid: state.running ? (state.child?.pid ?? null) : null,
+    startedAt: state.running ? state.startedAt : null,
+    binaryPath: state.binaryPath ?? null,
+    tcpConnections: 0,
+    udpConnections: 0,
+    peakUploadSpeed: 0,
+    peakUploadAt: null,
+    peakDownloadSpeed: 0,
+    peakDownloadAt: null,
+    history: [],
     updatedAt: state.updatedAt,
     lastError: state.lastError,
   }
 
   let proxyGroups: Record<string, ApiProxyGroup> = {}
-  let connections: ApiConnections['connections'] = []
+  let traffic: TrafficSnapshot | null = null
   if (state.running) {
     try {
       const [proxiesRes, conns] = await Promise.all([
@@ -548,21 +579,23 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
         mihomoApi<ApiConnections>('GET', '/connections'),
       ])
       proxyGroups = proxiesRes?.proxies ?? {}
-      connections = conns.connections ?? []
+      traffic = getTrafficTracker(state).update(Date.now(), conns)
+      base.uploadTotal = traffic.uploadTotal
+      base.downloadTotal = traffic.downloadTotal
+      base.uploadSpeed = traffic.uploadSpeed
+      base.downloadSpeed = traffic.downloadSpeed
+      base.memory = traffic.memory
+      base.tcpConnections = traffic.tcpConnections
+      base.udpConnections = traffic.udpConnections
+      base.peakUploadSpeed = traffic.peakUploadSpeed
+      base.peakUploadAt = traffic.peakUploadAt
+      base.peakDownloadSpeed = traffic.peakDownloadSpeed
+      base.peakDownloadAt = traffic.peakDownloadAt
+      base.history = traffic.history
+      base.updatedAt = new Date().toISOString()
     } catch (error) {
       base.lastError = base.lastError ?? (error instanceof Error ? error.message : '读取运行状态失败')
     }
-  }
-
-  const usage = new Map<string, { connections: number; upload: number; download: number }>()
-  for (const conn of connections) {
-    const key = connectionMatchKey(conn.metadata)
-    if (!key) continue
-    const entry = usage.get(key) ?? { connections: 0, upload: 0, download: 0 }
-    entry.connections += 1
-    entry.upload += conn.upload ?? 0
-    entry.download += conn.download ?? 0
-    usage.set(key, entry)
   }
 
   const nodeTests = getNodeTests(state)
@@ -585,6 +618,7 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
     const activeNodeInfo = active.activeNodeId
       ? exitNodes.find((item) => item.nodeId === active.activeNodeId)
       : undefined
+    const channelTraffic = traffic?.channels.get(key)
     return {
       channelId: channel.channelId,
       running: state.running && (channel.accessMode === 'standalone' || state.gatewayEnabled),
@@ -596,9 +630,11 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
       activeLatency: activeNodeInfo?.latency ?? null,
       activeTestStatus: activeNodeInfo?.testStatus ?? 'untested',
       activeTestError: activeNodeInfo?.testError ?? null,
-      connections: usage.get(key)?.connections ?? 0,
-      upload: usage.get(key)?.upload ?? 0,
-      download: usage.get(key)?.download ?? 0,
+      connections: channelTraffic?.connections ?? 0,
+      upload: channelTraffic?.upload ?? 0,
+      download: channelTraffic?.download ?? 0,
+      uploadSpeed: channelTraffic?.uploadSpeed ?? 0,
+      downloadSpeed: channelTraffic?.downloadSpeed ?? 0,
       lastError: buildError?.error ?? null,
     }
   })
@@ -905,4 +941,81 @@ export function channelProxyTag(channelId: string): string {
 
 export function channelNodeTag(channelId: string, nodeId: string): string {
   return exitNodeTag(channelId, nodeId)
+}
+
+/** 列出当前所有活跃连接明细（已映射通道名称与可读出口节点名） */
+export async function listActiveConnections(): Promise<ProxyConnectionItem[]> {
+  const state = getState()
+  if (!state.running) return []
+
+  const data = await mihomoApi<ApiConnections>('GET', '/connections')
+  const channelByKey = new Map<string, { channelId: string; channelName: string }>()
+  const nodeNameByTag = new Map<string, string>()
+
+  for (const ch of state.channels) {
+    const key = channelMatchKey(ch)
+    if (key) {
+      channelByKey.set(key, { channelId: ch.channelId, channelName: ch.channelName })
+    }
+    for (const node of ch.nodes) {
+      nodeNameByTag.set(node.tag, node.nodeName)
+    }
+  }
+
+  const items: ProxyConnectionItem[] = (data.connections ?? []).map((conn) => {
+    const meta = conn.metadata
+    const key = connectionMatchKey(meta)
+    const chInfo = key ? channelByKey.get(key) : undefined
+    const chains = Array.isArray(conn.chains) ? conn.chains : []
+
+    let outboundName = ''
+    for (const tag of chains) {
+      const mapped = nodeNameByTag.get(tag)
+      if (mapped) {
+        outboundName = mapped
+        break
+      }
+    }
+    if (!outboundName) {
+      outboundName = chains[0] || 'DIRECT'
+    }
+
+    const host = meta?.host?.trim() || meta?.destinationIP?.trim() || '未知'
+    const destinationIP = meta?.destinationIP?.trim() || ''
+    const destinationPort = meta?.destinationPort ? String(meta.destinationPort) : ''
+    const rule = [conn.rule, conn.rulePayload].filter(Boolean).join(' ')
+
+    return {
+      id: conn.id,
+      host,
+      destinationIP,
+      destinationPort,
+      network: (meta?.network || '').toUpperCase(),
+      inboundType: meta?.type || '',
+      channelId: chInfo?.channelId ?? null,
+      channelName: chInfo?.channelName ?? null,
+      outboundName,
+      rule,
+      upload: typeof conn.upload === 'number' && Number.isFinite(conn.upload) ? conn.upload : 0,
+      download: typeof conn.download === 'number' && Number.isFinite(conn.download) ? conn.download : 0,
+      start: conn.start ?? '',
+    }
+  })
+
+  items.sort((a, b) => b.download + b.upload - (a.download + a.upload))
+  return items
+}
+
+/** 断开单条活跃连接 */
+export async function closeConnection(connectionId: string): Promise<void> {
+  const state = getState()
+  if (!state.running) return
+  await mihomoApi('DELETE', `/connections/${encodeURIComponent(connectionId)}`)
+}
+
+/** 断开当前全部活跃连接 */
+export async function closeAllConnections(): Promise<void> {
+  const state = getState()
+  if (!state.running) return
+  await mihomoApi('DELETE', '/connections')
 }

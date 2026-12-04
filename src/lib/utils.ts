@@ -27,34 +27,53 @@ export function formatDateTime(date: Date | string): string {
   })
 }
 
+function execCommandCopy(text: string): boolean {
+  if (typeof document === "undefined") {
+    return false
+  }
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const container =
+    active?.closest('[role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]') ??
+    document.body
+  const textarea = document.createElement("textarea")
+  textarea.value = text
+  textarea.setAttribute("readonly", "")
+  textarea.style.position = "fixed"
+  textarea.style.top = "0"
+  textarea.style.left = "0"
+  textarea.style.width = "1px"
+  textarea.style.height = "1px"
+  textarea.style.padding = "0"
+  textarea.style.border = "0"
+  textarea.style.opacity = "0"
+  container.appendChild(textarea)
+  try {
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    textarea.setSelectionRange(0, text.length)
+    return document.execCommand("copy")
+  } finally {
+    container.removeChild(textarea)
+    active?.focus?.({ preventScroll: true })
+  }
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
   try {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    if (
+      typeof window !== "undefined" &&
+      window.isSecureContext &&
+      typeof navigator !== "undefined" &&
+      navigator.clipboard?.writeText
+    ) {
       try {
         await navigator.clipboard.writeText(text)
         return true
       } catch {
-        // 降级到 execCommand（部分 HTTP 环境或权限受限时 writeText 会抛错）
+        // 降级到 execCommand（权限受限时 writeText 会抛错）
       }
     }
-    if (typeof document === "undefined") {
-      return false
-    }
-    const textarea = document.createElement("textarea")
-    textarea.value = text
-    textarea.setAttribute("readonly", "")
-    textarea.style.position = "fixed"
-    textarea.style.top = "-9999px"
-    textarea.style.left = "-9999px"
-    textarea.style.opacity = "0"
-    document.body.appendChild(textarea)
-    try {
-      textarea.focus()
-      textarea.select()
-      return document.execCommand("copy")
-    } finally {
-      document.body.removeChild(textarea)
-    }
+    return execCommandCopy(text)
   } catch {
     return false
   }

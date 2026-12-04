@@ -4,7 +4,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { gunzipSync, inflateRawSync } from 'node:zlib'
-import type { ProxyGatewaySettings } from '../types'
+import type { MihomoUpdateInfo, ProxyGatewaySettings } from '../types'
 
 /**
  * Mihomo 二进制探测、安装与运行环境判断。
@@ -166,6 +166,15 @@ export interface GithubAsset {
 }
 
 const RELEASE_API_URL = 'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest'
+const RELEASE_PAGE_URL = 'https://github.com/MetaCubeX/mihomo/releases/latest'
+const CHECK_UPDATE_TIMEOUT_MS = 15_000
+
+interface GithubReleaseResponse {
+  tag_name?: string
+  html_url?: string
+  published_at?: string
+  assets?: GithubAsset[]
+}
 
 function escapeRegex(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -265,28 +274,90 @@ export function extractBinaryFromArchive(archive: Buffer, assetName: string): Bu
   return gunzipSync(archive)
 }
 
-async function fetchReleaseJson(url: string): Promise<{ assets?: GithubAsset[] }> {
+async function fetchReleaseJson(
+  url: string,
+  timeoutMs = DOWNLOAD_TIMEOUT_MS
+): Promise<GithubReleaseResponse> {
   const response = await fetch(url, {
     headers: { 'User-Agent': 'clash-config-manage', Accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) {
     throw new Error(`查询 Mihomo 版本失败: HTTP ${response.status}`)
   }
-  return (await response.json()) as { assets?: GithubAsset[] }
+  return (await response.json()) as GithubReleaseResponse
+}
+
+async function resolveTagByRedirectUrl(url: string, timeoutMs: number): Promise<string> {
+  const response = await fetch(url, {
+    method: 'HEAD',
+    redirect: 'follow',
+    headers: { 'User-Agent': 'clash-config-manage' },
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  if (!response.ok) {
+    throw new Error(`查询 Mihomo 版本失败: HTTP ${response.status}`)
+  }
+  const tag = response.url.replace(/\/+$/, '').split('/').pop() ?? ''
+  if (!/^v\d/.test(tag)) {
+    throw new Error(`未能解析 Mihomo 最新版本标签: ${response.url}`)
+  }
+  return tag
+}
+
+async function fallbackReleaseByRedirect(timeoutMs: number): Promise<GithubReleaseResponse> {
+  let tag: string
+  try {
+    tag = await resolveTagByRedirectUrl(RELEASE_PAGE_URL, timeoutMs)
+  } catch (directError) {
+    const proxiedUrl = withDownloadProxy(RELEASE_PAGE_URL)
+    if (proxiedUrl === RELEASE_PAGE_URL) throw directError
+    tag = await resolveTagByRedirectUrl(proxiedUrl, timeoutMs)
+  }
+
+  const platformName = osName()
+  const arch = archName()
+  const ext = platformName === 'windows' ? 'zip' : 'gz'
+  const assetName =
+    arch === 'amd64'
+      ? `mihomo-${platformName}-${arch}-compatible-${tag}.${ext}`
+      : `mihomo-${platformName}-${arch}-${tag}.${ext}`
+
+  return {
+    tag_name: tag,
+    html_url: `https://github.com/MetaCubeX/mihomo/releases/tag/${tag}`,
+    assets: [
+      {
+        name: assetName,
+        browser_download_url: `https://github.com/MetaCubeX/mihomo/releases/download/${tag}/${assetName}`,
+      },
+    ],
+  }
+}
+
+async function fetchLatestRelease(timeoutMs = DOWNLOAD_TIMEOUT_MS): Promise<GithubReleaseResponse> {
+  // 优先直连 GitHub API；失败且配置了下载代理时走代理 API，最后用 releases/latest 重定向兜底
+  try {
+    return await fetchReleaseJson(RELEASE_API_URL, timeoutMs)
+  } catch (directError) {
+    const proxiedUrl = withDownloadProxy(RELEASE_API_URL)
+    if (proxiedUrl !== RELEASE_API_URL) {
+      try {
+        return await fetchReleaseJson(proxiedUrl, timeoutMs)
+      } catch {
+        // 继续尝试重定向兜底
+      }
+    }
+    try {
+      return await fallbackReleaseByRedirect(timeoutMs)
+    } catch {
+      throw directError
+    }
+  }
 }
 
 async function findReleaseAsset(): Promise<GithubAsset> {
-  // 优先直连 GitHub API；失败且配置了下载代理时再走代理兜底（部分 ghproxy 仅加速文件下载而不代理 api.github.com）
-  let data: { assets?: GithubAsset[] }
-  try {
-    data = await fetchReleaseJson(RELEASE_API_URL)
-  } catch (directError) {
-    const proxiedUrl = withDownloadProxy(RELEASE_API_URL)
-    if (proxiedUrl === RELEASE_API_URL) throw directError
-    data = await fetchReleaseJson(proxiedUrl)
-  }
-
+  const data = await fetchLatestRelease()
   const assets = Array.isArray(data.assets) ? data.assets : []
   const platformName = osName()
   const arch = archName()
@@ -295,6 +366,56 @@ async function findReleaseAsset(): Promise<GithubAsset> {
     throw new Error(`未找到匹配当前平台（${platformName}-${arch}）的 Mihomo 安装包`)
   }
   return asset
+}
+
+/**
+ * 检查 GitHub 最新稳定版 Mihomo 与当前本地版本对比信息。
+ */
+export async function checkLatestMihomoRelease(): Promise<
+  { ok: true; info: MihomoUpdateInfo } | { ok: false; error: string }
+> {
+  try {
+    const binary = resolveMihomoBinary()
+    const installed = Boolean(binary)
+    const currentVersion = binary ? readMihomoVersion(binary) : null
+
+    const data = await fetchLatestRelease(CHECK_UPDATE_TIMEOUT_MS)
+    const latestVersion = data.tag_name?.trim()
+    if (!latestVersion) {
+      throw new Error('未能解析最新 Mihomo 版本号')
+    }
+
+    const platformName = osName()
+    const arch = archName()
+    const assets = Array.isArray(data.assets) ? data.assets : []
+    const asset = selectReleaseAsset(assets, platformName, arch)
+    const hasUpdate = !installed || compareMihomoVersions(latestVersion, currentVersion) > 0
+    const envBin = process.env.MIHOMO_BIN?.trim()
+    const canAutoUpdate = !envBin && Boolean(asset)
+    const cannotUpdateReason = envBin
+      ? '已通过环境变量 MIHOMO_BIN 固定内核路径，无法在线更新'
+      : !asset
+        ? `未找到匹配当前平台（${platformName}-${arch}）的官方安装包`
+        : null
+
+    return {
+      ok: true,
+      info: {
+        installed,
+        currentVersion,
+        latestVersion,
+        hasUpdate,
+        releaseUrl:
+          data.html_url || `https://github.com/MetaCubeX/mihomo/releases/tag/${latestVersion}`,
+        publishedAt: data.published_at ?? null,
+        assetName: asset?.name ?? null,
+        canAutoUpdate,
+        cannotUpdateReason,
+      },
+    }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : '检查 Mihomo 更新失败' }
+  }
 }
 
 export interface InstallMihomoOptions {

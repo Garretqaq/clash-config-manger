@@ -22,6 +22,7 @@ import {
   type RuntimeNode,
 } from './config-builder'
 import { compareMihomoVersions, extractBinaryFromArchive, selectReleaseAsset } from './binary'
+import { TrafficTracker } from './traffic'
 import { requestViaTunnel } from './probe'
 import {
   CHANNEL_USERNAME_REGEX,
@@ -915,6 +916,154 @@ async function runAsyncChecks() {
     ])
     fs.rmSync(certDir, { recursive: true, force: true })
   }
+}
+
+// ---------- TrafficTracker 累计流量与实时速率 ----------
+{
+  const tracker = new TrafficTracker()
+
+  // 1. 首次采样：累计值正确、速率必须为 0，且记录协议数/内存/第 1 条历史
+  const s1 = tracker.update(10_000, {
+    uploadTotal: 1024,
+    downloadTotal: 2048,
+    memory: 12_000_000,
+    connections: [
+      {
+        id: 'c1',
+        upload: 1024,
+        download: 2048,
+        metadata: { network: 'tcp', inboundName: 'gateway', inboundUser: 'u1' },
+      },
+      {
+        id: 'c2',
+        upload: 0,
+        download: 0,
+        metadata: { network: 'udp', inboundName: 'gateway', inboundUser: 'u1' },
+      },
+    ],
+  })
+  assert.strictEqual(s1.uploadTotal, 1024)
+  assert.strictEqual(s1.downloadTotal, 2048)
+  assert.strictEqual(s1.uploadSpeed, 0)
+  assert.strictEqual(s1.downloadSpeed, 0)
+  assert.strictEqual(s1.memory, 12_000_000)
+  assert.strictEqual(s1.tcpConnections, 1)
+  assert.strictEqual(s1.udpConnections, 1)
+  assert.strictEqual(s1.history.length, 1)
+  assert.deepStrictEqual(s1.channels.get('gateway:u1'), {
+    connections: 2,
+    upload: 1024,
+    download: 2048,
+    uploadSpeed: 0,
+    downloadSpeed: 0,
+  })
+
+  // 2. 正常增量采样（+3000ms）：累计递增，速率为 Δbytes / 3s，峰值同步更新
+  const s2 = tracker.update(13_000, {
+    uploadTotal: 4096,
+    downloadTotal: 8192,
+    memory: 15_000_000,
+    connections: [
+      { id: 'c1', upload: 4096, download: 8192, metadata: { network: 'tcp', inboundName: 'gateway', inboundUser: 'u1' } },
+    ],
+  })
+  assert.strictEqual(s2.uploadTotal, 4096)
+  assert.strictEqual(s2.downloadTotal, 8192)
+  assert.strictEqual(s2.uploadSpeed, 1024)
+  assert.strictEqual(s2.downloadSpeed, 2048)
+  assert.strictEqual(s2.peakUploadSpeed, 1024)
+  assert.strictEqual(s2.peakDownloadSpeed, 2048)
+  assert.strictEqual(s2.history.length, 2)
+  assert.deepStrictEqual(s2.channels.get('gateway:u1'), {
+    connections: 1,
+    upload: 4096,
+    download: 8192,
+    uploadSpeed: 1024,
+    downloadSpeed: 2048,
+  })
+
+  // 3. 短时间重复轮询（+200ms < 1000ms）：累计即时更新，速率保持上次有效值，不追加重复历史点
+  const s3 = tracker.update(13_200, {
+    uploadTotal: 5096,
+    downloadTotal: 9192,
+    connections: [
+      { id: 'c1', upload: 5096, download: 9192, metadata: { network: 'tcp', inboundName: 'gateway', inboundUser: 'u1' } },
+    ],
+  })
+  assert.strictEqual(s3.uploadTotal, 5096)
+  assert.strictEqual(s3.downloadTotal, 9192)
+  assert.strictEqual(s3.uploadSpeed, 1024)
+  assert.strictEqual(s3.downloadSpeed, 2048)
+  assert.strictEqual(s3.history.length, 2)
+  assert.strictEqual(s3.channels.get('gateway:u1')?.upload, 5096)
+  assert.strictEqual(s3.channels.get('gateway:u1')?.uploadSpeed, 1024)
+
+  // 4. 活跃连接关闭后：累计流量保持不回落，速率回落后峰值仍保留
+  const s4 = tracker.update(16_000, {
+    uploadTotal: 5096,
+    downloadTotal: 9192,
+    connections: [],
+  })
+  assert.strictEqual(s4.uploadTotal, 5096)
+  assert.strictEqual(s4.downloadTotal, 9192)
+  assert.strictEqual(s4.uploadSpeed, 333)
+  assert.strictEqual(s4.downloadSpeed, 333)
+  assert.strictEqual(s4.peakUploadSpeed, 1024)
+  assert.strictEqual(s4.peakDownloadSpeed, 2048)
+  assert.deepStrictEqual(s4.channels.get('gateway:u1'), {
+    connections: 0,
+    upload: 5096,
+    download: 9192,
+    uploadSpeed: 333,
+    downloadSpeed: 333,
+  })
+
+  const s4Idle = tracker.update(19_000, {
+    uploadTotal: 5096,
+    downloadTotal: 9192,
+    connections: [],
+  })
+  assert.strictEqual(s4Idle.uploadTotal, 5096)
+  assert.strictEqual(s4Idle.downloadTotal, 9192)
+  assert.strictEqual(s4Idle.uploadSpeed, 0)
+  assert.strictEqual(s4Idle.downloadSpeed, 0)
+  assert.strictEqual(s4Idle.peakUploadSpeed, 1024)
+  assert.strictEqual(s4Idle.peakDownloadSpeed, 2048)
+  assert.deepStrictEqual(s4Idle.channels.get('gateway:u1'), {
+    connections: 0,
+    upload: 5096,
+    download: 9192,
+    uploadSpeed: 0,
+    downloadSpeed: 0,
+  })
+
+  // 5. 环形历史点上限验证（> 60 次采样保持最多 60 条）
+  let lastSnap = s4Idle
+  for (let i = 1; i <= 70; i += 1) {
+    lastSnap = tracker.update(19_000 + i * 3_000, {
+      uploadTotal: 5096,
+      downloadTotal: 9192,
+      connections: [],
+    })
+  }
+  assert.strictEqual(lastSnap.history.length, 60)
+
+  // 6. reset() 后计数、速率、峰值与历史全部清零
+  tracker.reset()
+  const s5 = tracker.update(300_000, {
+    uploadTotal: 0,
+    downloadTotal: 0,
+    connections: [],
+  })
+  assert.strictEqual(s5.uploadTotal, 0)
+  assert.strictEqual(s5.downloadTotal, 0)
+  assert.strictEqual(s5.uploadSpeed, 0)
+  assert.strictEqual(s5.downloadSpeed, 0)
+  assert.strictEqual(s5.peakUploadSpeed, 0)
+  assert.strictEqual(s5.peakDownloadSpeed, 0)
+  assert.strictEqual(s5.peakUploadAt, null)
+  assert.strictEqual(s5.history.length, 1)
+  assert.strictEqual(s5.channels.get('gateway:u1'), undefined)
 }
 
 runAsyncChecks()

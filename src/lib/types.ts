@@ -270,7 +270,7 @@ export interface ProxyChannel {
   sortOrder: number
   accessMode: ProxyAccessMode
   username: string
-  /** 回传前端时用 hasPassword 代替明文密码 */
+  /** 仅鉴权后的管理端接口返回，用于查看与同步复制 */
   password?: string
   hasPassword?: boolean
   listenAddress: string
@@ -316,9 +316,37 @@ export interface ProxyChannelRuntimeStatus {
   activeTestStatus?: ProxyNodeTestState
   activeTestError?: string | null
   connections: number
+  /** 通道本次内核运行期累计上行/下行字节数 */
   upload: number
   download: number
+  /** 通道实时上行/下行速率（字节/秒） */
+  uploadSpeed: number
+  downloadSpeed: number
   lastError?: string | null
+}
+
+export interface ProxyRuntimeHistoryPoint {
+  at: string
+  uploadSpeed: number
+  downloadSpeed: number
+  connections: number
+  memory: number
+}
+
+export interface ProxyConnectionItem {
+  id: string
+  host: string
+  destinationIP: string
+  destinationPort: string
+  network: string
+  inboundType: string
+  channelId: string | null
+  channelName: string | null
+  outboundName: string
+  rule: string
+  upload: number
+  download: number
+  start: string
 }
 
 export interface ProxyRuntimeStatus {
@@ -328,8 +356,38 @@ export interface ProxyRuntimeStatus {
   gatewayEnabled: boolean
   channels: ProxyChannelRuntimeStatus[]
   buildErrors: Array<{ channelId: string; channelName: string; error: string }>
+  /** 内核本次运行期累计总流量（字节） */
+  uploadTotal: number
+  downloadTotal: number
+  /** 内核当前实时总速率（字节/秒） */
+  uploadSpeed: number
+  downloadSpeed: number
+  /** 内核内存占用（字节，来自 Mihomo /connections.memory） */
+  memory: number
+  pid: number | null
+  startedAt: string | null
+  binaryPath: string | null
+  tcpConnections: number
+  udpConnections: number
+  peakUploadSpeed: number
+  peakUploadAt: string | null
+  peakDownloadSpeed: number
+  peakDownloadAt: string | null
+  history: ProxyRuntimeHistoryPoint[]
   updatedAt: string | null
   lastError: string | null
+}
+
+export interface MihomoUpdateInfo {
+  installed: boolean
+  currentVersion: string | null
+  latestVersion: string
+  hasUpdate: boolean
+  releaseUrl: string
+  publishedAt: string | null
+  assetName: string | null
+  canAutoUpdate: boolean
+  cannotUpdateReason: string | null
 }
 
 export interface ProxyProbeResult {
