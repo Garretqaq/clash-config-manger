@@ -22,7 +22,7 @@
 **Clash Config Manager** 是一款完全自托管的 Clash / Mihomo 配置控制面与代理网关面板。适合手里有多个机场订阅与自建节点、需要把节点重新编排分组、按自己的规则集稳定输出 YAML，且不愿把订阅地址与配置明文交给第三方在线转换服务的人。所有数据与凭据仅保留在本地 `data/` 目录或自建 MySQL 中。
 
 <p align="center">
-  <img src="./assets/readme/showcase.png" width="100%" alt="Clash Config Manager 双核心工作台概览：左侧为可视化配置编排面板，右侧为内置 Mihomo 代理网关与实时速率洞察面板">
+  <img src="./assets/readme/screenshot-configs.png" width="100%" alt="Clash Config Manager 可视化配置编排工作台真实界面：展示左侧导航、节点池与远程代理集、策略组拖拽编排、整组引用及分段 YAML 视图">
 </p>
 
 ---
@@ -43,6 +43,23 @@
 - **动态分享链接**：生成带访问令牌的 `?token=xxx` 订阅链接（支持设置过期时间与备注）；启用「动态」后每次客户端拉取均按当前最新节点与规则实时生成 YAML，调整策略后客户端刷新即生效，订阅 URL 无需更换。
 - **连通性测活与公网防护**：内置 TCP / TLS / QUIC 批量握手测活；面板登录配备图形验证码、失败次数锁定、内存级接口限流与 `jose` JWT 鉴权。
 
+### 更多界面实拍
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="./assets/readme/screenshot-nodes.png"><img src="./assets/readme/screenshot-nodes.png" width="100%" alt="节点与分组管理实拍界面：展示多协议节点、分组类型、延迟测活徽章与批量操作"></a>
+      <br>
+      <sub><b>节点与分组管理</b>（多协议接入 · 批量连通性测活）</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="./assets/readme/screenshot-rule-sets.png"><img src="./assets/readme/screenshot-rule-sets.png" width="100%" alt="规则集管理实拍界面：展示规则集库预设、配置引用计数、托管规则集与规则片段"></a>
+      <br>
+      <sub><b>规则集与规则片段</b>（预设库 · 托管下发 · 联动重生成）</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 系统架构
@@ -60,7 +77,7 @@
 ## 内置代理网关
 
 <p align="center">
-  <img src="./assets/readme/proxy-gateway.png" width="100%" alt="内置 Mihomo 代理网关特性：双接入模式、四类选路与本机直连、最多 5 跳前置跳板链、真代理测速与流量洞察">
+  <img src="./assets/readme/screenshot-proxy-gateway.png" width="100%" alt="内置 Mihomo 代理网关实拍界面：展示运行中的共享网关端口、多通道卡片、选路策略、前置跳板链及本机直连切换">
 </p>
 
 除下发客户端配置外，系统在 `/proxy-gateway` 侧边栏入口内置了由后台常驻 **Mihomo（Clash.Meta）内核**驱动的代理网关，直接将节点池转化为本机程序、内网设备或订阅拉取共用的 SOCKS5 / HTTP 出口：
