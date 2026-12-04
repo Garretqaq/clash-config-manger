@@ -1,9 +1,12 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Check,
+  CheckCircle2,
   Copy,
   Globe2,
   Loader2,
@@ -13,6 +16,7 @@ import {
   RefreshCw,
   Trash2,
   Unplug,
+  X,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -49,8 +53,10 @@ import {
   type ProxyChannel,
   type ProxyChannelNodeStatus,
   type ProxyChannelRuntimeStatus,
+  type ProxyEgressInfo,
   type ProxyGatewaySettings,
   type ProxyNodeTestState,
+  type ProxyProbeResult,
 } from "@/lib/types"
 
 export function formatBytes(bytes: number): string {
@@ -90,6 +96,45 @@ interface LocalNodeTest {
   error: string | null
 }
 
+interface ProbeRecord extends ProxyProbeResult {
+  checkedAt: string
+  nodeName: string | null
+}
+
+interface EgressRecord extends ProxyEgressInfo {
+  checkedAt: string
+  nodeName: string | null
+}
+
+interface ActionNotice {
+  tone: "success" | "destructive"
+  title: string
+  detail?: string
+  at: string
+}
+
+interface RunActionOptions {
+  successToast?: string
+  silentErrorToast?: boolean
+}
+
+interface RunActionResult {
+  ok: boolean
+  data?: Record<string, unknown>
+  error?: string
+}
+
+const BUSY_ACTION_LABELS: Record<string, string> = {
+  test: "正在执行真代理测速...",
+  probe: "正在连通探测...",
+  ip: "正在查询出口 IP...",
+  disconnect: "正在断开连接...",
+}
+
+function formatCheckedTime(): string {
+  return new Date().toLocaleTimeString("zh-CN", { hour12: false })
+}
+
 function renderLatencyBadge(
   testStatus?: ProxyNodeTestState,
   latency?: number | null,
@@ -126,6 +171,209 @@ function renderLatencyBadge(
   return null
 }
 
+function DismissButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      onClick={onClick}
+    >
+      <X className="h-3 w-3" />
+    </button>
+  )
+}
+
+interface ChannelDiagnosticPanelProps {
+  busy: string | null
+  probeRecord: ProbeRecord | null
+  egressRecord: EgressRecord | null
+  actionNotice: ActionNotice | null
+  copiedIp: boolean
+  activeNodeName: string | null
+  onCopyIp: (ip: string) => void
+  onDismissProbe: () => void
+  onDismissEgress: () => void
+  onDismissNotice: () => void
+}
+
+function ChannelDiagnosticPanel({
+  busy,
+  probeRecord,
+  egressRecord,
+  actionNotice,
+  copiedIp,
+  activeNodeName,
+  onCopyIp,
+  onDismissProbe,
+  onDismissEgress,
+  onDismissNotice,
+}: ChannelDiagnosticPanelProps) {
+  const busyLabel = busy ? BUSY_ACTION_LABELS[busy] : undefined
+  const showEgress = Boolean(egressRecord && busy !== "ip")
+  const showProbe = Boolean(probeRecord && busy !== "probe")
+  const showNotice = Boolean(actionNotice && busy !== "test" && busy !== "disconnect")
+
+  if (!busyLabel && !showEgress && !showProbe && !showNotice) {
+    return null
+  }
+
+  const egressIp = egressRecord?.ip ?? null
+  const egressMetaParts = egressRecord
+    ? [egressRecord.country, egressRecord.city, egressRecord.isp].filter(Boolean)
+    : []
+  const egressStaleNode = Boolean(
+    egressRecord?.nodeName && activeNodeName && egressRecord.nodeName !== activeNodeName
+  )
+  const probeStaleNode = Boolean(
+    probeRecord?.nodeName && activeNodeName && probeRecord.nodeName !== activeNodeName
+  )
+
+  return (
+    <div className="animate-fade-in divide-y divide-border/60 rounded-md border border-border/80 bg-muted/25 text-[12px]">
+      {busyLabel && (
+        <div className="flex items-center gap-2 px-2.5 py-2 text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+          <span>{busyLabel}</span>
+        </div>
+      )}
+
+      {showEgress && egressRecord && (
+        <div className="px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {egressRecord.ok ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
+            )}
+            <span className="font-medium text-foreground">
+              {egressRecord.ok ? "出口 IP" : "出口 IP 查询失败"}
+            </span>
+            {egressRecord.ok && (
+              <>
+                <span className="select-all font-mono font-semibold text-foreground">
+                  {egressIp ?? "未知"}
+                </span>
+                {egressIp && (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    onClick={() => onCopyIp(egressIp)}
+                  >
+                    {copiedIp ? (
+                      <>
+                        <Check className="h-2.5 w-2.5 text-success" />
+                        <span className="text-success">已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-2.5 w-2.5" />
+                        <span>复制</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                {renderLatencyBadge("ok", egressRecord.latency)}
+              </>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                {egressRecord.checkedAt}
+              </span>
+              <DismissButton label="关闭出口 IP 结果" onClick={onDismissEgress} />
+            </div>
+          </div>
+          {egressRecord.ok && (egressMetaParts.length > 0 || egressStaleNode) && (
+            <p className="mt-1 pl-5 text-[11px] text-muted-foreground">
+              {[
+                egressMetaParts.join(" · "),
+                egressStaleNode ? `（原出口：${egressRecord.nodeName}）` : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            </p>
+          )}
+          {!egressRecord.ok && (
+            <p className="mt-1 break-all pl-5 text-[11px] text-destructive">
+              {egressRecord.error || "无法获取出口 IP"}
+            </p>
+          )}
+        </div>
+      )}
+
+      {showProbe && probeRecord && (
+        <div className="px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {probeRecord.ok ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
+            )}
+            <span className="font-medium text-foreground">
+              {probeRecord.ok ? "连通正常" : "探测失败"}
+            </span>
+            {probeRecord.ok && (
+              <>
+                {renderLatencyBadge("ok", probeRecord.latency)}
+                {typeof probeRecord.status === "number" && probeRecord.status > 0 && (
+                  <span className="rounded border border-border/60 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    HTTP {probeRecord.status}
+                  </span>
+                )}
+                {probeStaleNode && (
+                  <span className="text-[11px] text-muted-foreground">
+                    （原出口：{probeRecord.nodeName}）
+                  </span>
+                )}
+              </>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                {probeRecord.checkedAt}
+              </span>
+              <DismissButton label="关闭连通探测结果" onClick={onDismissProbe} />
+            </div>
+          </div>
+          {!probeRecord.ok && (
+            <p className="mt-1 break-all pl-5 text-[11px] text-destructive">
+              {probeRecord.error || "连接失败"}
+            </p>
+          )}
+        </div>
+      )}
+
+      {showNotice && actionNotice && (
+        <div className="px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {actionNotice.tone === "success" ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
+            )}
+            <span className="font-medium text-foreground">{actionNotice.title}</span>
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                {actionNotice.at}
+              </span>
+              <DismissButton label="关闭操作提示" onClick={onDismissNotice} />
+            </div>
+          </div>
+          {actionNotice.detail && (
+            <p
+              className={cn(
+                "mt-1 break-all pl-5 text-[11px]",
+                actionNotice.tone === "destructive" ? "text-destructive" : "text-muted-foreground"
+              )}
+            >
+              {actionNotice.detail}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ProxyChannelCard({
   channel,
   status,
@@ -138,12 +386,42 @@ export function ProxyChannelCard({
   const [localTests, setLocalTests] = useState<Record<string, LocalNodeTest>>({})
   const [preferLocal, setPreferLocal] = useState(false)
   const [showAllLatencies, setShowAllLatencies] = useState(false)
+  const [probeRecord, setProbeRecord] = useState<ProbeRecord | null>(null)
+  const [egressRecord, setEgressRecord] = useState<EgressRecord | null>(null)
+  const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null)
+  const [copiedAddress, setCopiedAddress] = useState(false)
+  const [copiedIp, setCopiedIp] = useState(false)
+  const copiedTimersRef = useRef<Partial<Record<"address" | "ip", ReturnType<typeof setTimeout>>>>({})
 
   useEffect(() => {
     setPreferLocal(false)
   }, [status])
 
-  const runAction = async (key: string, request: () => Promise<Response>, success?: string) => {
+  useEffect(() => {
+    const timers = copiedTimersRef.current
+    return () => {
+      Object.values(timers).forEach((timer) => {
+        if (timer) clearTimeout(timer)
+      })
+    }
+  }, [])
+
+  const triggerCopiedFlag = (key: "address" | "ip", setter: (value: boolean) => void) => {
+    const timers = copiedTimersRef.current
+    const prev = timers[key]
+    if (prev) clearTimeout(prev)
+    setter(true)
+    timers[key] = setTimeout(() => {
+      setter(false)
+      delete timers[key]
+    }, 1800)
+  }
+
+  const runAction = async (
+    key: string,
+    request: () => Promise<Response>,
+    options?: RunActionOptions
+  ): Promise<RunActionResult> => {
     setBusy(key)
     try {
       const res = await request()
@@ -155,15 +433,23 @@ export function ProxyChannelCard({
         } catch {
           // 忽略
         }
-        showToast({ title: message, variant: "destructive" })
-        return null
+        if (!options?.silentErrorToast) {
+          showToast({ title: message, variant: "destructive" })
+        }
+        return { ok: false, error: message }
       }
-      if (success) showToast({ title: success, variant: "success" })
+      if (options?.successToast) {
+        showToast({ title: options.successToast, variant: "success" })
+      }
       onChanged()
-      return (await res.json()) as Record<string, unknown>
+      const data = (await res.json()) as Record<string, unknown>
+      return { ok: true, data }
     } catch {
-      showToast({ title: "网络错误", variant: "destructive" })
-      return null
+      const message = "网络错误"
+      if (!options?.silentErrorToast) {
+        showToast({ title: message, variant: "destructive" })
+      }
+      return { ok: false, error: message }
     } finally {
       setBusy(null)
     }
@@ -171,24 +457,48 @@ export function ProxyChannelCard({
 
   const handleCopyAddress = async () => {
     const ok = await copyToClipboard(copyTarget(channel, gateway))
+    if (ok) {
+      triggerCopiedFlag("address", setCopiedAddress)
+    }
     showToast({
       title: ok ? "代理地址已复制" : "复制失败",
       variant: ok ? "success" : "destructive",
     })
   }
 
-  const handleTest = async () => {
-    const data = await runAction("test", () =>
-      fetch(`/api/proxy-gateway/channels/${channel.id}/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "nodes" }),
-      })
-    )
-    if (!data) return
+  const handleCopyIp = async (ip: string) => {
+    const ok = await copyToClipboard(ip)
+    if (ok) {
+      triggerCopiedFlag("ip", setCopiedIp)
+    } else {
+      showToast({ title: "复制出口 IP 失败", variant: "destructive" })
+    }
+  }
 
-    const results = Array.isArray(data.results)
-      ? (data.results as Array<{
+  const handleTest = async () => {
+    const result = await runAction(
+      "test",
+      () =>
+        fetch(`/api/proxy-gateway/channels/${channel.id}/test`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "nodes" }),
+        }),
+      { silentErrorToast: true }
+    )
+    const checkedAt = formatCheckedTime()
+    if (!result.ok || !result.data) {
+      setActionNotice({
+        tone: "destructive",
+        title: "真代理测速失败",
+        detail: result.error,
+        at: checkedAt,
+      })
+      return
+    }
+
+    const results = Array.isArray(result.data.results)
+      ? (result.data.results as Array<{
           nodeId: string
           nodeName?: string
           ok: boolean
@@ -198,7 +508,11 @@ export function ProxyChannelCard({
       : []
 
     if (results.length === 0) {
-      showToast({ title: "没有可测速的节点", variant: "destructive" })
+      setActionNotice({
+        tone: "destructive",
+        title: "没有可测速的节点",
+        at: checkedAt,
+      })
       return
     }
 
@@ -220,16 +534,18 @@ export function ProxyChannelCard({
       const item = results[0]
       const name = resolveName(item.nodeId, item.nodeName)
       if (item.ok && typeof item.latency === "number") {
-        showToast({
+        setActionNotice({
+          tone: "success",
           title: `真代理测速完成 · ${item.latency}ms`,
-          description: name,
-          variant: "success",
+          detail: name,
+          at: checkedAt,
         })
       } else {
-        showToast({
+        setActionNotice({
+          tone: "destructive",
           title: "真代理测速失败",
-          description: `${name}：${item.error || "测速超时或节点不可达"}`,
-          variant: "destructive",
+          detail: `${name}：${item.error || "测速超时或节点不可达"}`,
+          at: checkedAt,
         })
       }
       return
@@ -242,77 +558,122 @@ export function ProxyChannelCard({
       )
       const bestName = resolveName(best.nodeId, best.nodeName)
       const failCount = results.length - okResults.length
-      showToast({
+      setActionNotice({
+        tone: "success",
         title: `真代理测速完成 · ${okResults.length}/${results.length} 可用`,
-        description: `最快 ${bestName} ${best.latency}ms${failCount > 0 ? `，${failCount} 个失败` : ""}`,
-        variant: "success",
+        detail: `最快 ${bestName} ${best.latency}ms${failCount > 0 ? `，${failCount} 个失败` : ""}`,
+        at: checkedAt,
       })
     } else {
-      showToast({
+      setActionNotice({
+        tone: "destructive",
         title: `真代理测速失败（0/${results.length} 可用）`,
-        description: results[0]?.error || "全部节点测速超时或不可达",
-        variant: "destructive",
+        detail: results[0]?.error || "全部节点测速超时或不可达",
+        at: checkedAt,
       })
     }
   }
 
   const handleProbe = async () => {
-    const data = await runAction("probe", () =>
-      fetch(`/api/proxy-gateway/channels/${channel.id}/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "probe" }),
-      })
+    const nodeName = channelStatus?.activeNodeName ?? null
+    const result = await runAction(
+      "probe",
+      () =>
+        fetch(`/api/proxy-gateway/channels/${channel.id}/test`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "probe" }),
+        }),
+      { silentErrorToast: true }
     )
-    if (!data) return
-    const probe = data.probe as { ok?: boolean; latency?: number | null; error?: string | null }
-    showToast({
-      title: probe?.ok ? `探测成功 ${probe.latency ?? "?"}ms` : "探测失败",
-      description: probe?.ok ? undefined : probe?.error ?? undefined,
-      variant: probe?.ok ? "success" : "destructive",
+    const checkedAt = formatCheckedTime()
+    if (!result.ok || !result.data) {
+      setProbeRecord({
+        ok: false,
+        latency: null,
+        status: null,
+        error: result.error ?? "探测失败",
+        checkedAt,
+        nodeName,
+      })
+      return
+    }
+    const probe = (result.data.probe ?? {}) as Partial<ProxyProbeResult>
+    setProbeRecord({
+      ok: Boolean(probe.ok),
+      latency: typeof probe.latency === "number" ? probe.latency : null,
+      status: typeof probe.status === "number" ? probe.status : null,
+      error: typeof probe.error === "string" ? probe.error : null,
+      checkedAt,
+      nodeName,
     })
   }
 
   const handleIpLookup = async () => {
-    const data = await runAction("ip", () =>
-      fetch(`/api/proxy-gateway/channels/${channel.id}/ip-lookup`, { method: "POST" })
+    const nodeName = channelStatus?.activeNodeName ?? null
+    const result = await runAction(
+      "ip",
+      () => fetch(`/api/proxy-gateway/channels/${channel.id}/ip-lookup`, { method: "POST" }),
+      { silentErrorToast: true }
     )
-    if (!data) return
-    const egress = data.egress as {
-      ok?: boolean
-      ip?: string | null
-      country?: string | null
-      city?: string | null
-      isp?: string | null
-      latency?: number | null
-      error?: string | null
+    const checkedAt = formatCheckedTime()
+    if (!result.ok || !result.data) {
+      setEgressRecord({
+        ok: false,
+        ip: null,
+        country: null,
+        city: null,
+        isp: null,
+        source: null,
+        latency: null,
+        status: null,
+        error: result.error ?? "出口 IP 查询失败",
+        checkedAt,
+        nodeName,
+      })
+      return
     }
-    if (egress?.ok) {
-      showToast({
-        title: `出口 IP ${egress.ip ?? "未知"}`,
-        description: [egress.country, egress.city, egress.isp, egress.latency ? `${egress.latency}ms` : null]
-          .filter(Boolean)
-          .join(" · "),
-        variant: "success",
+    const egress = (result.data.egress ?? {}) as Partial<ProxyEgressInfo>
+    setEgressRecord({
+      ok: Boolean(egress.ok),
+      ip: egress.ip ?? null,
+      country: egress.country ?? null,
+      city: egress.city ?? null,
+      isp: egress.isp ?? null,
+      source: egress.source ?? null,
+      latency: typeof egress.latency === "number" ? egress.latency : null,
+      status: typeof egress.status === "number" ? egress.status : null,
+      error: typeof egress.error === "string" ? egress.error : null,
+      checkedAt,
+      nodeName,
+    })
+  }
+
+  const handleDisconnect = async () => {
+    const result = await runAction(
+      "disconnect",
+      () => fetch(`/api/proxy-gateway/channels/${channel.id}/disconnect`, { method: "POST" }),
+      { silentErrorToast: true }
+    )
+    const at = formatCheckedTime()
+    if (result.ok) {
+      setActionNotice({
+        tone: "success",
+        title: "已断开该通道的全部连接",
+        at,
       })
     } else {
-      showToast({
-        title: "出口 IP 查询失败",
-        description: egress?.error ?? undefined,
-        variant: "destructive",
+      setActionNotice({
+        tone: "destructive",
+        title: "断开连接失败",
+        detail: result.error,
+        at,
       })
     }
   }
 
-  const handleDisconnect = () =>
-    runAction(
-      "disconnect",
-      () => fetch(`/api/proxy-gateway/channels/${channel.id}/disconnect`, { method: "POST" }),
-      "已断开该通道的全部连接"
-    )
-
-  const handleSwitch = (nodeId: string) =>
-    runAction(
+  const handleSwitch = async (nodeId: string) => {
+    const result = await runAction(
       "switch",
       () =>
         fetch(`/api/proxy-gateway/channels/${channel.id}/switch`, {
@@ -320,8 +681,14 @@ export function ProxyChannelCard({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ nodeId }),
         }),
-      "已切换出口节点"
+      { successToast: "已切换出口节点" }
     )
+    if (result.ok) {
+      setProbeRecord(null)
+      setEgressRecord(null)
+      setActionNotice(null)
+    }
+  }
 
   const endpoint =
     channel.accessMode === "gateway"
@@ -408,10 +775,14 @@ export function ProxyChannelCard({
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" size="icon-sm" aria-label="复制代理地址" onClick={handleCopyAddress}>
-                  <Copy className="h-3.5 w-3.5" />
+                  {copiedAddress ? (
+                    <Check className="h-3.5 w-3.5 text-success" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>复制代理地址</TooltipContent>
+              <TooltipContent>{copiedAddress ? "已复制代理地址" : "复制代理地址"}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -578,6 +949,19 @@ export function ProxyChannelCard({
             )}
           </div>
         )}
+
+        <ChannelDiagnosticPanel
+          busy={busy}
+          probeRecord={probeRecord}
+          egressRecord={egressRecord}
+          actionNotice={actionNotice}
+          copiedIp={copiedIp}
+          activeNodeName={channelStatus?.activeNodeName ?? null}
+          onCopyIp={handleCopyIp}
+          onDismissProbe={() => setProbeRecord(null)}
+          onDismissEgress={() => setEgressRecord(null)}
+          onDismissNotice={() => setActionNotice(null)}
+        />
       </CardContent>
 
       <Separator />
