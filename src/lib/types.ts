@@ -288,16 +288,29 @@ export interface ProxyChannel {
   updatedAt?: Date | string
 }
 
+export type ProxyNodeTestState = 'ok' | 'failed' | 'untested'
+
+export interface ProxyChannelNodeStatus {
+  nodeId: string
+  nodeName: string
+  latency?: number | null
+  testStatus?: ProxyNodeTestState
+  testError?: string | null
+}
+
 export interface ProxyChannelRuntimeStatus {
   channelId: string
   running: boolean
   nodeCount: number
-  /** 当前可用的出口节点（用于手动切换） */
-  nodes: Array<{ nodeId: string; nodeName: string }>
+  /** 当前可用的出口节点（用于手动切换与展示测速结果） */
+  nodes: ProxyChannelNodeStatus[]
   /** 当前出口节点在 Mihomo 中的 tag */
   proxyTag: string
   activeNodeId: string | null
   activeNodeName: string | null
+  activeLatency?: number | null
+  activeTestStatus?: ProxyNodeTestState
+  activeTestError?: string | null
   connections: number
   upload: number
   download: number

@@ -5,8 +5,10 @@ import crypto from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { prisma } from '../db'
 import type {
+  ProxyChannelNodeStatus,
   ProxyChannelRuntimeStatus,
   ProxyGatewaySettings,
+  ProxyNodeTestState,
   ProxyProbeResult,
   ProxyRuntimeStatus,
 } from '../types'
@@ -57,6 +59,13 @@ interface RuntimeLogLine {
   text: string
 }
 
+interface NodeTestCache {
+  ok: boolean
+  latency: number | null
+  error: string | null
+  testedAt: number
+}
+
 interface RuntimeState {
   child: ChildProcess | null
   started: boolean
@@ -72,12 +81,20 @@ interface RuntimeState {
   lastError: string | null
   updatedAt: string | null
   logs: RuntimeLogLine[]
+  nodeTests: Map<string, NodeTestCache>
   queue: Promise<unknown>
   restartTimer: NodeJS.Timeout | null
   restartAttempts: number
 }
 
 const GLOBAL_KEY = '__clashProxyRuntime'
+
+function getNodeTests(state: RuntimeState): Map<string, NodeTestCache> {
+  if (!state.nodeTests) {
+    state.nodeTests = new Map<string, NodeTestCache>()
+  }
+  return state.nodeTests
+}
 
 function getState(): RuntimeState {
   const holder = globalThis as unknown as Record<string, RuntimeState | undefined>
@@ -97,6 +114,7 @@ function getState(): RuntimeState {
       lastError: null,
       updatedAt: null,
       logs: [],
+      nodeTests: new Map<string, NodeTestCache>(),
       queue: Promise.resolve(),
       restartTimer: null,
       restartAttempts: 0,
@@ -164,7 +182,19 @@ async function mihomoApi<T>(
     signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) {
-    throw new Error(`Mihomo API ${method} ${pathname} 失败: HTTP ${response.status}`)
+    let detail = ''
+    try {
+      const errText = await response.text()
+      if (errText) {
+        const parsed = JSON.parse(errText) as { message?: unknown }
+        if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+          detail = parsed.message.trim()
+        }
+      }
+    } catch {
+      // 忽略响应解析失败
+    }
+    throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`)
   }
   if (response.status === 204) return undefined as T
   const text = await response.text()
@@ -353,11 +383,14 @@ async function stopProcess(): Promise<void> {
   state.running = false
   state.stopping = false
   state.restartAttempts = 0
+  getNodeTests(state).clear()
 }
 
 interface ApiProxyGroup {
   now?: string
   all?: string[]
+  alive?: boolean
+  history?: Array<{ time?: string; delay?: number }>
 }
 
 interface ApiProxiesResponse {
@@ -531,14 +564,26 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
     usage.set(key, entry)
   }
 
+  const nodeTests = getNodeTests(state)
+
   base.channels = state.channels.map<ProxyChannelRuntimeStatus>((channel) => {
     const key = channelMatchKey(channel)
     const active = resolveActiveNode(channel, proxyGroups[channel.proxyTag])
     const buildError = state.buildErrors.find((item) => item.channelId === channel.channelId)
     const prefix = `${channel.proxyTag}_n_`
-    const exitNodes = channel.nodes
+    const exitNodes: ProxyChannelNodeStatus[] = channel.nodes
       .filter((node) => node.tag.startsWith(prefix))
-      .map((node) => ({ nodeId: node.nodeId, nodeName: node.nodeName }))
+      .map((node) => {
+        const latencyInfo = resolveNodeLatency(proxyGroups[node.tag], nodeTests.get(node.tag))
+        return {
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          ...latencyInfo,
+        }
+      })
+    const activeNodeInfo = active.activeNodeId
+      ? exitNodes.find((item) => item.nodeId === active.activeNodeId)
+      : undefined
     return {
       channelId: channel.channelId,
       running: state.running && (channel.accessMode === 'standalone' || state.gatewayEnabled),
@@ -547,6 +592,9 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
       proxyTag: channel.proxyTag,
       activeNodeId: active.activeNodeId,
       activeNodeName: active.activeNodeName,
+      activeLatency: activeNodeInfo?.latency ?? null,
+      activeTestStatus: activeNodeInfo?.testStatus ?? 'untested',
+      activeTestError: activeNodeInfo?.testError ?? null,
       connections: usage.get(key)?.connections ?? 0,
       upload: usage.get(key)?.upload ?? 0,
       download: usage.get(key)?.download ?? 0,
@@ -555,6 +603,40 @@ export async function getProxyRuntimeStatus(): Promise<ProxyRuntimeStatus> {
   })
 
   return base
+}
+
+function resolveNodeLatency(
+  proxyInfo: ApiProxyGroup | undefined,
+  memTest: NodeTestCache | undefined
+): {
+  latency: number | null
+  testStatus: ProxyNodeTestState
+  testError: string | null
+} {
+  const history = Array.isArray(proxyInfo?.history) ? proxyInfo.history : []
+  const lastHistory = history.length > 0 ? history[history.length - 1] : undefined
+  const historyTime = lastHistory?.time ? Date.parse(lastHistory.time) : NaN
+  const historyDelay = typeof lastHistory?.delay === 'number' ? lastHistory.delay : null
+
+  if (
+    memTest &&
+    (historyDelay === null || !Number.isFinite(historyTime) || memTest.testedAt >= historyTime)
+  ) {
+    return {
+      latency: memTest.ok ? memTest.latency : null,
+      testStatus: memTest.ok ? 'ok' : 'failed',
+      testError: memTest.ok ? null : memTest.error,
+    }
+  }
+
+  if (historyDelay !== null) {
+    if (historyDelay > 0) {
+      return { latency: historyDelay, testStatus: 'ok', testError: null }
+    }
+    return { latency: null, testStatus: 'failed', testError: '测速超时或节点不可达' }
+  }
+
+  return { latency: null, testStatus: 'untested', testError: null }
 }
 
 export type RuntimeAction = 'reload' | 'restart' | 'stop' | 'download-binary'
@@ -648,6 +730,7 @@ export async function shutdownProxyRuntime(): Promise<void> {
 
 export interface ChannelNodeTestResult {
   nodeId: string
+  nodeName: string
   ok: boolean
   latency: number | null
   error: string | null
@@ -701,16 +784,32 @@ export async function testChannelNodes(
   const probeUrl = encodeURIComponent(channel.probeUrl)
   const results = await runWithConcurrency(targets, NODE_TEST_CONCURRENCY, async (node): Promise<ChannelNodeTestResult> => {
     try {
-      const data = await mihomoApi<{ delay: number }>(
+      const data = await mihomoApi<{ delay?: number }>(
         'GET',
         `/proxies/${encodeURIComponent(node.tag)}/delay?timeout=${NODE_DELAY_TIMEOUT_MS}&url=${probeUrl}`,
         undefined,
         NODE_DELAY_API_TIMEOUT_MS
       )
-      return { nodeId: node.nodeId, ok: true, latency: data.delay ?? null, error: null }
+      if (typeof data?.delay === 'number' && data.delay > 0) {
+        return {
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          ok: true,
+          latency: data.delay,
+          error: null,
+        }
+      }
+      return {
+        nodeId: node.nodeId,
+        nodeName: node.nodeName,
+        ok: false,
+        latency: null,
+        error: '测速超时或节点不可达',
+      }
     } catch (error) {
       return {
         nodeId: node.nodeId,
+        nodeName: node.nodeName,
         ok: false,
         latency: null,
         error: error instanceof Error ? error.message : '测试失败',
@@ -719,6 +818,21 @@ export async function testChannelNodes(
   })
 
   const testedAt = new Date()
+  const testedMs = testedAt.getTime()
+  const nodeTests = getNodeTests(state)
+  const tagByNodeId = new Map(targets.map((node) => [node.nodeId, node.tag]))
+  for (const item of results) {
+    const tag = tagByNodeId.get(item.nodeId)
+    if (tag) {
+      nodeTests.set(tag, {
+        ok: item.ok,
+        latency: item.latency,
+        error: item.ok ? null : truncateTestError(item.error),
+        testedAt: testedMs,
+      })
+    }
+  }
+
   await prisma.$transaction(
     results.map((item) =>
       prisma.proxyNode.updateMany({
