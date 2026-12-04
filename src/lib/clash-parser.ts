@@ -22,7 +22,10 @@ const NETWORK_RETRY_ATTEMPTS = 2
 const MIN_ACCEPTABLE_PROXIES = 1
 
 // 支持的 URL 协议（大小写不敏感）
-const SUPPORTED_URI_REGEX = /^(trojan|vless|vmess|ss|ssr|hysteria2|hy2|hysteria|socks5|https?):\/\//i
+const SUPPORTED_URI_REGEX = /^(trojan|vless|vmess|ss|ssr|hysteria2|hy2|hysteria|socks5|socks|anytls|tuic|ssh|https?):\/\//i
+
+// 无前缀快捷 SOCKS5：host:port:username:password 或 [ipv6]:port:username:password
+const QUICK_SOCKS_REGEX = /^(?:\[[^\]\s]+\]|[^\s:[\]/]+):\d{1,5}:[^\s:]+:.+$/
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -275,6 +278,10 @@ export class ClashParser {
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith('#'))
 
+    if (nonEmptyLines.length > 0 && nonEmptyLines.every((line) => QUICK_SOCKS_REGEX.test(line))) {
+      return { proxies: this.parseQuickSocksLines(nonEmptyLines) }
+    }
+
     if (
       nonEmptyLines.length > 0 &&
       nonEmptyLines.every((line) => SUPPORTED_URI_REGEX.test(line))
@@ -295,9 +302,21 @@ export class ClashParser {
       return yamlParsed as ClashConfig
     }
 
-    // 若非合法 YAML 配置对象且包含代理 URI 行，按 URL 列表兜底解析
+    // 若非合法 YAML 配置对象且包含代理 URI 行，按 URL / 快捷 SOCKS5 混合列表兜底解析
     if (nonEmptyLines.some((line) => SUPPORTED_URI_REGEX.test(line))) {
-      return { proxies: this.parseUrlLines(nonEmptyLines) }
+      const proxies: ClashProxyConfig[] = []
+      for (const line of nonEmptyLines) {
+        const proxy = SUPPORTED_URI_REGEX.test(line)
+          ? this.parseUrl(line)
+          : this.parseQuickSocksLine(line)
+        if (proxy) proxies.push(proxy)
+      }
+      return { proxies }
+    }
+
+    // 纯无前缀快捷 SOCKS5 列表
+    if (nonEmptyLines.some((line) => QUICK_SOCKS_REGEX.test(line))) {
+      return { proxies: this.parseQuickSocksLines(nonEmptyLines) }
     }
 
     // 否则按 YAML 解析抛出明确错误
@@ -346,6 +365,57 @@ export class ClashParser {
   }
 
   /**
+   * 解析无前缀快捷 SOCKS5 行：host:port:username:password（IPv6 需写 [addr]）
+   */
+  static parseQuickSocksLine(line: string): ClashProxyConfig | null {
+    const trimmed = line.trim()
+    let server = ''
+    let rest = ''
+
+    if (trimmed.startsWith('[')) {
+      const closeIdx = trimmed.indexOf(']')
+      if (closeIdx === -1) return null
+      server = trimmed.slice(1, closeIdx).trim()
+      rest = trimmed.slice(closeIdx + 1)
+      if (!rest.startsWith(':')) return null
+      rest = rest.slice(1)
+    } else {
+      const firstColon = trimmed.indexOf(':')
+      if (firstColon === -1) return null
+      server = trimmed.slice(0, firstColon).trim()
+      rest = trimmed.slice(firstColon + 1)
+    }
+
+    const parts = rest.split(':')
+    if (parts.length < 3 || !server) return null
+    const portNum = Number(parts[0])
+    const username = parts[1]
+    const password = parts.slice(2).join(':')
+    if (!/^\d+$/.test(parts[0]) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      return null
+    }
+    if (!username) return null
+
+    return {
+      name: `socks5-${server}`,
+      type: 'socks5',
+      server,
+      port: portNum,
+      username: this.safeDecodeURIComponent(username),
+      password: this.safeDecodeURIComponent(password),
+    }
+  }
+
+  static parseQuickSocksLines(lines: string[]): ClashProxyConfig[] {
+    const proxies: ClashProxyConfig[] = []
+    for (const line of lines) {
+      const proxy = this.parseQuickSocksLine(line)
+      if (proxy) proxies.push(proxy)
+    }
+    return proxies
+  }
+
+  /**
    * 解析单个 URL
    */
   static parseUrl(url: string): ClashProxyConfig | null {
@@ -355,7 +425,14 @@ export class ClashParser {
 
     const rawScheme = protocolMatch[1].toLowerCase()
     const isHttps = rawScheme === 'https'
-    const protocol = rawScheme === 'hy2' ? 'hysteria2' : isHttps ? 'http' : rawScheme
+    const protocol =
+      rawScheme === 'hy2'
+        ? 'hysteria2'
+        : rawScheme === 'socks'
+          ? 'socks5'
+          : isHttps
+            ? 'http'
+            : rawScheme
 
     const hashIndex = trimmedUrl.indexOf('#')
     const fragmentName =
@@ -389,8 +466,8 @@ export class ClashParser {
     if (atIndex !== -1) {
       userInfo = authority.slice(0, atIndex)
       hostPort = authority.slice(atIndex + 1)
-    } else if (protocol !== 'socks5' && protocol !== 'http') {
-      // 除 socks5/http 外均需要认证信息（避免把纯网页链接误当代理节点）
+    } else if (protocol !== 'socks5' && protocol !== 'http' && protocol !== 'ssh') {
+      // 除 socks5/http/ssh 外均需要认证信息（避免把纯网页链接误当代理节点）
       return null
     }
 
@@ -454,6 +531,27 @@ export class ClashParser {
           ...baseConfig,
           auth: this.safeDecodeURIComponent(userInfo),
           ...this.buildHysteriaParams(params),
+        }
+
+      case 'anytls':
+        return {
+          ...baseConfig,
+          port: port || 443,
+          password: this.safeDecodeURIComponent(userInfo),
+          ...this.buildAnytlsParams(params),
+        }
+
+      case 'tuic':
+        return {
+          ...baseConfig,
+          ...this.buildTuicParams(userInfo, params),
+        }
+
+      case 'ssh':
+        return {
+          ...baseConfig,
+          port: port || 22,
+          ...this.buildSshParams(userInfo, params),
         }
 
       default:
@@ -859,6 +957,100 @@ export class ClashParser {
       if (!Number.isNaN(down)) result['down'] = down
     }
     if (params.mport) result['mport'] = params.mport
+    return result
+  }
+
+  /**
+   * 构建 AnyTLS 参数
+   */
+  private static buildAnytlsParams(params: Record<string, string>): Record<string, unknown> {
+    const result: Record<string, unknown> = {}
+    const sni = params.sni || params.peer
+    if (sni) result['sni'] = sni
+    if (params.insecure === '1' || params.allowInsecure === '1' || params['skip-cert-verify'] === '1') {
+      result['skip-cert-verify'] = true
+    }
+    if (params.alpn) {
+      const alpn = params.alpn.split(',').map((s) => s.trim()).filter(Boolean)
+      if (alpn.length > 0) result['alpn'] = alpn
+    }
+    if (params.fp) result['client-fingerprint'] = params.fp
+    return result
+  }
+
+  /**
+   * 构建 TUIC 参数（tuic://uuid:password@host:port）
+   */
+  private static buildTuicParams(
+    userInfo: string,
+    params: Record<string, string>
+  ): Record<string, unknown> {
+    const decoded = this.safeDecodeURIComponent(userInfo)
+    const colonIdx = decoded.indexOf(':')
+    const uuid = colonIdx !== -1 ? decoded.slice(0, colonIdx) : decoded
+    const password = colonIdx !== -1 ? decoded.slice(colonIdx + 1) : ''
+
+    const result: Record<string, unknown> = { uuid, password }
+    if (params.sni) result['sni'] = params.sni
+    if (params.alpn) {
+      const alpn = params.alpn.split(',').map((s) => s.trim()).filter(Boolean)
+      if (alpn.length > 0) result['alpn'] = alpn
+    }
+    if (
+      params.insecure === '1' ||
+      params.allowInsecure === '1' ||
+      params.allow_insecure === '1' ||
+      params['skip-cert-verify'] === '1'
+    ) {
+      result['skip-cert-verify'] = true
+    }
+    const congestion = params.congestion_control || params['congestion-controller']
+    if (congestion) result['congestion-controller'] = congestion
+    const udpRelayMode = params.udp_relay_mode || params['udp-relay-mode']
+    if (udpRelayMode) result['udp-relay-mode'] = udpRelayMode
+    const heartbeat = parseInt(params.heartbeat_interval || params['heartbeat-interval'] || '', 10)
+    if (Number.isInteger(heartbeat) && heartbeat > 0) result['heartbeat-interval'] = heartbeat
+    if (params.disable_sni === '1' || params.disable_sni === 'true' || params['disable-sni'] === '1') {
+      result['disable-sni'] = true
+    }
+    if (params.reduce_rtt === '1' || params['reduce-rtt'] === '1') result['reduce-rtt'] = true
+    if (params.fp) result['client-fingerprint'] = params.fp
+    return result
+  }
+
+  /**
+   * 构建 SSH 参数（ssh://user:password@host:port，也支持查询串提供私钥）
+   */
+  private static buildSshParams(
+    userInfo: string,
+    params: Record<string, string>
+  ): Record<string, unknown> {
+    const result: Record<string, unknown> = {}
+    if (userInfo) {
+      const decoded = this.safeDecodeURIComponent(userInfo)
+      const colonIdx = decoded.indexOf(':')
+      if (colonIdx !== -1) {
+        const username = decoded.slice(0, colonIdx)
+        const password = decoded.slice(colonIdx + 1)
+        if (username) result['username'] = username
+        if (password) result['password'] = password
+      } else if (decoded) {
+        result['username'] = decoded
+      }
+    }
+    if (params['private-key']) {
+      result['private-key'] = this.safeDecodeURIComponent(params['private-key'])
+    }
+    if (params['private-key-passphrase']) {
+      result['private-key-passphrase'] = this.safeDecodeURIComponent(params['private-key-passphrase'])
+    }
+    if (params['host-key']) result['host-key'] = params['host-key']
+    if (params['host-key-algorithms']) {
+      result['host-key-algorithms'] = params['host-key-algorithms']
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    }
     return result
   }
 

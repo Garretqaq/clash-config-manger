@@ -49,6 +49,22 @@ ENV NODE_ENV=production
 # 构建 Next.js 应用
 RUN npm run build
 
+# Mihomo 内核下载阶段：代理网关运行时会调用 mihomo 子进程
+FROM alpine:3.20 AS mihomo
+ARG TARGETARCH
+ARG MIHOMO_VERSION=v1.19.2
+RUN apk add --no-cache curl ca-certificates && \
+    case "${TARGETARCH:-$(uname -m)}" in \
+      amd64|x86_64) ARCH=amd64 ;; \
+      arm64|aarch64) ARCH=arm64 ;; \
+      *) echo "不支持的架构: ${TARGETARCH}" >&2 && exit 1 ;; \
+    esac && \
+    curl -fsSL --retry 3 -o /tmp/mihomo.gz \
+      "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${ARCH}-${MIHOMO_VERSION}.gz" && \
+    gunzip /tmp/mihomo.gz && \
+    chmod +x /tmp/mihomo && \
+    /tmp/mihomo -v
+
 # 生产运行阶段
 FROM base AS runner
 WORKDIR /app
@@ -62,6 +78,9 @@ ENV HOSTNAME="0.0.0.0"
 RUN apk add --no-cache openssl libc6-compat su-exec && \
     addgroup -g 1001 -S nodejs && \
     adduser -S -u 1001 -G nodejs nextjs
+
+# Mihomo 内核：代理网关运行时会按 /usr/local/bin/mihomo 自动发现
+COPY --from=mihomo /tmp/mihomo /usr/local/bin/mihomo
 
 # 复制应用本体
 COPY --from=builder /app/public ./public
@@ -89,8 +108,9 @@ RUN mkdir -p ./node_modules/.bin /app/data /home/nextjs && \
 # 不在此处切换用户：entrypoint 需要以 root 修正绑定挂载的 /app/data 属主，
 # 随后通过 su-exec 降权到 nextjs 运行应用（构建镜像仍用 Dockerfile 默认 root 即可）
 
-# 暴露端口
+# 暴露端口：3000 为 Web 管理界面，10808 为代理网关默认监听端口（可在界面修改，需在 compose 中映射才能对外使用）
 EXPOSE 3000
+EXPOSE 10808
 
 # 健康检查
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

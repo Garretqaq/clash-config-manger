@@ -15,6 +15,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -51,6 +52,7 @@ import {
   ArrowUpDown,
   RefreshCw,
   Trash2,
+  Upload,
 } from "lucide-react"
 import type { ProxyNode, Group, ProxyType, NodeTestMode, NodeTestResultInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -78,6 +80,8 @@ const NODE_TYPES: { value: ProxyType; label: string }[] = [
   { value: "hysteria", label: "Hysteria" },
   { value: "hysteria2", label: "Hysteria2" },
   { value: "anytls", label: "AnyTLS" },
+  { value: "ssh", label: "SSH" },
+  { value: "tuic", label: "TUIC" },
   { value: "trusttunnel", label: "TrustTunnel" },
   { value: "openvpn", label: "OpenVPN" },
   { value: "tailscale", label: "Tailscale" },
@@ -157,6 +161,25 @@ const NODE_TYPE_PARAMS: Record<ProxyType, { key: string; label: string; placehol
     { key: "skip-cert-verify", label: "跳过证书验证", placeholder: "true/false" },
     { key: "idle-session-check-interval", label: "空闲检查间隔(秒)", placeholder: "30" },
     { key: "idle-session-timeout", label: "空闲超时(秒)", placeholder: "30" },
+  ],
+  ssh: [
+    { key: "username", label: "用户名", placeholder: "root" },
+    { key: "password", label: "密码", placeholder: "密码（可选）" },
+    { key: "private-key", label: "私钥", placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----" },
+    { key: "private-key-passphrase", label: "私钥口令", placeholder: "口令（可选）" },
+    { key: "host-key", label: "Host Key", placeholder: "可选" },
+    { key: "host-key-algorithms", label: "Host Key 算法", placeholder: "ssh-ed25519" },
+  ],
+  tuic: [
+    { key: "uuid", label: "UUID", placeholder: "UUID" },
+    { key: "password", label: "密码", placeholder: "密码" },
+    { key: "sni", label: "SNI", placeholder: "www.bing.com" },
+    { key: "alpn", label: "ALPN", placeholder: "h3" },
+    { key: "congestion-controller", label: "拥塞控制", placeholder: "bbr" },
+    { key: "udp-relay-mode", label: "UDP 中继模式", placeholder: "native" },
+    { key: "skip-cert-verify", label: "跳过证书验证", placeholder: "true/false" },
+    { key: "disable-sni", label: "禁用 SNI", placeholder: "true/false" },
+    { key: "reduce-rtt", label: "Reduce RTT", placeholder: "true/false" },
   ],
   trusttunnel: [
     { key: "username", label: "用户名", placeholder: "用户名" },
@@ -407,6 +430,17 @@ export default function NodesPage() {
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set())
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
   const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null)
+  const [isImportOpen, setIsImportOpen] = useState(false)
+  const [importContent, setImportContent] = useState("")
+  const [importGroupId, setImportGroupId] = useState("none")
+  const [importNamePrefix, setImportNamePrefix] = useState("")
+  const [importFilter, setImportFilter] = useState("")
+  const [importExcludeFilter, setImportExcludeFilter] = useState("")
+  const [importing, setImporting] = useState(false)
+  const [importPreviewing, setImportPreviewing] = useState(false)
+  const [importPreview, setImportPreview] = useState<
+    { name: string; type: string; server: string; port: number }[] | null
+  >(null)
   const lastSelectedIdRef = useRef<string | null>(null)
   const activeControllersRef = useRef<Set<AbortController>>(new Set())
   const userAbortedControllersRef = useRef<WeakSet<AbortController>>(new WeakSet())
@@ -752,6 +786,86 @@ export default function NodesPage() {
       })
     } finally {
       setIsAddingNode(false)
+    }
+  }
+
+  const buildImportPayload = (preview: boolean) => ({
+    content: importContent,
+    preview,
+    groupId: importGroupId === "none" ? undefined : importGroupId,
+    namePrefix: importNamePrefix,
+    filter: importFilter,
+    excludeFilter: importExcludeFilter,
+  })
+
+  const handlePreviewImport = async () => {
+    if (importPreviewing) return
+    if (!importContent.trim()) {
+      showToast({ title: "请先粘贴节点内容", variant: "destructive" })
+      return
+    }
+    setImportPreviewing(true)
+    try {
+      const res = await fetch("/api/nodes/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildImportPayload(true)),
+      })
+      if (!res.ok) throw new Error(await readErrorMessage(res, "解析失败"))
+      const data = (await res.json()) as {
+        total: number
+        nodes: { name: string; type: string; server: string; port: number }[]
+      }
+      setImportPreview(data.nodes)
+      showToast({ title: "解析完成", description: `共识别 ${data.total} 个节点`, variant: "success" })
+    } catch (error) {
+      setImportPreview(null)
+      showToast({
+        title: "解析失败",
+        description: error instanceof Error ? error.message : "解析失败",
+        variant: "destructive",
+      })
+    } finally {
+      setImportPreviewing(false)
+    }
+  }
+
+  const handleImportNodes = async () => {
+    if (importing) return
+    if (!importContent.trim()) {
+      showToast({ title: "请先粘贴节点内容", variant: "destructive" })
+      return
+    }
+    setImporting(true)
+    try {
+      const res = await fetch("/api/nodes/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildImportPayload(false)),
+      })
+      if (!res.ok) throw new Error(await readErrorMessage(res, "导入失败"))
+      const data = (await res.json()) as { created: number }
+      showToast({
+        title: "导入成功",
+        description: `已导入 ${data.created} 个节点`,
+        variant: "success",
+      })
+      setIsImportOpen(false)
+      setImportContent("")
+      setImportGroupId("none")
+      setImportNamePrefix("")
+      setImportFilter("")
+      setImportExcludeFilter("")
+      setImportPreview(null)
+      await fetchData()
+    } catch (error) {
+      showToast({
+        title: "导入失败",
+        description: error instanceof Error ? error.message : "导入失败",
+        variant: "destructive",
+      })
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -1383,6 +1497,10 @@ export default function NodesPage() {
                   <Plus />
                   添加节点
                 </Button>
+                <Button variant="outline" size="sm" onClick={() => setIsImportOpen(true)}>
+                  <Upload />
+                  批量导入
+                </Button>
                 <Button variant="outline" size="sm" onClick={() => setIsAddGroupOpen(true)}>
                   <FolderPlus />
                   新建分组
@@ -1838,6 +1956,135 @@ export default function NodesPage() {
             </Button>
             <Button onClick={handleAddNode} disabled={isAddingNode || !!yamlError}>
               {isAddingNode ? "添加中…" : "添加节点"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 批量导入对话框 */}
+      <Dialog
+        open={isImportOpen}
+        onOpenChange={(open) => {
+          setIsImportOpen(open)
+          if (!open) setImportPreview(null)
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>批量导入节点</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label className="text-[12px]">节点内容</Label>
+              <Textarea
+                className="min-h-[160px] font-mono text-[12px]"
+                placeholder={"proxies:\n  - name: 香港 01\n    type: ss\n    server: 1.2.3.4\n    port: 8388\n    cipher: aes-256-gcm\n    password: xxx"}
+                value={importContent}
+                onChange={(e) => {
+                  setImportContent(e.target.value)
+                  setImportPreview(null)
+                }}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                支持 Clash YAML 的 proxies 列表或整份订阅配置，服务端解析后逐个入库
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">目标分组</Label>
+                <Select value={importGroupId} onValueChange={setImportGroupId}>
+                  <SelectTrigger className="h-8 text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">不指定分组</SelectItem>
+                    {groups.map((group) => (
+                      <SelectItem key={group.id} value={group.id}>
+                        {group.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">名称前缀（可选）</Label>
+                <Input
+                  className="h-8 text-[12px]"
+                  placeholder="如：机场A-"
+                  value={importNamePrefix}
+                  onChange={(e) => setImportNamePrefix(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">节点名过滤（正则，可选）</Label>
+                <Input
+                  className="h-8 font-mono text-[12px]"
+                  placeholder="如：香港|HK"
+                  value={importFilter}
+                  onChange={(e) => setImportFilter(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">排除过滤（正则，可选）</Label>
+                <Input
+                  className="h-8 font-mono text-[12px]"
+                  placeholder="如：过期|官网"
+                  value={importExcludeFilter}
+                  onChange={(e) => setImportExcludeFilter(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {importPreview && (
+              <div className="space-y-1.5">
+                <Label className="text-[12px]">预览（{importPreview.length} 个）</Label>
+                <div className="max-h-48 overflow-auto rounded-md border bg-muted/20 p-2">
+                  {importPreview.length === 0 ? (
+                    <p className="px-1 py-2 text-[12px] text-muted-foreground">
+                      没有可导入的节点
+                    </p>
+                  ) : (
+                    importPreview.map((item, index) => (
+                      <div
+                        key={`${item.name}-${index}`}
+                        className="flex items-center gap-2 px-1 py-0.5 font-mono text-[11px] tabular-nums"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-foreground">
+                          {item.name}
+                        </span>
+                        <span className="shrink-0 text-muted-foreground">{item.type}</span>
+                        <span className="shrink-0 text-muted-foreground">
+                          {item.server}:{item.port}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setIsImportOpen(false)
+                setImportPreview(null)
+              }}
+            >
+              取消
+            </Button>
+            <Button variant="outline" onClick={handlePreviewImport} disabled={importPreviewing}>
+              {importPreviewing ? "解析中…" : "解析预览"}
+            </Button>
+            <Button
+              onClick={handleImportNodes}
+              disabled={importing || !importPreview || importPreview.length === 0}
+            >
+              {importing ? "导入中…" : importPreview ? `导入 ${importPreview.length} 个` : "导入"}
             </Button>
           </DialogFooter>
         </DialogContent>

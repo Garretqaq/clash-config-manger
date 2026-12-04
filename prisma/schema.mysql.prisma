@@ -146,3 +146,45 @@ model RuleSnippet {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
+
+model ProxyGatewayConfig {
+  id            String   @id
+  enabled       Boolean  @default(false)
+  listenAddress String   @default("127.0.0.1") @db.VarChar(255)
+  listenPort    Int      @default(10808)
+  protocol      String   @default("mixed") @db.VarChar(16) // 'http' | 'socks5' | 'mixed'
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model ProxyChannel {
+  id                  String   @id @default(cuid())
+  name                String   @db.VarChar(255)
+  enabled             Boolean  @default(true)
+  remark              String   @default("") @db.VarChar(1024)
+  sortOrder           Int      @default(0)
+  accessMode          String   @default("gateway") @db.VarChar(16) // 'gateway' | 'standalone'
+  username            String   @default("") @db.VarChar(255)
+  password            String   @default("") @db.VarChar(255)
+  listenAddress       String   @default("") @db.VarChar(255)
+  listenPort          Int?
+  protocol            String   @default("mixed") @db.VarChar(16) // 'http' | 'socks5' | 'mixed'
+  nodeIds             String   @default("[]") @db.VarChar(4096)
+  groupIds            String   @default("[]") @db.VarChar(4096)
+  filter              String   @default("") @db.VarChar(1024)
+  excludeFilter       String   @default("") @db.VarChar(1024)
+  blockedNodeIds      String   @default("[]") @db.VarChar(4096)
+  strategy            String   @default("manual") @db.VarChar(32)
+  loadBalanceStrategy String   @default("round-robin") @db.VarChar(32)
+  hashKey             String   @default("") @db.VarChar(64)
+  activeNodeId        String?  @db.VarChar(255)
+  chainHops           String   @default("[]") @db.VarChar(4096)
+  probeUrl            String   @default("https://www.gstatic.com/generate_204") @db.VarChar(1024)
+  probeInterval       Int      @default(300)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([enabled])
+  @@index([sortOrder])
+  @@index([accessMode])
+}

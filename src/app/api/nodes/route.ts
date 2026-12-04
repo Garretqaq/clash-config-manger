@@ -3,9 +3,18 @@ import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { regenerateConfigsReferencingGroups } from '@/lib/subscription-sync'
+import { reconcileProxyRuntime } from '@/lib/proxy-runtime/manager'
 
 // Mark as dynamic route
 export const dynamic = "force-dynamic";
+
+async function resyncProxyRuntime() {
+  try {
+    await reconcileProxyRuntime()
+  } catch (error) {
+    console.error('节点变更后重载代理运行时失败:', error)
+  }
+}
 
 async function resyncAffectedGroups(groupIds: Array<string | null | undefined>, request: NextRequest) {
   const uniqueIds = Array.from(
@@ -262,6 +271,8 @@ export async function POST(request: NextRequest) {
       await resyncAffectedGroups([groupId], request)
     }
 
+    await resyncProxyRuntime()
+
     return NextResponse.json(
       {
         ...node,
@@ -339,6 +350,8 @@ export async function PUT(request: NextRequest) {
         request
       )
 
+      await resyncProxyRuntime()
+
       return NextResponse.json({ success: true })
     }
 
@@ -398,6 +411,8 @@ export async function PUT(request: NextRequest) {
       })
 
       await resyncAffectedGroups([previousNode?.groupId, groupId], request)
+
+      await resyncProxyRuntime()
 
       return NextResponse.json({
         ...updatedNode,
@@ -480,6 +495,7 @@ export async function DELETE(request: NextRequest) {
         previousNodes.map((n) => n.groupId),
         request
       )
+      await resyncProxyRuntime()
     }
 
     return NextResponse.json({ success: true, deleted: result.count })

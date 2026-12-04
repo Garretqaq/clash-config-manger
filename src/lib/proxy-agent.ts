@@ -92,7 +92,7 @@ function encodeSocks5Address(host: string): Buffer {
 }
 
 /** 经 SOCKS5 代理建立到目标的 TCP 隧道 */
-async function socks5Connect(
+export async function socks5Connect(
   proxy: ProxyTarget,
   targetHost: string,
   targetPort: number
@@ -163,7 +163,7 @@ async function socks5Connect(
 }
 
 /** 经 HTTP 代理的 CONNECT 建立到目标的 TCP 隧道 */
-function httpConnect(
+export function httpConnect(
   proxy: ProxyTarget,
   targetHost: string,
   targetPort: number

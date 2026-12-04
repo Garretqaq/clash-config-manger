@@ -5,7 +5,9 @@ import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { ClashParser } from '@/lib/clash-parser'
 import {
+  assertFetchProxyChannelUsable,
   assertFetchProxyNodeUsable,
+  findFetchProxyChannel,
   findFetchProxyNode,
   parseFetchProxy,
   resolveFetchProxy,
@@ -20,9 +22,18 @@ import {
 } from '@/lib/clash-proxy-providers'
 import { regenerateConfigsReferencingTargets } from '@/lib/subscription-sync'
 import { findConfigsReferencingTargets } from '@/lib/node-group-references'
+import { reconcileProxyRuntime } from '@/lib/proxy-runtime/manager'
 
 // Mark as dynamic route
 export const dynamic = 'force-dynamic'
+
+async function resyncProxyRuntime() {
+  try {
+    await reconcileProxyRuntime()
+  } catch (error) {
+    console.error('订阅变更后重载代理运行时失败:', error)
+  }
+}
 
 const PROXY_MODES = new Set(['direct', 'relay'])
 const MIN_INTERVAL = 60
@@ -296,7 +307,8 @@ export async function GET(request: NextRequest) {
           relayUrl: buildRelayUrl(baseUrl, token),
           fetchProxy: toFetchProxyPayload(
             fetchProxyConfig,
-            await findFetchProxyNode(fetchProxyConfig)
+            await findFetchProxyNode(fetchProxyConfig),
+            await findFetchProxyChannel(fetchProxyConfig)
           ),
         }
       })
@@ -340,6 +352,12 @@ export async function POST(request: NextRequest) {
       const incoming = parseFetchProxy(optsResult.value.fetchProxy)
       if (incoming.mode === 'node') {
         const usable = await assertFetchProxyNodeUsable(incoming.nodeId!)
+        if (!usable.ok) {
+          return NextResponse.json({ error: usable.error }, { status: 400 })
+        }
+      }
+      if (incoming.mode === 'channel') {
+        const usable = await assertFetchProxyChannelUsable(incoming.channelId!)
         if (!usable.ok) {
           return NextResponse.json({ error: usable.error }, { status: 400 })
         }
@@ -438,6 +456,7 @@ export async function POST(request: NextRequest) {
     })
 
     const baseUrl = getTrustedBaseUrl(request)
+    await resyncProxyRuntime()
     return NextResponse.json(
       {
         ...subscription,
@@ -855,6 +874,8 @@ export async function PUT(request: NextRequest) {
         console.error(`[订阅同步] ${subscription.name}: 联动重生成配置失败`, error)
       }
 
+      await resyncProxyRuntime()
+
       return NextResponse.json({
         success: true,
         count: normalizedProxies.length,
@@ -923,6 +944,12 @@ export async function PUT(request: NextRequest) {
           return NextResponse.json({ error: usable.error }, { status: 400 })
         }
       }
+      if (incoming.mode === 'channel') {
+        const usable = await assertFetchProxyChannelUsable(incoming.channelId!)
+        if (!usable.ok) {
+          return NextResponse.json({ error: usable.error }, { status: 400 })
+        }
+      }
     }
 
     const subscription = await prisma.subscription.update({
@@ -953,10 +980,15 @@ export async function PUT(request: NextRequest) {
     }
 
     const updatedFetchProxy = parseFetchProxy(subscription.fetchProxy)
+    await resyncProxyRuntime()
     return NextResponse.json({
       ...subscription,
       relayUrl: buildRelayUrl(baseUrl, nextToken),
-      fetchProxy: toFetchProxyPayload(updatedFetchProxy, await findFetchProxyNode(updatedFetchProxy)),
+      fetchProxy: toFetchProxyPayload(
+        updatedFetchProxy,
+        await findFetchProxyNode(updatedFetchProxy),
+        await findFetchProxyChannel(updatedFetchProxy)
+      ),
       configsUpdated: resync.affected,
       configsFailed: resync.failures,
     })
@@ -1036,6 +1068,8 @@ export async function DELETE(request: NextRequest) {
     } catch (err) {
       console.error('删除订阅后联动重生成配置失败:', err)
     }
+
+    await resyncProxyRuntime()
 
     return NextResponse.json({ success: true })
   } catch (error) {

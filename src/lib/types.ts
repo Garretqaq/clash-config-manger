@@ -1,7 +1,7 @@
-export type ProxyType = 'ss' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria' | 'hysteria2' | 'anytls' | 'trusttunnel' | 'openvpn' | 'tailscale' | 'gost-relay'
+export type ProxyType = 'ss' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria' | 'hysteria2' | 'anytls' | 'trusttunnel' | 'openvpn' | 'tailscale' | 'gost-relay' | 'ssh' | 'tuic'
 
 export type NodeTestStatus = 'connected' | 'failed' | 'unsupported'
-export type NodeTestMethod = 'tcp' | 'tls' | 'quic' | 'unsupported'
+export type NodeTestMethod = 'tcp' | 'tls' | 'quic' | 'proxy' | 'unsupported'
 export type NodeTestMode = 'smart' | 'tcp'
 
 export interface NodeTestResultInfo {
@@ -217,4 +217,115 @@ export interface ShareLink {
   views: number
   isDynamic: boolean
   createdAt: string
+}
+
+// ---------------------------------------------------------------------------
+// 代理网关（Mihomo 运行时）
+// ---------------------------------------------------------------------------
+
+export type ProxyAccessMode = 'gateway' | 'standalone'
+export type ProxyChannelProtocol = 'http' | 'socks5' | 'mixed'
+export type ProxyChannelStrategy = 'manual' | 'failover' | 'least-latency' | 'load-balance'
+export type ProxyLoadBalanceStrategy = 'round-robin' | 'consistent-hashing' | 'sticky-sessions'
+
+export const PROXY_STRATEGY_LABELS: Record<ProxyChannelStrategy, string> = {
+  manual: '手动选择',
+  failover: '故障转移',
+  'least-latency': '最低延迟',
+  'load-balance': '负载均衡',
+}
+
+export const PROXY_CHANNEL_PROTOCOL_LABELS: Record<ProxyChannelProtocol, string> = {
+  mixed: 'HTTP + SOCKS5',
+  http: 'HTTP',
+  socks5: 'SOCKS5',
+}
+
+export interface ProxyGatewaySettings {
+  enabled: boolean
+  listenAddress: string
+  listenPort: number
+  protocol: ProxyChannelProtocol
+}
+
+/** 前置跳板链最大跳数（校验器与通道编辑弹窗共用） */
+export const MAX_CHAIN_HOPS = 5
+
+export interface ProxyChainHop {
+  nodeId?: string
+  groupId?: string
+  filter?: string
+  excludeFilter?: string
+}
+
+export interface ProxyChannel {
+  id: string
+  name: string
+  enabled: boolean
+  remark: string
+  sortOrder: number
+  accessMode: ProxyAccessMode
+  username: string
+  /** 回传前端时用 hasPassword 代替明文密码 */
+  password?: string
+  hasPassword?: boolean
+  listenAddress: string
+  listenPort: number | null
+  protocol: ProxyChannelProtocol
+  nodeIds: string[]
+  groupIds: string[]
+  filter: string
+  excludeFilter: string
+  blockedNodeIds: string[]
+  strategy: ProxyChannelStrategy
+  loadBalanceStrategy: ProxyLoadBalanceStrategy
+  hashKey: string
+  activeNodeId: string | null
+  chainHops: ProxyChainHop[]
+  probeUrl: string
+  probeInterval: number
+  createdAt?: Date | string
+  updatedAt?: Date | string
+}
+
+export interface ProxyChannelRuntimeStatus {
+  channelId: string
+  running: boolean
+  nodeCount: number
+  /** 当前可用的出口节点（用于手动切换） */
+  nodes: Array<{ nodeId: string; nodeName: string }>
+  /** 当前出口节点在 Mihomo 中的 tag */
+  proxyTag: string
+  activeNodeId: string | null
+  activeNodeName: string | null
+  connections: number
+  upload: number
+  download: number
+  lastError?: string | null
+}
+
+export interface ProxyRuntimeStatus {
+  installed: boolean
+  version: string | null
+  running: boolean
+  gatewayEnabled: boolean
+  channels: ProxyChannelRuntimeStatus[]
+  buildErrors: Array<{ channelId: string; channelName: string; error: string }>
+  updatedAt: string | null
+  lastError: string | null
+}
+
+export interface ProxyProbeResult {
+  ok: boolean
+  latency: number | null
+  status: number | null
+  error: string | null
+}
+
+export interface ProxyEgressInfo extends ProxyProbeResult {
+  ip: string | null
+  country: string | null
+  city: string | null
+  isp: string | null
+  source: string | null
 }
