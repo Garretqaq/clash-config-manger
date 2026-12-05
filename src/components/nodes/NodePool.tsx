@@ -8,11 +8,16 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Inbox, Wifi, Loader2, Trash2 } from "lucide-react"
 import type { NodeTestResultInfo, ProxyNode } from "@/lib/types"
 import { summarizeNodeTestResults } from "@/lib/node-test-utils"
+import { NODE_POOL_LOAD_MORE_STEP, NODE_POOL_MAX_VISIBLE } from "@/lib/node-display-limit"
 import { NodeCard } from "./NodeCard"
+import { NodeListExpandFooter, useNodeDisplayLimit } from "./NodeListExpandFooter"
 
 interface NodePoolProps {
   nodes: ProxyNode[]
   totalCount?: number
+  maxVisible?: number
+  loadMoreStep?: number
+  resetKey?: string
   onDeleteNode?: (id: string) => void
   onBatchDelete?: (ids: string[]) => void
   onBatchTest?: (ids: string[]) => void
@@ -29,6 +34,9 @@ interface NodePoolProps {
 export function NodePool({
   nodes,
   totalCount,
+  maxVisible = NODE_POOL_MAX_VISIBLE,
+  loadMoreStep = NODE_POOL_LOAD_MORE_STEP,
+  resetKey = "",
   onDeleteNode,
   onBatchDelete,
   onBatchTest,
@@ -133,6 +141,14 @@ export function NodePool({
   )
 
   const isFilteredEmpty = nodes.length === 0 && (totalCount ?? 0) > 0
+  const { visibleItems: visibleNodes, footerProps } = useNodeDisplayLimit({
+    items: nodes,
+    maxVisible,
+    loadMoreStep,
+    resetKey,
+    selectionMode,
+    selectedNodes,
+  })
   const countBadgeText =
     totalCount !== undefined && totalCount !== nodes.length
       ? `${nodes.length}/${totalCount}`
@@ -232,22 +248,25 @@ export function NodePool({
             )}
           </div>
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {nodes.map((node) => (
-              <NodeCard
-                key={node.id}
-                node={node}
-                onDelete={selectionMode ? undefined : onDeleteNode}
-                onEdit={selectionMode ? undefined : onEditNode}
-                testResult={testResults[node.id]}
-                isTesting={testingNodes.has(node.id)}
-                onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
-                selectable={selectionMode}
-                selected={selectedNodes.has(node.id)}
-                onSelect={handleSelect}
-              />
-            ))}
-          </div>
+          <>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+              {visibleNodes.map((node) => (
+                <NodeCard
+                  key={node.id}
+                  node={node}
+                  onDelete={selectionMode ? undefined : onDeleteNode}
+                  onEdit={selectionMode ? undefined : onEditNode}
+                  testResult={testResults[node.id]}
+                  isTesting={testingNodes.has(node.id)}
+                  onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
+                  selectable={selectionMode}
+                  selected={selectedNodes.has(node.id)}
+                  onSelect={handleSelect}
+                />
+              ))}
+            </div>
+            <NodeListExpandFooter {...footerProps} />
+          </>
         )}
       </div>
     </div>

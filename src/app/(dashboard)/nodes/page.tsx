@@ -1686,6 +1686,7 @@ export default function NodesPage() {
           <NodePool
             nodes={visiblePoolNodes}
             totalCount={poolNodes.length}
+            resetKey={statusFilter}
             onDeleteNode={handleDeleteNode}
             onBatchDelete={handleBatchDeleteNodes}
             onBatchTest={handleTestNodes}
@@ -1699,7 +1700,7 @@ export default function NodesPage() {
             onSelectionChange={handleSelectionChange}
           />
 
-          <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+          <div className="grid items-start gap-3 lg:grid-cols-2 2xl:grid-cols-3">
             {groups.map((group) => {
               const rawGroupNodes = nodesByGroup.get(group.id) || []
               const visibleGroupNodes = visibleNodesByGroup.get(group.id) || []
@@ -1709,6 +1710,7 @@ export default function NodesPage() {
                   group={group}
                   nodes={visibleGroupNodes}
                   totalCount={rawGroupNodes.length}
+                  resetKey={statusFilter}
                   onDeleteGroup={handleDeleteGroup}
                   onSyncGroup={handleSyncGroup}
                   isSyncingGroup={syncingGroupId === group.id}

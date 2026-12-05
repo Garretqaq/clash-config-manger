@@ -9,12 +9,17 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Folder, Trash2, Wifi, Loader2, RefreshCw, Waypoints } from "lucide-react"
 import type { Group, NodeTestResultInfo, ProxyNode } from "@/lib/types"
 import { summarizeNodeTestResults } from "@/lib/node-test-utils"
+import { GROUP_CARD_LOAD_MORE_STEP, GROUP_CARD_MAX_VISIBLE } from "@/lib/node-display-limit"
 import { NodeCard } from "@/components/nodes/NodeCard"
+import { NodeListExpandFooter, useNodeDisplayLimit } from "@/components/nodes/NodeListExpandFooter"
 
 interface GroupCardProps {
   group: Group
   nodes: ProxyNode[]
   totalCount?: number
+  maxVisible?: number
+  loadMoreStep?: number
+  resetKey?: string
   onDeleteGroup?: (id: string) => void
   onSyncGroup?: (id: string) => void
   isSyncingGroup?: boolean
@@ -35,6 +40,9 @@ export function GroupCard({
   group,
   nodes,
   totalCount,
+  maxVisible = GROUP_CARD_MAX_VISIBLE,
+  loadMoreStep = GROUP_CARD_LOAD_MORE_STEP,
+  resetKey = "",
   onDeleteGroup,
   onSyncGroup,
   isSyncingGroup = false,
@@ -143,6 +151,14 @@ export function GroupCard({
   )
 
   const isFilteredEmpty = nodes.length === 0 && (totalCount ?? 0) > 0
+  const { visibleItems: visibleNodes, footerProps } = useNodeDisplayLimit({
+    items: nodes,
+    maxVisible,
+    loadMoreStep,
+    resetKey,
+    selectionMode,
+    selectedNodes,
+  })
   const countBadgeText =
     totalCount !== undefined && totalCount !== nodes.length
       ? `${nodes.length}/${totalCount}`
@@ -272,20 +288,23 @@ export function GroupCard({
             {isFilteredEmpty ? "当前筛选条件下暂无节点" : "拖拽节点到此处"}
           </div>
         ) : (
-          nodes.map((node) => (
-            <NodeCard
-              key={node.id}
-              node={node}
-              onDelete={selectionMode ? undefined : onDeleteNode}
-              onEdit={selectionMode ? undefined : onEditNode}
-              testResult={testResults[node.id]}
-              isTesting={testingNodes.has(node.id)}
-              onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
-              selectable={selectionMode}
-              selected={selectedNodes.has(node.id)}
-              onSelect={handleSelect}
-            />
-          ))
+          <>
+            {visibleNodes.map((node) => (
+              <NodeCard
+                key={node.id}
+                node={node}
+                onDelete={selectionMode ? undefined : onDeleteNode}
+                onEdit={selectionMode ? undefined : onEditNode}
+                testResult={testResults[node.id]}
+                isTesting={testingNodes.has(node.id)}
+                onTest={selectionMode ? undefined : onTestNodes ? handleSingleTest : undefined}
+                selectable={selectionMode}
+                selected={selectedNodes.has(node.id)}
+                onSelect={handleSelect}
+              />
+            ))}
+            <NodeListExpandFooter {...footerProps} />
+          </>
         )}
       </div>
     </div>
