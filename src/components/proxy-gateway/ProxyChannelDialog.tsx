@@ -4,6 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUpDown,
   CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Eye,
   EyeOff,
   Loader2,
@@ -335,6 +339,16 @@ function NodeChecklist({
   const [keyword, setKeyword] = useState("")
   const [statusFilter, setStatusFilter] = useState<ChecklistStatusFilter>("all")
   const [sortByLatency, setSortByLatency] = useState(false)
+  const [collapsedSectionIds, setCollapsedSectionIds] = useState<Set<string>>(() => new Set())
+
+  const toggleSectionCollapse = (sectionId: string) => {
+    setCollapsedSectionIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(sectionId)) next.delete(sectionId)
+      else next.add(sectionId)
+      return next
+    })
+  }
 
   const selectedSet = useMemo(() => new Set(selected), [selected])
   const groupNameById = useMemo(
@@ -397,6 +411,17 @@ function NodeChecklist({
     }))
   }, [matchedNodes, groups, sortByLatency, testResults])
 
+  const allSectionsCollapsed =
+    sections.length > 0 && sections.every((section) => collapsedSectionIds.has(section.id))
+
+  const handleToggleAllSections = () => {
+    if (allSectionsCollapsed) {
+      setCollapsedSectionIds(new Set())
+      return
+    }
+    setCollapsedSectionIds(new Set(sections.map((section) => section.id)))
+  }
+
   const visibleNodeIds = useMemo(() => matchedNodes.map((node) => node.id), [matchedNodes])
   const visibleConnectedIds = useMemo(
     () =>
@@ -442,7 +467,13 @@ function NodeChecklist({
             <Input
               className="h-7 w-44 pl-6 pr-6 text-[11px]"
               value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
+              onChange={(e) => {
+                const nextKeyword = e.target.value
+                if (!keyword.trim() && nextKeyword.trim() && collapsedSectionIds.size > 0) {
+                  setCollapsedSectionIds(new Set())
+                }
+                setKeyword(nextKeyword)
+              }}
               placeholder="搜索名称 / 地址 / 分组"
             />
             {keyword && (
@@ -514,7 +545,12 @@ function NodeChecklist({
               <button
                 key={item.key}
                 type="button"
-                onClick={() => setStatusFilter(item.key)}
+                onClick={() => {
+                  if (item.key === "selected" && collapsedSectionIds.size > 0) {
+                    setCollapsedSectionIds(new Set())
+                  }
+                  setStatusFilter(item.key)
+                }}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
                   active
@@ -532,6 +568,25 @@ function NodeChecklist({
         </div>
 
         <div className="flex items-center gap-2 text-[11px]">
+          {sections.length > 1 && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
+              onClick={handleToggleAllSections}
+            >
+              {allSectionsCollapsed ? (
+                <>
+                  <ChevronsUpDown className="h-3 w-3" />
+                  全部展开
+                </>
+              ) : (
+                <>
+                  <ChevronsDownUp className="h-3 w-3" />
+                  全部折叠
+                </>
+              )}
+            </button>
+          )}
           {visibleConnectedIds.length > 0 && (
             <button
               type="button"
@@ -618,8 +673,13 @@ function NodeChecklist({
         ) : (
           <div className="divide-y">
             {sections.map((section) => {
-              const allSelected = section.nodes.every((node) => selectedSet.has(node.id))
-              const someSelected = section.nodes.some((node) => selectedSet.has(node.id))
+              const sectionSelectedCount = section.nodes.filter((node) =>
+                selectedSet.has(node.id)
+              ).length
+              const allSelected =
+                section.nodes.length > 0 && sectionSelectedCount === section.nodes.length
+              const someSelected = sectionSelectedCount > 0 && !allSelected
+              const isCollapsed = collapsedSectionIds.has(section.id)
               const sectionConnectedIds = section.nodes
                 .filter((node) => testResults[node.id]?.status === "connected")
                 .map((node) => node.id)
@@ -630,9 +690,10 @@ function NodeChecklist({
               return (
                 <div key={section.id} className="p-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       <Checkbox
                         checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                        aria-label={`全选分组 ${section.name}`}
                         onCheckedChange={() =>
                           onBatchToggle(
                             section.nodes.map((node) => node.id),
@@ -640,17 +701,37 @@ function NodeChecklist({
                           )
                         }
                       />
-                      <span className="truncate text-[11.5px] font-medium text-foreground">
-                        {section.name}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
-                        {sectionTestedCount > 0
-                          ? `可用 ${sectionConnectedIds.length} / ${section.nodes.length}`
-                          : `（${section.nodes.length}）`}
-                      </span>
-                    </label>
+                      <button
+                        type="button"
+                        onClick={() => toggleSectionCollapse(section.id)}
+                        aria-expanded={!isCollapsed}
+                        aria-label={
+                          isCollapsed ? `展开分组 ${section.name}` : `折叠分组 ${section.name}`
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/50"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="truncate text-[11.5px] font-medium text-foreground">
+                          {section.name}
+                        </span>
+                        {sectionSelectedCount > 0 && (
+                          <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums">
+                            已选 {sectionSelectedCount}
+                          </span>
+                        )}
+                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
+                          {sectionTestedCount > 0
+                            ? `可用 ${sectionConnectedIds.length} / ${section.nodes.length}`
+                            : `（${section.nodes.length}）`}
+                        </span>
+                      </button>
+                    </div>
 
-                    <div className="flex items-center gap-2 text-[11px]">
+                    <div className="flex shrink-0 items-center gap-2 text-[11px]">
                       {sectionConnectedIds.length > 0 && (
                         <button
                           type="button"
@@ -671,88 +752,90 @@ function NodeChecklist({
                     </div>
                   </div>
 
-                  <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
-                    {section.nodes.map((node) => {
-                      const isSelected = selectedSet.has(node.id)
-                      const nodeTesting = testingIds.has(node.id)
-                      const info = testResults[node.id]
-                      const visual = getNodeVisualStatus(info, nodeTesting)
+                  {!isCollapsed && (
+                    <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                      {section.nodes.map((node) => {
+                        const isSelected = selectedSet.has(node.id)
+                        const nodeTesting = testingIds.has(node.id)
+                        const info = testResults[node.id]
+                        const visual = getNodeVisualStatus(info, nodeTesting)
 
-                      return (
-                        <div
-                          key={node.id}
-                          className={cn(
-                            "group flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors",
-                            isSelected
-                              ? "border-primary/40 bg-primary/[0.06]"
-                              : "border-border/60 bg-background hover:border-border hover:bg-muted/35"
-                          )}
-                        >
-                          <label
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5"
-                            title={buildNodeTooltip(node, visual)}
+                        return (
+                          <div
+                            key={node.id}
+                            className={cn(
+                              "group flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors",
+                              isSelected
+                                ? "border-primary/40 bg-primary/[0.06]"
+                                : "border-border/60 bg-background hover:border-border hover:bg-muted/35"
+                            )}
                           >
-                            <Checkbox
-                              checked={isSelected}
-                              onCheckedChange={(checked) => onToggle(node.id, checked === true)}
-                            />
-                            <span
-                              className={cn("h-1.5 w-1.5 shrink-0 rounded-full", visual.dotClass)}
-                            />
-                            <span
-                              className={cn(
-                                "truncate",
-                                visual.mutedName && !isSelected
-                                  ? "text-muted-foreground"
-                                  : "text-foreground"
-                              )}
+                            <label
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5"
+                              title={buildNodeTooltip(node, visual)}
                             >
-                              {node.name}
-                            </span>
-                          </label>
-
-                          <div className="flex shrink-0 items-center gap-1">
-                            {nodeTesting ? (
+                              <Checkbox
+                                checked={isSelected}
+                                onCheckedChange={(checked) => onToggle(node.id, checked === true)}
+                              />
                               <span
-                                className="inline-flex items-center gap-1 rounded bg-warning-soft px-1.5 py-0.5 text-[10px]"
-                                title={visual.titleText}
-                              >
-                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              </span>
-                            ) : info ? (
+                                className={cn("h-1.5 w-1.5 shrink-0 rounded-full", visual.dotClass)}
+                              />
                               <span
-                                title={visual.titleText}
                                 className={cn(
-                                  "inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
-                                  visual.pillClass
+                                  "truncate",
+                                  visual.mutedName && !isSelected
+                                    ? "text-muted-foreground"
+                                    : "text-foreground"
                                 )}
                               >
-                                {visual.shortText}
+                                {node.name}
                               </span>
-                            ) : (
-                              <span
-                                title={visual.titleText}
-                                className="text-[10px] text-muted-foreground/70"
-                              >
-                                未测速
-                              </span>
-                            )}
+                            </label>
 
-                            <button
-                              type="button"
-                              disabled={isTesting}
-                              aria-label={`测速 ${node.name}`}
-                              title="测速此节点"
-                              onClick={() => onTestNodes([node.id])}
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-0"
-                            >
-                              <RefreshCw className="h-2.5 w-2.5" />
-                            </button>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {nodeTesting ? (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded bg-warning-soft px-1.5 py-0.5 text-[10px]"
+                                  title={visual.titleText}
+                                >
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                </span>
+                              ) : info ? (
+                                <span
+                                  title={visual.titleText}
+                                  className={cn(
+                                    "inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+                                    visual.pillClass
+                                  )}
+                                >
+                                  {visual.shortText}
+                                </span>
+                              ) : (
+                                <span
+                                  title={visual.titleText}
+                                  className="text-[10px] text-muted-foreground/70"
+                                >
+                                  未测速
+                                </span>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isTesting}
+                                aria-label={`测速 ${node.name}`}
+                                title="测速此节点"
+                                onClick={() => onTestNodes([node.id])}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-0"
+                              >
+                                <RefreshCw className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      )
-                    })}
-                  </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               )
             })}
