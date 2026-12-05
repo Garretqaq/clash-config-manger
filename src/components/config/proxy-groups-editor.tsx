@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useMemo, useCallback } from "react"
+import { useState, useMemo, useCallback, useEffect, useRef } from "react"
 import {
   Plus,
   ArrowUpDown,
@@ -39,6 +39,7 @@ import {
 import type { NodeMappingValue, ProxyNode, Subscription } from "@/lib/types"
 import { DraggableGroupCard } from "./shared-components"
 import { separateNestedGroupsAndNodes } from "./shared-utils"
+import type { ConfigDropFeedback } from "./dnd-motion"
 import {
   EditorModeToggle,
   SectionYamlEditor,
@@ -60,6 +61,7 @@ function SortableGroupOrderRow({
   groupLevelCount,
   nodeCount,
   onMove,
+  justMovedNonce,
 }: {
   sortId: string
   groupName: string
@@ -69,6 +71,7 @@ function SortableGroupOrderRow({
   groupLevelCount: number
   nodeCount: number
   onMove: (index: number, dir: -1 | 1) => void
+  justMovedNonce?: number
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortId,
@@ -82,10 +85,17 @@ function SortableGroupOrderRow({
       ref={setNodeRef}
       style={style}
       className={cn(
-        "flex items-center gap-2 rounded-md border bg-card px-2.5 py-2 transition-colors",
-        isDragging && "relative z-10 border-primary/40 opacity-80 shadow-sm"
+        "relative flex items-center gap-2 rounded-md border bg-card px-2.5 py-2 transition-[border-color,background-color,box-shadow,opacity] duration-150",
+        isDragging && "relative z-10 border-primary/50 bg-card/95 ring-1 ring-primary/20 shadow-elevated"
       )}
     >
+      {justMovedNonce !== undefined && (
+        <span
+          key={justMovedNonce}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[inherit] animate-dnd-land"
+        />
+      )}
       <button
         type="button"
         aria-label={`拖拽排序分组 ${groupName}`}
@@ -119,7 +129,7 @@ function SortableGroupOrderRow({
         type="button"
         onClick={() => onMove(index, -1)}
         disabled={index === 0}
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-95 disabled:opacity-30"
         title="上移"
         aria-label={`将分组 ${groupName} 上移`}
       >
@@ -129,7 +139,7 @@ function SortableGroupOrderRow({
         type="button"
         onClick={() => onMove(index, 1)}
         disabled={index === total - 1}
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-95 disabled:opacity-30"
         title="下移"
         aria-label={`将分组 ${groupName} 下移`}
       >
@@ -156,6 +166,7 @@ export function ProxyGroupsEditor({
   onEditGroupMeta,
   onReorderGroups,
   onYamlErrorChange,
+  dropFeedback,
 }: {
   nodeMapping: Record<string, NodeMappingValue[]>
   groupMeta: Record<string, ProxyGroupMeta>
@@ -184,8 +195,35 @@ export function ProxyGroupsEditor({
   onEditGroupMeta: (groupName: string) => void
   onReorderGroups: (fromIndex: number, toIndex: number) => void
   onYamlErrorChange?: (error: string | null) => void
+  dropFeedback?: ConfigDropFeedback | null
 }) {
   const [sortingEpoch, setSortingEpoch] = useState<number | null>(null)
+  const [movedGroupFeedback, setMovedGroupFeedback] = useState<{
+    name: string
+    nonce: number
+  } | null>(null)
+  const movedNonceRef = useRef(0)
+  const movedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (movedTimerRef.current) {
+        clearTimeout(movedTimerRef.current)
+      }
+    }
+  }, [])
+
+  const triggerMovedFeedback = useCallback((name: string) => {
+    if (movedTimerRef.current) {
+      clearTimeout(movedTimerRef.current)
+    }
+    movedNonceRef.current += 1
+    setMovedGroupFeedback({ name, nonce: movedNonceRef.current })
+    movedTimerRef.current = setTimeout(() => {
+      setMovedGroupFeedback(null)
+      movedTimerRef.current = null
+    }, 520)
+  }, [])
 
   const externalText = useMemo(
     () => serializeProxyGroupsYaml(nodeMapping, groupMeta, subscriptions),
@@ -260,14 +298,16 @@ export function ProxyGroupsEditor({
     if (!over || active.id === over.id) return
     const oldIndex = sortItemIds.indexOf(String(active.id))
     const newIndex = sortItemIds.indexOf(String(over.id))
-    if (oldIndex < 0 || newIndex < 0) return
+    if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return
     onReorderGroups(oldIndex, newIndex)
+    triggerMovedFeedback(groupNames[oldIndex])
   }
 
   const handleMoveGroup = (index: number, dir: -1 | 1) => {
     const target = index + dir
     if (target < 0 || target >= groupNames.length) return
     onReorderGroups(index, target)
+    triggerMovedFeedback(groupNames[index])
   }
 
   return (
@@ -324,7 +364,7 @@ export function ProxyGroupsEditor({
             minRows={10}
           />
         ) : isSorting ? (
-          <div className="space-y-2">
+          <div key="sort-view" className="animate-fade-in space-y-2">
             <p className="text-[11px] text-muted-foreground">
               拖拽左侧手柄或点击箭头调整分组顺序，顺序将决定客户端中策略组的展示顺序
             </p>
@@ -358,6 +398,11 @@ export function ProxyGroupsEditor({
                         groupLevelCount={groupLevelCount}
                         nodeCount={groupNodes.length}
                         onMove={handleMoveGroup}
+                        justMovedNonce={
+                          movedGroupFeedback?.name === groupName
+                            ? movedGroupFeedback.nonce
+                            : undefined
+                        }
                       />
                     )
                   })}
@@ -366,7 +411,7 @@ export function ProxyGroupsEditor({
             </DndContext>
           </div>
         ) : (
-          <>
+          <div key="grid-view" className="animate-fade-in">
             <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
               {groupNames.map((groupName) => {
                 const items = nodeMapping[groupName] || []
@@ -398,6 +443,12 @@ export function ProxyGroupsEditor({
                       onRemoveMountedGroup(groupName, nodeGroupId, nodeGroupName)
                     }
                     onEditGroupMeta={() => onEditGroupMeta(groupName)}
+                    justDroppedNonce={
+                      dropFeedback?.targetGroup === groupName ? dropFeedback.nonce : undefined
+                    }
+                    justAddedItemKey={
+                      dropFeedback?.targetGroup === groupName ? dropFeedback.itemKey : undefined
+                    }
                   />
                 )
               })}
@@ -411,7 +462,7 @@ export function ProxyGroupsEditor({
               <Plus />
               添加分组
             </Button>
-          </>
+          </div>
         )}
       </CardContent>
     </Card>

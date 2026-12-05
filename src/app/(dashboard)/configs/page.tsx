@@ -4,9 +4,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useRouter } from "next/navigation"
 import {
   DndContext,
-  DragOverlay,
-  DragStartEvent,
-  closestCenter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -26,7 +23,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog"
-import { Save, Server, Folder, Loader2, AlertCircle, AlertTriangle, Cloud } from "lucide-react"
+import { Save, Loader2, AlertCircle, AlertTriangle } from "lucide-react"
 import { ErrorState, PageLoading } from "@/components/ui/states"
 import { cn } from "@/lib/utils"
 import { ClashGenerator } from "@/lib/clash-generator"
@@ -72,6 +69,7 @@ import type {
   RuleSnippetRecord,
 } from "@/lib/types"
 import { DroppableNodePool } from "@/components/config/shared-components"
+import { ConfigDragOverlay, useConfigDndMotion } from "@/components/config/dnd-motion"
 import { AddGroupDialog, EditGroupMetaDialog } from "@/components/config/group-dialogs"
 import { applySnippetProviders, applySnippetRules } from "@/lib/rule-snippet-utils"
 import {
@@ -79,6 +77,7 @@ import {
   buildPreviewNodes,
   isSubscriptionProviderMount,
   isGroupLevelItem,
+  configDndCollisionDetection,
   createHandleDragEnd,
   createHandleRemoveNode,
   createHandleRemoveGroup,
@@ -150,9 +149,6 @@ export default function ConfigsPage() {
   const [nodeMapping, setNodeMapping] = useState<Record<string, NodeMappingValue[]>>({})
   const [groupMeta, setGroupMeta] = useState<Record<string, ProxyGroupMeta>>({})
   const [configName, setConfigName] = useState("")
-  const [activeNode, setActiveNode] = useState<ProxyNode | null>(null)
-  const [activeGroupName, setActiveGroupName] = useState<string | null>(null)
-  const [activeSubName, setActiveSubName] = useState<string | null>(null)
 
   const [isSaveOpen, setIsSaveOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -514,43 +510,11 @@ export default function ConfigsPage() {
     }
   }, [nodeMapping, groupMeta, subscriptions, selectedTemplate, rules, ruleProviders, dns, general])
 
-  const handleDragStart = (event: DragStartEvent) => {
-    const data = event.active.data.current as {
-      node?: ProxyNode
-      isGroupCard?: boolean
-      groupName?: string
-      nodeGroup?: { name: string }
-      subscriptionProvider?: { name: string }
-    }
-    if (data?.node) {
-      setActiveNode(data.node)
-      setActiveGroupName(null)
-      setActiveSubName(null)
-    } else if (data?.isGroupCard && data.groupName) {
-      setActiveGroupName(data.groupName)
-      setActiveNode(null)
-      setActiveSubName(null)
-    } else if (data?.nodeGroup) {
-      setActiveGroupName(data.nodeGroup.name)
-      setActiveNode(null)
-      setActiveSubName(null)
-    } else if (data?.subscriptionProvider) {
-      setActiveSubName(data.subscriptionProvider.name)
-      setActiveNode(null)
-      setActiveGroupName(null)
-    }
-  }
-
   const handleDragEnd = useMemo(
     () => createHandleDragEnd(nodeMapping, setNodeMapping),
     [nodeMapping]
   )
-
-  const handleDragCancel = useCallback(() => {
-    setActiveNode(null)
-    setActiveGroupName(null)
-    setActiveSubName(null)
-  }, [])
+  const dndMotion = useConfigDndMotion(handleDragEnd)
 
   const handleRemoveNode = useMemo(
     () => createHandleRemoveNode(setNodeMapping),
@@ -880,15 +844,11 @@ export default function ConfigsPage() {
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCenter}
-      onDragStart={handleDragStart}
-      onDragEnd={(event) => {
-        setActiveNode(null)
-        setActiveGroupName(null)
-        setActiveSubName(null)
-        handleDragEnd(event)
-      }}
-      onDragCancel={handleDragCancel}
+      collisionDetection={configDndCollisionDetection}
+      onDragStart={dndMotion.onDragStart}
+      onDragOver={dndMotion.onDragOver}
+      onDragEnd={dndMotion.onDragEnd}
+      onDragCancel={dndMotion.onDragCancel}
     >
       <PageHeader title="配置生成" description="选择模板，把节点或远程订阅拖进分组，再保存为配置文件">
         <div className="flex items-center gap-2">
@@ -923,7 +883,13 @@ export default function ConfigsPage() {
           maxWidth={560}
           onWidthChange={setNodePoolWidth}
         >
-          <DroppableNodePool poolGroupList={poolGroupList} subscriptions={subscriptions} />
+          <DroppableNodePool
+            poolGroupList={poolGroupList}
+            subscriptions={subscriptions}
+            justDroppedNonce={
+              dndMotion.dropFeedback?.targetPool ? dndMotion.dropFeedback.nonce : undefined
+            }
+          />
         </ResizablePanel>
 
         {/* 右侧：分组配置 + 预览 */}
@@ -992,6 +958,7 @@ export default function ConfigsPage() {
                 onEditGroupMeta={(groupName) => setEditingMetaGroup(groupName)}
                 onReorderGroups={handleReorderGroups}
                 onYamlErrorChange={handleProxyGroupsYamlError}
+                dropFeedback={dndMotion.dropFeedback}
               />
               <RulesEditor
                 rules={rules}
@@ -1058,26 +1025,11 @@ export default function ConfigsPage() {
       </div>
 
       {/* 拖拽预览 */}
-      <DragOverlay>
-        {activeNode && (
-          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
-            <Server className="h-3 w-3 text-muted-foreground" />
-            <span className="text-[12px] text-foreground">{activeNode.name}</span>
-          </div>
-        )}
-        {activeGroupName && (
-          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
-            <Folder className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="text-[12px] font-medium text-foreground">{activeGroupName}</span>
-          </div>
-        )}
-        {activeSubName && (
-          <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 shadow-overlay">
-            <Cloud className="h-3.5 w-3.5 text-sky-500" />
-            <span className="text-[12px] font-medium text-foreground">{activeSubName}</span>
-          </div>
-        )}
-      </DragOverlay>
+      <ConfigDragOverlay
+        activeDrag={dndMotion.activeDrag}
+        overTarget={dndMotion.overTarget}
+        dropAnimation={dndMotion.dropAnimation}
+      />
 
       {/* 保存规则片段对话框 */}
       <Dialog open={isSnippetOpen} onOpenChange={(open) => !isSnippetSaving && setIsSnippetOpen(open)}>

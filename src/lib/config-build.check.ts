@@ -10,11 +10,14 @@ import {
   validateNodeMapping,
   type NodeGroupSnapshot,
 } from './config-build'
+import type { Active, ClientRect, DragEndEvent, DroppableContainer } from '@dnd-kit/core'
 import {
+  configDndCollisionDetection,
+  createHandleDragEnd,
   removeNodeFromMappingItems,
   reorderNodeMapping,
 } from '../components/config/shared-utils'
-import type { NodeMappingItem, NodeMappingValue } from './types'
+import type { NodeMappingItem, NodeMappingValue, ProxyNode } from './types'
 
 // ---------- validateNodeMapping ----------
 assert.deepStrictEqual(
@@ -251,6 +254,262 @@ proxy-groups:
   )
   assert.deepStrictEqual(doc['proxy-groups'][0].proxies, ['香港 01', '香港 02'])
   assert.deepStrictEqual(doc['proxy-groups'][2].proxies, ['Auto', '香港 01'])
+}
+
+// ---------- configDndCollisionDetection 碰撞检测回归校验 ----------
+{
+  const makeNode = (id: string, name: string): ProxyNode => ({
+    id,
+    name,
+    type: 'ss',
+    server: '1.1.1.1',
+    port: 443,
+    config: {},
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  })
+  const makeRect = (left: number, top: number, right: number, bottom: number): ClientRect => ({
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+  })
+  const makeDroppable = (
+    id: string,
+    rect: ClientRect,
+    data: Record<string, unknown>
+  ): DroppableContainer => ({
+    id,
+    key: id,
+    data: { current: data },
+    disabled: false,
+    node: { current: null },
+    rect: { current: rect },
+  })
+  const makeActive = (id: string, data: Record<string, unknown>, initialRect: ClientRect): Active => ({
+    id,
+    data: { current: data },
+    rect: { current: { initial: initialRect, translated: initialRect } },
+  })
+
+  const nodeA1 = makeNode('n1', '香港 01')
+  const nodeA2 = makeNode('n2', '香港 02')
+  const nodeB3 = makeNode('n3', '日本 01')
+
+  const poolRect = makeRect(20, 100, 320, 800)
+  const groupCRect = makeRect(680, 100, 980, 220) // center: (830, 160)
+  const groupARect = makeRect(360, 240, 660, 480) // center: (510, 360)
+  const groupBRect = makeRect(680, 240, 980, 740) // center: (830, 490)
+  const sortA1Rect = makeRect(372, 300, 648, 334)
+  const sortA2Rect = makeRect(372, 340, 648, 374) // 与 sortA1Rect 间隔 6px (y=334..340)
+  const sortB3Rect = makeRect(692, 300, 968, 334)
+
+  const containers: DroppableContainer[] = [
+    makeDroppable('config-node-pool', poolRect, { isPool: true }),
+    makeDroppable('config-group-GroupC', groupCRect, { groupName: 'GroupC', isGroupContainer: true }),
+    makeDroppable('config-group-GroupA', groupARect, { groupName: 'GroupA', isGroupContainer: true }),
+    makeDroppable('config-group-GroupB', groupBRect, { groupName: 'GroupB', isGroupContainer: true }),
+    makeDroppable('sort-GroupA-n1', sortA1Rect, { node: nodeA1, groupName: 'GroupA', fromGroup: true }),
+    makeDroppable('sort-GroupA-n2', sortA2Rect, { node: nodeA2, groupName: 'GroupA', fromGroup: true }),
+    makeDroppable('sort-GroupB-n3', sortB3Rect, { node: nodeB3, groupName: 'GroupB', fromGroup: true }),
+  ]
+  const droppableRects = new Map<string, ClientRect>(
+    containers.map((c) => [String(c.id), c.rect.current as ClientRect])
+  )
+
+  const runCollision = (
+    active: Active,
+    pointerCoordinates: { x: number; y: number } | null,
+    collisionRect: ClientRect
+  ) =>
+    configDndCollisionDetection({
+      active,
+      collisionRect,
+      droppableRects,
+      droppableContainers: containers,
+      pointerCoordinates,
+    })
+
+  // 1-5: 拖拽分组卡片 GroupB（其左上角手柄位于 (700, 260)，距 GroupC 中心更近）
+  const activeGroupB = makeActive(
+    'group-card-GroupB',
+    { isGroupCard: true, groupName: 'GroupB' },
+    makeRect(692, 252, 708, 268)
+  )
+  // 1) 空白区（列间隙、左上方空位、卡片下方空白）应返回空
+  assert.deepStrictEqual(runCollision(activeGroupB, { x: 670, y: 350 }, makeRect(662, 342, 678, 358)), [])
+  assert.deepStrictEqual(runCollision(activeGroupB, { x: 400, y: 150 }, makeRect(392, 142, 408, 158)), [])
+  assert.deepStrictEqual(runCollision(activeGroupB, { x: 800, y: 780 }, makeRect(792, 772, 808, 788)), [])
+  // 2) 刚起拖仍在自身左上角手柄位置（虽几何上离 GroupC 更近）应返回空
+  assert.deepStrictEqual(runCollision(activeGroupB, { x: 700, y: 260 }, makeRect(692, 252, 708, 268)), [])
+  // 3) 拖到 GroupA 内部节点行上，应稳定命中 GroupA 容器本身而非 sort-GroupA-n1
+  const hitGroupA = runCollision(activeGroupB, { x: 500, y: 315 }, makeRect(492, 307, 508, 323))
+  assert.strictEqual(hitGroupA[0]?.id, 'config-group-GroupA')
+  // 4) 拖到左侧节点池应返回空
+  assert.deepStrictEqual(runCollision(activeGroupB, { x: 150, y: 300 }, makeRect(142, 292, 158, 308)), [])
+  // 5) 键盘拖拽（pointerCoordinates: null）：空白区返回空，与 GroupA 相交时命中 GroupA
+  assert.deepStrictEqual(runCollision(activeGroupB, null, makeRect(700, 760, 716, 776)), [])
+  assert.strictEqual(
+    runCollision(activeGroupB, null, makeRect(500, 310, 516, 326))[0]?.id,
+    'config-group-GroupA'
+  )
+
+  // 6: 左侧节点 / 订阅 / 节点池整组拖入分组
+  const leftActives: Active[] = [
+    makeActive('pool-node-n1', { node: nodeA1 }, makeRect(40, 200, 280, 230)),
+    makeActive(
+      'pool-sub-s1',
+      { subscriptionProvider: { type: 'subscription', id: 's1', name: '机场A', proxyMode: 'direct' } },
+      makeRect(40, 150, 280, 185)
+    ),
+    makeActive(
+      'pool-group-g1',
+      { nodeGroup: { type: 'nodeGroup', id: 'g1', name: '分组1', nodes: [nodeA1] } },
+      makeRect(260, 200, 280, 220)
+    ),
+  ]
+  for (const leftActive of leftActives) {
+    assert.deepStrictEqual(runCollision(leftActive, { x: 670, y: 350 }, makeRect(662, 342, 678, 358)), [])
+    assert.deepStrictEqual(runCollision(leftActive, { x: 150, y: 300 }, makeRect(142, 292, 158, 308)), [])
+    assert.strictEqual(
+      runCollision(leftActive, { x: 500, y: 315 }, makeRect(492, 307, 508, 323))[0]?.id,
+      'config-group-GroupA'
+    )
+  }
+
+  // 7: 拖拽 GroupA 内已有节点（fromGroup: true）
+  const activeGroupANode = makeActive(
+    'sort-GroupA-n1',
+    { node: nodeA1, groupName: 'GroupA', fromGroup: true },
+    sortA1Rect
+  )
+  // 空白区与其他分组 GroupB 上返回空
+  assert.deepStrictEqual(runCollision(activeGroupANode, { x: 670, y: 350 }, makeRect(662, 342, 678, 358)), [])
+  assert.deepStrictEqual(runCollision(activeGroupANode, { x: 800, y: 315 }, makeRect(792, 307, 808, 323)), [])
+  // 拖到左侧节点池命中 config-node-pool
+  assert.strictEqual(
+    runCollision(activeGroupANode, { x: 150, y: 300 }, makeRect(142, 292, 158, 308))[0]?.id,
+    'config-node-pool'
+  )
+  // 拖到同组节点 sort-GroupA-n2 上命中 sort-GroupA-n2
+  assert.strictEqual(
+    runCollision(activeGroupANode, { x: 500, y: 355 }, makeRect(372, 338, 648, 372))[0]?.id,
+    'sort-GroupA-n2'
+  )
+  // 拖到同组 n1 与 n2 之间 6px 间隙内（仍在 GroupA 内）应回落吸附同组节点而非跨组或落空
+  const gapHit = runCollision(activeGroupANode, { x: 500, y: 337 }, makeRect(372, 332, 648, 366))
+  assert.ok(gapHit[0]?.id === 'sort-GroupA-n1' || gapHit[0]?.id === 'sort-GroupA-n2')
+  // 键盘排序（pointerCoordinates: null）仍在 GroupA 内命中同组节点
+  const keyboardSortHit = runCollision(activeGroupANode, null, makeRect(372, 338, 648, 372))
+  assert.ok(keyboardSortHit[0]?.id === 'sort-GroupA-n1' || keyboardSortHit[0]?.id === 'sort-GroupA-n2')
+}
+
+// ---------- createHandleDragEnd 落位反馈回归校验 ----------
+{
+  const makeNode = (id: string, name: string): ProxyNode => ({
+    id,
+    name,
+    type: 'ss',
+    server: '1.1.1.1',
+    port: 443,
+    config: {},
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  })
+
+  const n1 = makeNode('n1', '香港 01')
+  const n2 = makeNode('n2', '香港 02')
+
+  let state: Record<string, NodeMappingValue[]> = {
+    Proxy: [],
+    Auto: [],
+    CycleChild: [{ type: 'group', name: 'Proxy' }],
+  }
+  const setState: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>> = (
+    updater
+  ) => {
+    state = typeof updater === 'function' ? updater(state) : updater
+  }
+
+  const makeEvent = (
+    activeData: Record<string, unknown>,
+    overData: Record<string, unknown> | null
+  ): DragEndEvent =>
+    ({
+      active: { id: 'active', data: { current: activeData } },
+      over: overData ? { id: 'over', data: { current: overData } } : null,
+    }) as unknown as DragEndEvent
+
+  const runEnd = (
+    activeData: Record<string, unknown>,
+    overData: Record<string, unknown> | null
+  ) => createHandleDragEnd(state, setState)(makeEvent(activeData, overData))
+
+  // 1) over 为 null 时取消
+  assert.deepStrictEqual(runEnd({ node: n1 }, null), { outcome: 'cancelled' })
+
+  // 2) 分组卡片拖回自身视为取消
+  assert.deepStrictEqual(
+    runEnd({ isGroupCard: true, groupName: 'Auto' }, { groupName: 'Auto', isGroupContainer: true }),
+    { outcome: 'cancelled' }
+  )
+
+  // 3) 分组卡片嵌套到另一分组返回 landed
+  assert.deepStrictEqual(
+    runEnd({ isGroupCard: true, groupName: 'Auto' }, { groupName: 'Proxy', isGroupContainer: true }),
+    { outcome: 'landed', targetGroup: 'Proxy', itemKey: 'group:Auto' }
+  )
+
+  // 4) 重复嵌套与循环引用返回 cancelled
+  assert.deepStrictEqual(
+    runEnd({ isGroupCard: true, groupName: 'Auto' }, { groupName: 'Proxy', isGroupContainer: true }),
+    { outcome: 'cancelled' }
+  )
+  assert.deepStrictEqual(
+    runEnd(
+      { isGroupCard: true, groupName: 'Proxy' },
+      { groupName: 'CycleChild', isGroupContainer: true }
+    ),
+    { outcome: 'cancelled' }
+  )
+
+  // 5) 左侧节点拖入分组返回 landed，重复拖入返回 cancelled
+  assert.deepStrictEqual(
+    runEnd({ node: n1 }, { groupName: 'Proxy', isGroupContainer: true }),
+    { outcome: 'landed', targetGroup: 'Proxy', itemKey: 'node:n1' }
+  )
+  assert.deepStrictEqual(
+    runEnd({ node: n1 }, { groupName: 'Proxy', isGroupContainer: true }),
+    { outcome: 'cancelled' }
+  )
+  assert.deepStrictEqual(
+    runEnd({ node: n2 }, { groupName: 'Proxy', isGroupContainer: true }),
+    { outcome: 'landed', targetGroup: 'Proxy', itemKey: 'node:n2' }
+  )
+
+  // 6) 分组内节点同组重排返回 reordered，落回原位返回 cancelled
+  assert.deepStrictEqual(
+    runEnd(
+      { node: n1, groupName: 'Proxy', fromGroup: true },
+      { node: n2, groupName: 'Proxy', fromGroup: true }
+    ),
+    { outcome: 'reordered', targetGroup: 'Proxy', itemKey: 'node:n1' }
+  )
+  assert.deepStrictEqual(
+    runEnd(
+      { node: n1, groupName: 'Proxy', fromGroup: true },
+      { node: n1, groupName: 'Proxy', fromGroup: true }
+    ),
+    { outcome: 'cancelled' }
+  )
+
+  // 7) 分组内节点拖回节点池返回 landed + targetPool
+  assert.deepStrictEqual(
+    runEnd({ node: n1, groupName: 'Proxy', fromGroup: true }, { isPool: true }),
+    { outcome: 'landed', targetPool: true }
+  )
 }
 
 console.log('config-build.check.ts 全部通过')

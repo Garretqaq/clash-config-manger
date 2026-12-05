@@ -21,7 +21,6 @@ import {
   Layers,
   Rss,
   Cloud,
-  ChevronDown,
   ChevronRight,
   GripVertical,
   Trash2,
@@ -41,7 +40,7 @@ import {
   getLatencyTone,
   getMethodLabel,
 } from "@/lib/node-test-utils"
-import { RESERVED_GROUP_NAMES } from "./shared-utils"
+import { RESERVED_GROUP_NAMES, type ConfigDndData } from "./shared-utils"
 
 function NodeLastTestHint({ node }: { node: ProxyNode }) {
   const result = extractNodeTestResult(node)
@@ -95,8 +94,8 @@ export function DraggablePoolNode({ node }: { node: ProxyNode }) {
       {...attributes}
       {...listeners}
       className={cn(
-        "flex cursor-grab items-center gap-2 rounded px-2.5 py-1.5 text-[12px] transition-colors hover:bg-accent active:cursor-grabbing",
-        isDragging && "bg-accent opacity-50"
+        "flex cursor-grab items-center gap-2 rounded px-2.5 py-1.5 text-[12px] transition-[background-color,border-color,opacity,transform] duration-150 ease-out hover:bg-accent active:cursor-grabbing",
+        isDragging && "bg-accent opacity-45 scale-[0.985]"
       )}
     >
       <GripVertical className="h-3 w-3 shrink-0 text-muted-foreground/40" />
@@ -139,11 +138,11 @@ export function DraggableSubscriptionProvider({
       {...(subscription.enabled ? attributes : {})}
       {...(subscription.enabled ? listeners : {})}
       className={cn(
-        "flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-2 text-[12px] transition-colors",
+        "flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-2 text-[12px] transition-[background-color,border-color,opacity,transform] duration-150 ease-out",
         subscription.enabled
           ? "cursor-grab hover:bg-accent active:cursor-grabbing"
           : "cursor-not-allowed opacity-50",
-        isDragging && "bg-accent opacity-50"
+        isDragging && "bg-accent opacity-45 scale-[0.985]"
       )}
       title={
         subscription.enabled
@@ -174,18 +173,25 @@ export function NestedGroupItem({
   nodes,
   providerNames = [],
   onRemove,
+  isJustAdded = false,
 }: {
   groupName: string
   nodes: ProxyNode[]
   providerNames?: string[]
   onRemove: () => void
+  isJustAdded?: boolean
 }) {
   const [isExpanded, setIsExpanded] = useState(false)
   const isBuiltinPolicy = RESERVED_GROUP_NAMES.has(groupName)
   const hasDetails = !isBuiltinPolicy && (nodes.length > 0 || providerNames.length > 0)
 
   return (
-    <div className="mb-1.5 rounded-md border bg-muted/30 p-2">
+    <div
+      className={cn(
+        "mb-1.5 rounded-md border bg-muted/30 p-2",
+        isJustAdded && "animate-dnd-item-in"
+      )}
+    >
       <div className="flex items-center gap-2">
         <FolderTree className="h-3 w-3 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">{groupName}</span>
@@ -203,7 +209,12 @@ export function NestedGroupItem({
             className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             aria-label={isExpanded ? "折叠嵌套分组" : "展开嵌套分组"}
           >
-            {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            <ChevronRight
+              className={cn(
+                "h-3 w-3 transition-transform duration-200 ease-out",
+                isExpanded && "rotate-90"
+              )}
+            />
           </button>
         )}
         <button
@@ -216,26 +227,36 @@ export function NestedGroupItem({
           <Trash2 className="h-3 w-3" />
         </button>
       </div>
-      {isExpanded && hasDetails && (
-        <div className="mt-1.5 ml-4 space-y-0.5 rounded border border-dashed p-1.5">
-          {providerNames.map((providerName) => (
-            <div key={providerName} className="flex items-center gap-2 py-0.5 text-[11px]">
-              <Cloud className="h-3 w-3 shrink-0 text-primary/70" />
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{providerName}</span>
-              <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">
-                代理集
-              </span>
+      {hasDetails && (
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]",
+            isExpanded ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"
+          )}
+          aria-hidden={!isExpanded}
+        >
+          <div className="overflow-hidden">
+            <div className="mt-1.5 ml-4 space-y-0.5 rounded border border-dashed p-1.5">
+              {providerNames.map((providerName) => (
+                <div key={providerName} className="flex items-center gap-2 py-0.5 text-[11px]">
+                  <Cloud className="h-3 w-3 shrink-0 text-primary/70" />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{providerName}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">
+                    代理集
+                  </span>
+                </div>
+              ))}
+              {nodes.map((node) => (
+                <div key={node.id} className="flex items-center gap-2 py-0.5 text-[11px]">
+                  <Server className="h-3 w-3 shrink-0 text-muted-foreground/60" />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{node.name}</span>
+                  <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground/70">
+                    {node.type}
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
-          {nodes.map((node) => (
-            <div key={node.id} className="flex items-center gap-2 py-0.5 text-[11px]">
-              <Server className="h-3 w-3 shrink-0 text-muted-foreground/60" />
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{node.name}</span>
-              <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground/70">
-                {node.type}
-              </span>
-            </div>
-          ))}
+          </div>
         </div>
       )}
     </div>
@@ -246,12 +267,19 @@ export function NestedGroupItem({
 export function ProxyProviderItem({
   provider,
   onRemove,
+  isJustAdded = false,
 }: {
   provider: SubscriptionProviderMount
   onRemove: () => void
+  isJustAdded?: boolean
 }) {
   return (
-    <div className="mb-1.5 rounded-md border border-sky-500/25 bg-sky-500/[0.05] p-2">
+    <div
+      className={cn(
+        "mb-1.5 rounded-md border border-sky-500/25 bg-sky-500/[0.05] p-2",
+        isJustAdded && "animate-dnd-item-in"
+      )}
+    >
       <div className="flex items-center gap-2">
         <Cloud className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
         <div className="min-w-0 flex-1">
@@ -293,10 +321,12 @@ export function SortableGroupNode({
   node,
   groupName,
   onRemove,
+  isJustAdded = false,
 }: {
   node: ProxyNode
   groupName: string
   onRemove: (nodeId: string) => void
+  isJustAdded?: boolean
 }) {
   const {
     attributes,
@@ -320,8 +350,9 @@ export function SortableGroupNode({
       ref={setNodeRef}
       style={style}
       className={cn(
-        "flex items-center gap-2 rounded border bg-muted/30 px-2.5 py-2 transition-colors",
-        isDragging && "border-primary/40 bg-primary/[0.06] opacity-60"
+        "flex items-center gap-2 rounded border bg-muted/30 px-2.5 py-2 transition-[border-color,background-color,box-shadow,opacity] duration-150",
+        isDragging && "border-dashed border-primary/40 bg-primary/[0.04] opacity-40",
+        isJustAdded && !isDragging && "animate-dnd-item-in"
       )}
     >
       <button
@@ -329,7 +360,7 @@ export function SortableGroupNode({
         aria-label={`拖拽排序节点 ${node.name}`}
         {...attributes}
         {...listeners}
-        className="shrink-0 text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
+        className="shrink-0 cursor-grab touch-none text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
       >
         <GripVertical className="h-3 w-3" />
       </button>
@@ -351,14 +382,21 @@ export function SortableGroupNode({
 export function MountedGroupItem({
   mount,
   onRemove,
+  isJustAdded = false,
 }: {
   mount: NodeGroupMount
   onRemove: () => void
+  isJustAdded?: boolean
 }) {
   const [isExpanded, setIsExpanded] = useState(false)
 
   return (
-    <div className="mb-1.5 rounded-md border border-primary/25 bg-primary/[0.04] p-2">
+    <div
+      className={cn(
+        "mb-1.5 rounded-md border border-primary/25 bg-primary/[0.04] p-2",
+        isJustAdded && "animate-dnd-item-in"
+      )}
+    >
       <div className="flex items-center gap-2">
         <Layers className="h-3 w-3 shrink-0 text-primary/80" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">
@@ -373,7 +411,12 @@ export function MountedGroupItem({
           className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           aria-label={isExpanded ? "折叠整组引用分组" : "展开整组引用分组"}
         >
-          {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          <ChevronRight
+            className={cn(
+              "h-3 w-3 transition-transform duration-200 ease-out",
+              isExpanded && "rotate-90"
+            )}
+          />
         </button>
         <button
           type="button"
@@ -385,17 +428,27 @@ export function MountedGroupItem({
           <Trash2 className="h-3 w-3" />
         </button>
       </div>
-      {isExpanded && mount.nodes.length > 0 && (
-        <div className="mt-1.5 ml-4 space-y-0.5 rounded border border-dashed p-1.5">
-          {mount.nodes.map((node) => (
-            <div key={node.id} className="flex items-center gap-2 py-0.5 text-[11px]">
-              <Server className="h-3 w-3 shrink-0 text-muted-foreground/60" />
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{node.name}</span>
-              <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground/70">
-                {node.type}
-              </span>
+      {mount.nodes.length > 0 && (
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]",
+            isExpanded ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"
+          )}
+          aria-hidden={!isExpanded}
+        >
+          <div className="overflow-hidden">
+            <div className="mt-1.5 ml-4 space-y-0.5 rounded border border-dashed p-1.5">
+              {mount.nodes.map((node) => (
+                <div key={node.id} className="flex items-center gap-2 py-0.5 text-[11px]">
+                  <Server className="h-3 w-3 shrink-0 text-muted-foreground/60" />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{node.name}</span>
+                  <span className="shrink-0 font-mono text-[10px] uppercase text-muted-foreground/70">
+                    {node.type}
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
+          </div>
         </div>
       )}
     </div>
@@ -416,6 +469,8 @@ export function DraggableGroupCard({
   onRemoveSubscriptionProvider,
   onRemoveMountedGroup,
   onEditGroupMeta,
+  justDroppedNonce,
+  justAddedItemKey,
 }: {
   groupName: string
   groupMeta?: ProxyGroupMeta
@@ -429,16 +484,29 @@ export function DraggableGroupCard({
   onRemoveSubscriptionProvider: (subscriptionId: string, subscriptionName: string) => void
   onRemoveMountedGroup: (nodeGroupId: string, nodeGroupName: string) => void
   onEditGroupMeta?: () => void
+  justDroppedNonce?: number
+  justAddedItemKey?: string
 }) {
   const { attributes: dragAttributes, listeners: dragListeners, setNodeRef: setDragRef, isDragging } = useDraggable({
     id: `group-card-${groupName}`,
     data: { isGroupCard: true, groupName },
   })
 
-  const { setNodeRef: setDropRef, isOver } = useDroppable({
+  const { setNodeRef: setDropRef, isOver, active } = useDroppable({
     id: `config-group-${groupName}`,
-    data: { groupName },
+    data: { groupName, isGroupContainer: true },
   })
+
+  const activeData = active?.data.current as ConfigDndData | undefined
+  const canAcceptDrop = Boolean(
+    activeData &&
+      (activeData.nodeGroup ||
+        activeData.subscriptionProvider ||
+        (activeData.node && !activeData.fromGroup) ||
+        (activeData.isGroupCard && activeData.groupName !== groupName))
+  )
+  const isDropTargetActive = isOver && !isDragging && canAcceptDrop
+  const dropHintLabel = activeData?.isGroupCard ? "松手嵌套" : "松手加入"
 
   const groupLevelCount =
     nestedGroups.length + subscriptionProviders.length + mountedGroups.length
@@ -454,23 +522,36 @@ export function DraggableGroupCard({
     <div
       ref={setDropRef}
       className={cn(
-        "min-h-[112px] rounded-md border p-3 transition-colors",
-        isOver && !isDragging && "border-primary/50 bg-primary/[0.04]",
-        isDragging && "opacity-50"
+        "relative min-h-[112px] rounded-md border p-3 transition-[border-color,background-color,box-shadow,transform,opacity] duration-200 ease-out",
+        canAcceptDrop && !isDropTargetActive && "border-dashed border-primary/35 bg-primary/[0.015]",
+        isDropTargetActive && "border-primary/70 bg-primary/[0.06] ring-2 ring-primary/20 shadow-elevated",
+        isDragging && "border-dashed border-primary/35 bg-muted/20 opacity-45 scale-[0.985]"
       )}
     >
+      {justDroppedNonce !== undefined && (
+        <span
+          key={justDroppedNonce}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[inherit] animate-dnd-land"
+        />
+      )}
       <div className="mb-2.5 flex items-center gap-1.5">
         <div
           ref={setDragRef}
           {...dragAttributes}
           {...dragListeners}
-          className="shrink-0 text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
+          className="shrink-0 cursor-grab touch-none text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
           title="拖拽嵌套到其他分组"
         >
           <GripVertical className="h-4 w-4" />
         </div>
         <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <h4 className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground">{groupName}</h4>
+        {isDropTargetActive && (
+          <span className="animate-dnd-hint shrink-0 rounded-full bg-primary-soft px-1.5 py-0.5 text-[10px] font-medium">
+            {dropHintLabel}
+          </span>
+        )}
         {effectiveType !== "select" && (
           <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
             {effectiveType}
@@ -519,6 +600,7 @@ export function DraggableGroupCard({
               nodes={nestedGroup.nodes}
               providerNames={nestedGroup.providerNames}
               onRemove={() => onRemoveNestedGroup(nestedGroup.name)}
+              isJustAdded={justAddedItemKey === `group:${nestedGroup.name}`}
             />
           ))}
 
@@ -528,6 +610,7 @@ export function DraggableGroupCard({
               key={provider.id}
               provider={provider}
               onRemove={() => onRemoveSubscriptionProvider(provider.id, provider.name)}
+              isJustAdded={justAddedItemKey === `sub:${provider.id}`}
             />
           ))}
 
@@ -537,13 +620,23 @@ export function DraggableGroupCard({
               key={mount.id}
               mount={mount}
               onRemove={() => onRemoveMountedGroup(mount.id, mount.name)}
+              isJustAdded={justAddedItemKey === `nodeGroup:${mount.id}`}
             />
           ))}
 
           {/* 普通节点 */}
           {isEmpty ? (
-            <div className="rounded border border-dashed py-4 text-center text-[11px] text-muted-foreground/70">
-              拖拽远程订阅、分组或节点到此处（留空时自动兜底 DIRECT）
+            <div
+              className={cn(
+                "rounded border border-dashed py-4 text-center text-[11px] transition-colors duration-150",
+                isDropTargetActive
+                  ? "border-primary/50 bg-primary/[0.04] text-primary"
+                  : "text-muted-foreground/70"
+              )}
+            >
+              {isDropTargetActive
+                ? "松开鼠标即可放入此分组"
+                : "拖拽远程订阅、分组或节点到此处（留空时自动兜底 DIRECT）"}
             </div>
           ) : (
             nodes.map((node) => (
@@ -552,6 +645,7 @@ export function DraggableGroupCard({
                 node={node}
                 groupName={groupName}
                 onRemove={onRemoveNode}
+                isJustAdded={justAddedItemKey === `node:${node.id}`}
               />
             ))
           )}
@@ -596,7 +690,12 @@ export function NodePoolGroup({
   if (nodes.length === 0) return null
 
   return (
-    <div className={cn("overflow-hidden rounded-md border", isDragging && "opacity-50")}>
+    <div
+      className={cn(
+        "overflow-hidden rounded-md border transition-[opacity,transform,border-color] duration-150 ease-out",
+        isDragging && "border-dashed border-primary/40 opacity-50 scale-[0.985]"
+      )}
+    >
       <div className="flex items-center gap-1.5 bg-muted/40 px-2 py-1.5 transition-colors hover:bg-muted/70">
         <button
           type="button"
@@ -604,11 +703,12 @@ export function NodePoolGroup({
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           aria-label={isExpanded ? `折叠分组 ${groupName}` : `展开分组 ${groupName}`}
         >
-          {isExpanded ? (
-            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-          )}
+          <ChevronRight
+            className={cn(
+              "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-out",
+              isExpanded && "rotate-90"
+            )}
+          />
           <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">
             {groupName}
           </span>
@@ -629,19 +729,27 @@ export function NodePoolGroup({
             {...dragListeners}
             title="拖拽整组加入配置分组"
             aria-label={`拖拽分组 ${groupName} 整体加入配置分组`}
-            className="flex h-5 w-5 shrink-0 cursor-grab items-center justify-center rounded text-muted-foreground/50 transition-colors hover:bg-accent hover:text-muted-foreground active:cursor-grabbing"
+            className="flex h-5 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/50 transition-colors hover:bg-accent hover:text-muted-foreground active:cursor-grabbing"
           >
             <GripVertical className="h-3 w-3" />
           </button>
         )}
       </div>
-      {isExpanded && (
-        <div className="space-y-0.5 p-1.5">
-          {nodes.map((node) => (
-            <DraggablePoolNode key={node.id} node={node} />
-          ))}
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]",
+          isExpanded ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"
+        )}
+        aria-hidden={!isExpanded}
+      >
+        <div className="overflow-hidden">
+          <div className="space-y-0.5 p-1.5">
+            {nodes.map((node) => (
+              <DraggablePoolNode key={node.id} node={node} />
+            ))}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   )
 }
@@ -650,6 +758,7 @@ export function NodePoolGroup({
 export function DroppableNodePool({
   poolGroupList,
   subscriptions = [],
+  justDroppedNonce,
 }: {
   poolGroupList: {
     id: string
@@ -658,27 +767,40 @@ export function DroppableNodePool({
     subscriptionId?: string | null
   }[]
   subscriptions?: Subscription[]
+  justDroppedNonce?: number
 }) {
   const { setNodeRef, isOver, active } = useDroppable({
     id: "config-node-pool",
     data: { isPool: true },
   })
 
-  const canDropBack =
-    isOver && Boolean((active?.data.current as { fromGroup?: boolean } | undefined)?.fromGroup)
+  const isDraggingFromGroup = Boolean((active?.data.current as ConfigDndData | undefined)?.fromGroup)
+  const canDropBack = isOver && isDraggingFromGroup
 
   return (
     <Card
       ref={setNodeRef}
       className={cn(
-        "h-fit max-h-[55vh] transition-all lg:max-h-[calc(100vh-200px)]",
-        canDropBack && "ring-2 ring-primary border-primary bg-primary/5"
+        "relative h-fit max-h-[55vh] transition-[border-color,background-color,box-shadow] duration-200 ease-out lg:max-h-[calc(100vh-200px)]",
+        isDraggingFromGroup && !canDropBack && "border-dashed border-primary/40",
+        canDropBack && "border-primary bg-primary/[0.05] ring-2 ring-primary/25 shadow-elevated"
       )}
     >
+      {justDroppedNonce !== undefined && (
+        <span
+          key={justDroppedNonce}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[inherit] animate-dnd-land"
+        />
+      )}
       <CardHeader className="pb-3">
-        <CardTitle className="text-base">
-          节点与代理集
-          {canDropBack && <span className="ml-2 text-xs text-primary">(松开以放回)</span>}
+        <CardTitle className="flex items-center text-base">
+          <span>节点与代理集</span>
+          {canDropBack && (
+            <span className="animate-dnd-hint ml-2 inline-flex items-center rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium">
+              松开以放回
+            </span>
+          )}
         </CardTitle>
       </CardHeader>
       <CardContent>

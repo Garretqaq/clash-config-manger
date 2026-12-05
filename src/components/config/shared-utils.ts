@@ -1,5 +1,12 @@
 import yaml from "js-yaml"
-import type { DragEndEvent } from "@dnd-kit/core"
+import {
+  closestCenter,
+  pointerWithin,
+  rectIntersection,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DroppableContainer,
+} from "@dnd-kit/core"
 import { arrayMove } from "@dnd-kit/sortable"
 import type {
   ProxyNode,
@@ -177,15 +184,134 @@ export function checkGroupRuleReferences(
   return indices
 }
 
+export interface ConfigDndData {
+  node?: ProxyNode
+  groupName?: string
+  fromGroup?: boolean
+  isGroupCard?: boolean
+  isGroupContainer?: boolean
+  isPool?: boolean
+  nodeGroup?: NodeGroupMount
+  subscriptionProvider?: SubscriptionProviderMount
+}
+
+export type ConfigDragOutcome = "landed" | "reordered" | "cancelled"
+
+export interface ConfigDragEndFeedback {
+  outcome: ConfigDragOutcome
+  targetGroup?: string
+  targetPool?: boolean
+  itemKey?: string
+}
+
+function isGroupContainerDroppable(container: DroppableContainer): boolean {
+  const data = container.data.current as ConfigDndData | undefined
+  if (data?.isGroupContainer) return true
+  return Boolean(data?.groupName) && !data?.fromGroup && !data?.node && !data?.isPool
+}
+
+function isPoolDroppable(container: DroppableContainer): boolean {
+  const data = container.data.current as ConfigDndData | undefined
+  return Boolean(data?.isPool)
+}
+
+function isGroupNodeDroppable(container: DroppableContainer, groupName: string): boolean {
+  const data = container.data.current as ConfigDndData | undefined
+  return Boolean(data?.fromGroup && data?.node && data?.groupName === groupName)
+}
+
+/**
+ * 配置页拖拽碰撞检测：
+ * - 避免 closestCenter 在空白区或刚起拖时误吸附邻近分组
+ * - 拖拽分组或从左侧拖入时仅命中分组卡片容器，确保高亮与放置目标一致
+ * - 分组内排序先校验指针/矩形仍在所属分组范围内，再允许间隙内吸附同组节点
+ */
+export const configDndCollisionDetection: CollisionDetection = (args) => {
+  const { active, droppableContainers, pointerCoordinates } = args
+  const activeData = active.data.current as ConfigDndData | undefined
+
+  const detectStrict = (containers: DroppableContainer[]) => {
+    if (containers.length === 0) return []
+    return pointerCoordinates
+      ? pointerWithin({ ...args, droppableContainers: containers })
+      : rectIntersection({ ...args, droppableContainers: containers })
+  }
+
+  // 分支1：拖拽分组卡片（只能落到其他分组卡片容器内）
+  if (activeData?.isGroupCard && activeData.groupName) {
+    const draggedGroup = activeData.groupName
+    const otherGroupContainers = droppableContainers.filter((container) => {
+      if (!isGroupContainerDroppable(container)) return false
+      const data = container.data.current as ConfigDndData | undefined
+      return data?.groupName !== draggedGroup
+    })
+    return detectStrict(otherGroupContainers)
+  }
+
+  // 分支2：从左侧节点池/代理集拖入分组（只能落到分组卡片容器内）
+  if (
+    activeData?.nodeGroup ||
+    activeData?.subscriptionProvider ||
+    (activeData?.node && !activeData?.fromGroup)
+  ) {
+    const groupContainers = droppableContainers.filter(isGroupContainerDroppable)
+    return detectStrict(groupContainers)
+  }
+
+  // 分支3：拖拽分组内已有节点（可拖回左侧节点池，或留在所属分组内排序）
+  if (activeData?.fromGroup && activeData?.node && activeData?.groupName) {
+    const poolContainers = droppableContainers.filter(isPoolDroppable)
+    const poolCollisions = detectStrict(poolContainers)
+    if (poolCollisions.length > 0) {
+      return poolCollisions
+    }
+
+    const activeGroup = activeData.groupName
+    const ownGroupContainers = droppableContainers.filter((container) => {
+      if (!isGroupContainerDroppable(container)) return false
+      const data = container.data.current as ConfigDndData | undefined
+      return data?.groupName === activeGroup
+    })
+    const siblingNodeContainers = droppableContainers.filter((container) =>
+      isGroupNodeDroppable(container, activeGroup)
+    )
+
+    const isInsideOwnGroup =
+      detectStrict(ownGroupContainers).length > 0 ||
+      detectStrict(siblingNodeContainers).length > 0
+
+    if (!isInsideOwnGroup || siblingNodeContainers.length === 0) {
+      return []
+    }
+
+    if (pointerCoordinates) {
+      const directNodeHits = pointerWithin({
+        ...args,
+        droppableContainers: siblingNodeContainers,
+      })
+      if (directNodeHits.length > 0) {
+        return directNodeHits
+      }
+    }
+
+    return closestCenter({
+      ...args,
+      droppableContainers: siblingNodeContainers,
+    })
+  }
+
+  return detectStrict(droppableContainers)
+}
+
 // ============== 拖拽结束处理器 ==============
 export function createHandleDragEnd(
   nodeMapping: Record<string, NodeMappingValue[]>,
   setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>
 ) {
-  return (event: DragEndEvent) => {
+  return (event: DragEndEvent): ConfigDragEndFeedback => {
     const { active, over } = event
 
-    if (!over) return
+    if (!over) return { outcome: "cancelled" }
 
     const activeData = active.data.current as {
       node?: ProxyNode
@@ -213,7 +339,7 @@ export function createHandleDragEnd(
           description: `分组「${mounted.name}」已经在 ${targetGroup} 中`,
           variant: "destructive",
         })
-        return
+        return { outcome: "cancelled" }
       }
 
       setNodeMapping((prev) => {
@@ -234,7 +360,7 @@ export function createHandleDragEnd(
         description: `已将分组「${mounted.name}」（${mounted.nodes.length} 个节点）整体加入 ${targetGroup}`,
         variant: "success",
       })
-      return
+      return { outcome: "landed", targetGroup, itemKey: `nodeGroup:${mounted.id}` }
     }
 
     // 场景0b: 将远程订阅代理集拖入配置分组
@@ -253,7 +379,7 @@ export function createHandleDragEnd(
           description: `远程订阅「${provider.name}」已经在 ${targetGroup} 中`,
           variant: "destructive",
         })
-        return
+        return { outcome: "cancelled" }
       }
 
       setNodeMapping((prev) => {
@@ -274,7 +400,7 @@ export function createHandleDragEnd(
         description: `已将远程订阅「${provider.name}」加入 ${targetGroup}`,
         variant: "success",
       })
-      return
+      return { outcome: "landed", targetGroup, itemKey: `sub:${provider.id}` }
     }
 
     // 场景1: 拖拽分组卡片到另一个分组
@@ -284,7 +410,7 @@ export function createHandleDragEnd(
 
       // 拖回自身视为取消本次拖拽，松手静默回弹即可
       if (draggedGroup === targetGroup) {
-        return
+        return { outcome: "cancelled" }
       }
 
       // 检查目标分组是否已经包含该分组
@@ -299,7 +425,7 @@ export function createHandleDragEnd(
       )
       if (hasNestedDraggedGroup) {
         showToast({ title: "无法操作", description: "该分组已经在目标分组中", variant: "destructive" })
-        return
+        return { outcome: "cancelled" }
       }
 
       // 完整 DFS 环路检测：防止直接或间接循环嵌套（如 A->B->C->A）
@@ -309,7 +435,7 @@ export function createHandleDragEnd(
           description: `将 ${draggedGroup} 嵌套到 ${targetGroup} 会形成循环引用`,
           variant: "destructive",
         })
-        return
+        return { outcome: "cancelled" }
       }
 
       // 添加分组引用(排在嵌套分组末尾,节点之前)
@@ -331,7 +457,7 @@ export function createHandleDragEnd(
         description: `已将 ${draggedGroup} 嵌套到 ${targetGroup}`,
         variant: "success",
       })
-      return
+      return { outcome: "landed", targetGroup, itemKey: `group:${draggedGroup}` }
     }
 
     // 场景2: 从分组拖回节点池（保留所有分组级条目）
@@ -349,7 +475,7 @@ export function createHandleDragEnd(
         description: `已将节点 "${node.name}" 移回节点池`,
         variant: "success",
       })
-      return
+      return { outcome: "landed", targetPool: true }
     }
 
     // 场景3: 分组内排序
@@ -365,16 +491,21 @@ export function createHandleDragEnd(
 
         if (overNode) {
           const newIndex = nodes.findIndex((n) => n.id === overNode.id)
-          if (oldIndex !== -1 && newIndex !== -1) {
+          if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
             const newNodes = arrayMove(nodes, oldIndex, newIndex)
             const groupLevel = items.filter(isGroupLevelItem)
             setNodeMapping((prev) => ({
               ...prev,
               [activeGroup]: [...groupLevel, ...newNodes],
             }))
+            return {
+              outcome: "reordered",
+              targetGroup: activeGroup,
+              itemKey: `node:${activeData.node.id}`,
+            }
           }
         }
-        return
+        return { outcome: "cancelled" }
       }
     }
 
@@ -386,14 +517,17 @@ export function createHandleDragEnd(
       if (
         nodeMapping[groupName]?.some((item) => !isGroupLevelItem(item) && item.id === node.id)
       ) {
-        return
+        return { outcome: "cancelled" }
       }
 
       setNodeMapping((prev) => ({
         ...prev,
         [groupName]: [...(prev[groupName] || []), node],
       }))
+      return { outcome: "landed", targetGroup: groupName, itemKey: `node:${node.id}` }
     }
+
+    return { outcome: "cancelled" }
   }
 }
 
