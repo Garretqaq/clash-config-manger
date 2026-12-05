@@ -455,7 +455,7 @@ export function DraggableGroupCard({
       ref={setDropRef}
       className={cn(
         "min-h-[112px] rounded-md border p-3 transition-colors",
-        isOver && "border-primary/50 bg-primary/[0.04]",
+        isOver && !isDragging && "border-primary/50 bg-primary/[0.04]",
         isDragging && "opacity-50"
       )}
     >

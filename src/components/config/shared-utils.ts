@@ -282,9 +282,8 @@ export function createHandleDragEnd(
       const draggedGroup = activeData.groupName
       const targetGroup = overData.groupName
 
-      // 约束检查: 不能拖入自身
+      // 拖回自身视为取消本次拖拽，松手静默回弹即可
       if (draggedGroup === targetGroup) {
-        showToast({ title: "无法操作", description: "分组不能嵌套自己", variant: "destructive" })
         return
       }
 
