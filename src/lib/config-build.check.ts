@@ -1,4 +1,6 @@
 import assert from 'node:assert'
+import yaml from 'js-yaml'
+import { ClashGenerator } from './clash-generator'
 import {
   buildNodeNameMapping,
   buildUseMapping,
@@ -8,7 +10,10 @@ import {
   validateNodeMapping,
   type NodeGroupSnapshot,
 } from './config-build'
-import { removeNodeFromMappingItems } from '../components/config/shared-utils'
+import {
+  removeNodeFromMappingItems,
+  reorderNodeMapping,
+} from '../components/config/shared-utils'
 import type { NodeMappingItem, NodeMappingValue } from './types'
 
 // ---------- validateNodeMapping ----------
@@ -176,5 +181,76 @@ const manyNames = formatDuplicateNamesMessage(
 )
 assert.ok(manyNames.includes('等 6 个'))
 assert.ok(!manyNames.includes('「f」'))
+
+// ---------- reorderNodeMapping 与生成顺序端到端回归校验 ----------
+{
+  const initial: Record<string, NodeMappingItem[]> = {
+    Proxy: [{ type: 'group', name: 'Auto' }, 'n1'],
+    Auto: [{ type: 'nodeGroup', id: 'g1' }],
+    Fallback: ['n3'],
+    DirectGate: ['n4'],
+  }
+
+  // 1. 正常重排：末尾移到首位、相邻互换、首位移到中间
+  const tailToHead = reorderNodeMapping(initial, 3, 0)
+  assert.deepStrictEqual(Object.keys(tailToHead), ['DirectGate', 'Proxy', 'Auto', 'Fallback'])
+  assert.strictEqual(tailToHead.Proxy, initial.Proxy)
+  assert.strictEqual(tailToHead.Auto, initial.Auto)
+  assert.strictEqual(tailToHead.Fallback, initial.Fallback)
+  assert.strictEqual(tailToHead.DirectGate, initial.DirectGate)
+
+  const adjacentSwap = reorderNodeMapping(initial, 0, 1)
+  assert.deepStrictEqual(Object.keys(adjacentSwap), ['Auto', 'Proxy', 'Fallback', 'DirectGate'])
+
+  const headToMiddle = reorderNodeMapping(initial, 0, 2)
+  assert.deepStrictEqual(Object.keys(headToMiddle), ['Auto', 'Fallback', 'Proxy', 'DirectGate'])
+
+  // 2. 边界输入应返回原对象引用
+  assert.strictEqual(reorderNodeMapping(initial, 1, 1), initial)
+  assert.strictEqual(reorderNodeMapping(initial, -1, 0), initial)
+  assert.strictEqual(reorderNodeMapping(initial, 0, -1), initial)
+  assert.strictEqual(reorderNodeMapping(initial, 4, 0), initial)
+  assert.strictEqual(reorderNodeMapping(initial, 0, 4), initial)
+  assert.strictEqual(reorderNodeMapping(initial, 0.5, 1), initial)
+  assert.strictEqual(reorderNodeMapping(initial, 0, Number.NaN), initial)
+
+  // 3. 串联保存反序列化 -> 校验 -> 展开 -> ClashGenerator.generate，确认 YAML proxy-groups 顺序一致
+  const serialized = JSON.stringify(headToMiddle)
+  const parsedMapping = validateNodeMapping(JSON.parse(serialized))
+  assert.ok(parsedMapping)
+  assert.deepStrictEqual(Object.keys(parsedMapping), ['Auto', 'Fallback', 'Proxy', 'DirectGate'])
+
+  const expandedReordered = buildNodeNameMapping(parsedMapping, nodeNames, nodeGroups)
+  const template = `proxies: []
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [DIRECT]
+  - name: Auto
+    type: url-test
+    proxies: [DIRECT]
+  - name: Fallback
+    type: fallback
+    proxies: [DIRECT]
+  - name: DirectGate
+    type: select
+    proxies: [DIRECT]
+`
+  const generatedYaml = ClashGenerator.generate({
+    template,
+    proxies: [],
+    nodeMapping: expandedReordered,
+    removeUnusedGroups: true,
+  })
+  const doc = yaml.load(generatedYaml) as {
+    'proxy-groups': Array<{ name: string; proxies?: string[] }>
+  }
+  assert.deepStrictEqual(
+    doc['proxy-groups'].map((g) => g.name),
+    ['Auto', 'Fallback', 'Proxy', 'DirectGate']
+  )
+  assert.deepStrictEqual(doc['proxy-groups'][0].proxies, ['香港 01', '香港 02'])
+  assert.deepStrictEqual(doc['proxy-groups'][2].proxies, ['Auto', '香港 01'])
+}
 
 console.log('config-build.check.ts 全部通过')

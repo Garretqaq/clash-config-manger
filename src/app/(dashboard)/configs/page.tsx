@@ -85,6 +85,7 @@ import {
   createHandleRemoveNestedGroup,
   createHandleRemoveSubscriptionProvider,
   createHandleRemoveMountedGroup,
+  createHandleReorderGroups,
   convertToSaveFormat,
   generateNodeMappingNames,
   generateUseMapping,
@@ -583,6 +584,11 @@ export default function ConfigsPage() {
     []
   )
 
+  const handleReorderGroups = useMemo(
+    () => createHandleReorderGroups(setNodeMapping),
+    []
+  )
+
   const handleAddGroup = (payload: {
     groupName: string
     meta: ProxyGroupMeta
@@ -984,6 +990,7 @@ export default function ConfigsPage() {
                 onRemoveSubscriptionProvider={handleRemoveSubscriptionProvider}
                 onRemoveMountedGroup={handleRemoveMountedGroup}
                 onEditGroupMeta={(groupName) => setEditingMetaGroup(groupName)}
+                onReorderGroups={handleReorderGroups}
                 onYamlErrorChange={handleProxyGroupsYamlError}
               />
               <RulesEditor

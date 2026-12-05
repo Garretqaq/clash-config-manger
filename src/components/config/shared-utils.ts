@@ -410,6 +410,41 @@ export function createHandleRemoveNode(
   }
 }
 
+// ============== 调整分组顺序 ==============
+export function reorderNodeMapping<T>(
+  nodeMapping: Record<string, T>,
+  fromIndex: number,
+  toIndex: number
+): Record<string, T> {
+  const keys = Object.keys(nodeMapping)
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= keys.length ||
+    toIndex >= keys.length
+  ) {
+    return nodeMapping
+  }
+
+  const reorderedKeys = arrayMove(keys, fromIndex, toIndex)
+  const next: Record<string, T> = {}
+  for (const key of reorderedKeys) {
+    next[key] = nodeMapping[key]
+  }
+  return next
+}
+
+export function createHandleReorderGroups(
+  setNodeMapping: React.Dispatch<React.SetStateAction<Record<string, NodeMappingValue[]>>>
+) {
+  return (fromIndex: number, toIndex: number) => {
+    setNodeMapping((prev) => reorderNodeMapping(prev, fromIndex, toIndex))
+  }
+}
+
 // ============== 移除分组 ==============
 export function createHandleRemoveGroup(
   nodeMapping: Record<string, NodeMappingValue[]>,

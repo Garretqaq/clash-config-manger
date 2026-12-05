@@ -1,10 +1,35 @@
 "use client"
 
-import { useMemo, useCallback } from "react"
-import { Plus } from "lucide-react"
+import { useState, useMemo, useCallback } from "react"
+import {
+  Plus,
+  ArrowUpDown,
+  Check,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  Folder,
+} from "lucide-react"
+import {
+  DndContext,
+  type DragEndEvent,
+  PointerSensor,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+  closestCenter,
+} from "@dnd-kit/core"
+import {
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+  sortableKeyboardCoordinates,
+} from "@dnd-kit/sortable"
+import { CSS } from "@dnd-kit/utilities"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import type { ProxyGroupMeta } from "@/lib/clash-proxy-providers"
 import type { RuleItem } from "@/lib/clash-rules"
 import {
@@ -18,11 +43,100 @@ import {
   EditorModeToggle,
   SectionYamlEditor,
   useSectionYamlSync,
+  type EditorMode,
 } from "./yaml-section"
 
 interface ParsedGroupsPayload {
   nodeMapping: Record<string, NodeMappingValue[]>
   groupMeta: Record<string, ProxyGroupMeta>
+}
+
+function SortableGroupOrderRow({
+  sortId,
+  groupName,
+  index,
+  total,
+  groupMeta,
+  groupLevelCount,
+  nodeCount,
+  onMove,
+}: {
+  sortId: string
+  groupName: string
+  index: number
+  total: number
+  groupMeta?: ProxyGroupMeta
+  groupLevelCount: number
+  nodeCount: number
+  onMove: (index: number, dir: -1 | 1) => void
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: sortId,
+  })
+  const style = { transform: CSS.Transform.toString(transform), transition }
+  const effectiveType = groupMeta?.type ?? "select"
+  const hasFilter = Boolean(groupMeta?.filter?.trim() || groupMeta?.excludeFilter?.trim())
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        "flex items-center gap-2 rounded-md border bg-card px-2.5 py-2 transition-colors",
+        isDragging && "relative z-10 border-primary/40 opacity-80 shadow-sm"
+      )}
+    >
+      <button
+        type="button"
+        aria-label={`拖拽排序分组 ${groupName}`}
+        {...attributes}
+        {...listeners}
+        className="shrink-0 cursor-grab touch-none px-0.5 text-muted-foreground/50 transition-colors hover:text-muted-foreground active:cursor-grabbing"
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </button>
+      <span className="w-5 shrink-0 text-center font-mono text-[11px] tabular-nums text-muted-foreground">
+        {index + 1}
+      </span>
+      <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">
+        {groupName}
+      </span>
+      {effectiveType !== "select" && (
+        <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
+          {effectiveType}
+        </Badge>
+      )}
+      {hasFilter && (
+        <Badge variant="mono" className="shrink-0 text-[10px]">
+          筛选
+        </Badge>
+      )}
+      <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+        {groupLevelCount > 0 ? `${groupLevelCount}组+${nodeCount}` : `${nodeCount} 节点`}
+      </span>
+      <button
+        type="button"
+        onClick={() => onMove(index, -1)}
+        disabled={index === 0}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+        title="上移"
+        aria-label={`将分组 ${groupName} 上移`}
+      >
+        <ArrowUp className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onMove(index, 1)}
+        disabled={index === total - 1}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+        title="下移"
+        aria-label={`将分组 ${groupName} 下移`}
+      >
+        <ArrowDown className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  )
 }
 
 export function ProxyGroupsEditor({
@@ -40,6 +154,7 @@ export function ProxyGroupsEditor({
   onRemoveSubscriptionProvider,
   onRemoveMountedGroup,
   onEditGroupMeta,
+  onReorderGroups,
   onYamlErrorChange,
 }: {
   nodeMapping: Record<string, NodeMappingValue[]>
@@ -67,8 +182,11 @@ export function ProxyGroupsEditor({
     nodeGroupName: string
   ) => void
   onEditGroupMeta: (groupName: string) => void
+  onReorderGroups: (fromIndex: number, toIndex: number) => void
   onYamlErrorChange?: (error: string | null) => void
 }) {
+  const [sortingEpoch, setSortingEpoch] = useState<number | null>(null)
+
   const externalText = useMemo(
     () => serializeProxyGroupsYaml(nodeMapping, groupMeta, subscriptions),
     [nodeMapping, groupMeta, subscriptions]
@@ -120,17 +238,72 @@ export function ProxyGroupsEditor({
     onYamlErrorChange,
   })
 
-  const groupNames = Object.keys(nodeMapping)
+  const groupNames = useMemo(() => Object.keys(nodeMapping), [nodeMapping])
+  const isSorting =
+    yamlSync.mode === "visual" && sortingEpoch === resetEpoch && groupNames.length > 1
+
+  const handleModeChange = (nextMode: EditorMode) => {
+    if (nextMode !== "visual") {
+      setSortingEpoch(null)
+    }
+    yamlSync.handleModeChange(nextMode)
+  }
+
+  const sortSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  )
+  const sortItemIds = useMemo(() => groupNames.map((name) => `group-order-${name}`), [groupNames])
+
+  const handleSortDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const oldIndex = sortItemIds.indexOf(String(active.id))
+    const newIndex = sortItemIds.indexOf(String(over.id))
+    if (oldIndex < 0 || newIndex < 0) return
+    onReorderGroups(oldIndex, newIndex)
+  }
+
+  const handleMoveGroup = (index: number, dir: -1 | 1) => {
+    const target = index + dir
+    if (target < 0 || target >= groupNames.length) return
+    onReorderGroups(index, target)
+  }
 
   return (
     <Card>
-      <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
+      <CardHeader className="flex-row flex-wrap items-center gap-2 space-y-0 border-b pb-3">
         <CardTitle className="text-[13px]">分组配置</CardTitle>
         <Badge variant="mono">{groupNames.length}</Badge>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          {yamlSync.mode === "visual" && groupNames.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setSortingEpoch(isSorting ? null : resetEpoch)}
+              aria-pressed={isSorting}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors",
+                isSorting
+                  ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
+                  : "border-input bg-card text-muted-foreground hover:border-foreground/20 hover:text-foreground"
+              )}
+            >
+              {isSorting ? (
+                <>
+                  <Check className="h-3 w-3" />
+                  完成排序
+                </>
+              ) : (
+                <>
+                  <ArrowUpDown className="h-3 w-3" />
+                  调整顺序
+                </>
+              )}
+            </button>
+          )}
           <EditorModeToggle
             mode={yamlSync.mode}
-            onChange={yamlSync.handleModeChange}
+            onChange={handleModeChange}
             hasError={Boolean(yamlSync.displayError)}
           />
         </div>
@@ -150,6 +323,48 @@ export function ProxyGroupsEditor({
             placeholder={"- name: Proxy\n  type: select\n  proxies:\n    - Auto"}
             minRows={10}
           />
+        ) : isSorting ? (
+          <div className="space-y-2">
+            <p className="text-[11px] text-muted-foreground">
+              拖拽左侧手柄或点击箭头调整分组顺序，顺序将决定客户端中策略组的展示顺序
+            </p>
+            <DndContext
+              sensors={sortSensors}
+              collisionDetection={closestCenter}
+              onDragEnd={handleSortDragEnd}
+              onDragCancel={() => {}}
+            >
+              <SortableContext items={sortItemIds} strategy={verticalListSortingStrategy}>
+                <div className="space-y-1.5">
+                  {groupNames.map((groupName, index) => {
+                    const items = nodeMapping[groupName] || []
+                    const {
+                      nestedGroups,
+                      subscriptionProviders,
+                      mountedGroups,
+                      nodes: groupNodes,
+                    } = separateNestedGroupsAndNodes(items, nodeMapping)
+                    const groupLevelCount =
+                      nestedGroups.length + subscriptionProviders.length + mountedGroups.length
+
+                    return (
+                      <SortableGroupOrderRow
+                        key={groupName}
+                        sortId={`group-order-${groupName}`}
+                        groupName={groupName}
+                        index={index}
+                        total={groupNames.length}
+                        groupMeta={groupMeta[groupName]}
+                        groupLevelCount={groupLevelCount}
+                        nodeCount={groupNodes.length}
+                        onMove={handleMoveGroup}
+                      />
+                    )
+                  })}
+                </div>
+              </SortableContext>
+            </DndContext>
+          </div>
         ) : (
           <>
             <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
