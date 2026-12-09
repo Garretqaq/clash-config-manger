@@ -30,7 +30,6 @@ import {
   ArrowLeft,
   AlertCircle,
   AlertTriangle,
-  PenLine,
 } from "lucide-react"
 import { ClashGenerator } from "@/lib/clash-generator"
 import { parseRules, serializeRules, validateRules, type RuleItem } from "@/lib/clash-rules"
@@ -111,7 +110,6 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 function buildEditorSnapshot(
-  name: string,
   nodeMapping: Record<string, NodeMappingValue[]>,
   groupMeta: Record<string, ProxyGroupMeta>,
   rules: RuleItem[],
@@ -120,7 +118,6 @@ function buildEditorSnapshot(
   general: GeneralConfig
 ): string {
   return JSON.stringify({
-    name: name.trim(),
     nodeMapping: convertToSaveFormat(nodeMapping),
     groupMeta,
     rules,
@@ -146,7 +143,6 @@ export default function EditConfigPage() {
   const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null)
   const [nodeMapping, setNodeMapping] = useState<Record<string, NodeMappingValue[]>>({})
   const [groupMeta, setGroupMeta] = useState<Record<string, ProxyGroupMeta>>({})
-  const [configName, setConfigName] = useState("")
   const [rules, setRules] = useState<RuleItem[]>([])
   const [ruleProviders, setRuleProviders] = useState<RuleProviderItem[]>([])
   const [dns, setDns] = useState<DnsConfig>({})
@@ -161,8 +157,6 @@ export default function EditConfigPage() {
   const [snippetDesc, setSnippetDesc] = useState("")
   const [isSnippetSaving, setIsSnippetSaving] = useState(false)
 
-  const [isRenameOpen, setIsRenameOpen] = useState(false)
-  const [renameValue, setRenameValue] = useState("")
   const [isSaving, setIsSaving] = useState(false)
   const [isAddGroupOpen, setIsAddGroupOpen] = useState(false)
   const [editingMetaGroup, setEditingMetaGroup] = useState<string | null>(null)
@@ -354,7 +348,6 @@ export default function EditConfigPage() {
         setYamlErrors({})
         setLibrary(Array.isArray(libraryData) ? libraryData : [])
         setSnippets(Array.isArray(snippetsData) ? snippetsData : [])
-        setConfigName(config.name)
 
         // 配置 GET 会收养内联规则集；只有当返回的库列表尚未包含这些新 ID 时才补拉
         const knownLibraryIds = new Set(
@@ -379,7 +372,6 @@ export default function EditConfigPage() {
         setNodeMapping(mapping)
         setSavedSnapshot(
           buildEditorSnapshot(
-            config.name,
             mapping,
             parsedGroupMeta,
             parsedRules,
@@ -470,7 +462,6 @@ export default function EditConfigPage() {
     if (hasYamlErrors) return true
     return (
       buildEditorSnapshot(
-        configName,
         nodeMapping,
         groupMeta,
         rules,
@@ -483,7 +474,6 @@ export default function EditConfigPage() {
     savedSnapshot,
     configData,
     hasYamlErrors,
-    configName,
     nodeMapping,
     groupMeta,
     rules,
@@ -689,19 +679,6 @@ export default function EditConfigPage() {
     [ruleProviders]
   )
 
-  const handleConfirmRename = () => {
-    const trimmed = renameValue.trim()
-    if (!trimmed) {
-      showToast({ title: "请输入配置名称", description: "配置名称不能为空", variant: "destructive" })
-      return
-    }
-    setConfigName(trimmed)
-    setIsRenameOpen(false)
-    if (trimmed !== configData?.name) {
-      showToast({ title: "已重命名", description: `保存后生效：${trimmed}`, variant: "success" })
-    }
-  }
-
   const handleSaveConfig = async () => {
     if (isSaving || !configData) return
 
@@ -712,12 +689,6 @@ export default function EditConfigPage() {
         description: message,
         variant: "destructive",
       })
-      return
-    }
-
-    const trimmedName = configName.trim()
-    if (!trimmedName) {
-      showToast({ title: "请输入配置名称", description: "配置名称不能为空", variant: "destructive" })
       return
     }
 
@@ -772,7 +743,6 @@ export default function EditConfigPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: configId,
-          name: trimmedName,
           templateId,
           nodeMapping: nodeMappingIds,
           groupMeta: groupMetaValidation.value,
@@ -788,7 +758,6 @@ export default function EditConfigPage() {
       if (res.ok) {
         setSavedSnapshot(
           buildEditorSnapshot(
-            trimmedName,
             nodeMapping,
             groupMeta,
             rules,
@@ -979,7 +948,7 @@ export default function EditConfigPage() {
       onDragCancel={dndMotion.onDragCancel}
     >
       <PageHeader
-        title={configName || configData.name}
+        title={configData.name}
         description={isDirty ? "有未保存的更改" : "编辑配置的分组、远程订阅代理集、规则与 DNS"}
       >
         <div className="flex items-center gap-2">
@@ -989,18 +958,6 @@ export default function EditConfigPage() {
           </Button>
           {hasYamlErrors && <Badge variant="destructive">YAML 有误</Badge>}
           {isDirty && <Badge variant="warning">未保存</Badge>}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setRenameValue(configName || configData.name)
-              setIsRenameOpen(true)
-            }}
-            disabled={isSaving}
-          >
-            <PenLine />
-            重命名
-          </Button>
           <Button size="sm" onClick={handleSaveConfig} disabled={isSaving}>
             <Save />
             保存
@@ -1133,37 +1090,6 @@ export default function EditConfigPage() {
         overTarget={dndMotion.overTarget}
         dropAnimation={dndMotion.dropAnimation}
       />
-
-      {/* 重命名配置对话框 */}
-      <Dialog open={isRenameOpen} onOpenChange={setIsRenameOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>重命名配置</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-1.5 py-1">
-            <div className="space-y-1.5">
-              <label className="text-[13px] font-medium" htmlFor="edit-config-name">配置名称</label>
-              <Input
-                id="edit-config-name"
-                value={renameValue}
-                onChange={(e) => setRenameValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    handleConfirmRename()
-                  }
-                }}
-              />
-            </div>
-            <p className="text-[11px] text-muted-foreground">重命名后点击「保存」写入配置。</p>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsRenameOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleConfirmRename}>确定</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 保存规则片段对话框 */}
       <Dialog open={isSnippetOpen} onOpenChange={(open) => !isSnippetSaving && setIsSnippetOpen(open)}>

@@ -429,15 +429,28 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: buildResult.error }, { status: buildResult.status })
     }
 
-    const config = await prisma.config.update({
-      where: { id: existingConfig.id },
-      data: {
-        name: typeof name === 'string' ? name.trim() : existingConfig.name,
-        templateId: nextTemplateId,
-        nodeMapping: JSON.stringify(validNodeMapping),
-        ruleProviderIds: JSON.stringify(nextProviderIds),
-        content: buildResult.content,
-      },
+    const nextName = typeof name === 'string' ? name.trim() : existingConfig.name
+
+    const config = await prisma.$transaction(async (tx) => {
+      const updated = await tx.config.update({
+        where: { id: existingConfig.id },
+        data: {
+          name: nextName,
+          templateId: nextTemplateId,
+          nodeMapping: JSON.stringify(validNodeMapping),
+          ruleProviderIds: JSON.stringify(nextProviderIds),
+          content: buildResult.content,
+        },
+      })
+
+      if (nextName !== existingConfig.name) {
+        await tx.shareLink.updateMany({
+          where: { configId: updated.id, isDynamic: true },
+          data: { configName: nextName },
+        })
+      }
+
+      return updated
     })
 
     return NextResponse.json(formatConfigResponse(config))
@@ -447,6 +460,61 @@ export async function PUT(request: NextRequest) {
     }
     console.error('更新配置失败:', error)
     return NextResponse.json({ error: '更新配置失败' }, { status: 500 })
+  }
+}
+
+// PATCH /api/configs - 轻量重命名配置（不重建 YAML，并同步动态分享名称）
+export async function PATCH(request: NextRequest) {
+  const auth = await requireAuth(request)
+  if ("response" in auth) return auth.response
+
+  try {
+    const parsedBody = await parseJsonBody(request)
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
+    }
+    const { id, name } = parsedBody.data
+
+    if (typeof id !== 'string' || !id.trim()) {
+      return NextResponse.json({ error: '缺少配置 ID' }, { status: 400 })
+    }
+    if (typeof name !== 'string' || !name.trim()) {
+      return NextResponse.json({ error: '配置名称不能为空' }, { status: 400 })
+    }
+
+    const trimmedId = id.trim()
+    const trimmedName = name.trim()
+
+    const existing = await prisma.config.findUnique({
+      where: { id: trimmedId },
+    })
+    if (!existing) {
+      return NextResponse.json({ error: '配置不存在' }, { status: 404 })
+    }
+
+    if (existing.name === trimmedName) {
+      return NextResponse.json(formatConfigResponse(existing))
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.config.update({
+        where: { id: existing.id },
+        data: { name: trimmedName },
+      })
+      await tx.shareLink.updateMany({
+        where: { configId: next.id, isDynamic: true },
+        data: { configName: trimmedName },
+      })
+      return next
+    })
+
+    return NextResponse.json(formatConfigResponse(updated))
+  } catch (error) {
+    if (isPrismaErrorCode(error, 'P2025')) {
+      return NextResponse.json({ error: '配置不存在' }, { status: 404 })
+    }
+    console.error('重命名配置失败:', error)
+    return NextResponse.json({ error: '重命名配置失败' }, { status: 500 })
   }
 }
 

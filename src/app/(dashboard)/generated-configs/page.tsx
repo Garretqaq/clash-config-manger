@@ -17,9 +17,11 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
 import {
   FileCode2,
   Download,
@@ -29,6 +31,7 @@ import {
   CopyPlus,
   Check,
   Pencil,
+  PenLine,
   Share2,
   Plus,
   Loader2,
@@ -63,6 +66,9 @@ export default function GeneratedConfigsPage() {
   const [shareConfig, setShareConfig] = useState<{ id: string; name: string; content: string } | null>(null)
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [renameConfig, setRenameConfig] = useState<Config | null>(null)
+  const [renameValue, setRenameValue] = useState("")
+  const [isRenaming, setIsRenaming] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -153,6 +159,52 @@ export default function GeneratedConfigsPage() {
     showToast({ title: "已复制", description: "配置内容已复制到剪贴板", variant: "success" })
     if (previewCopyTimerRef.current) clearTimeout(previewCopyTimerRef.current)
     previewCopyTimerRef.current = setTimeout(() => setPreviewCopied(false), 2000)
+  }
+
+  const handleRename = async () => {
+    if (isRenaming || !renameConfig) return
+    const trimmed = renameValue.trim()
+    if (!trimmed) {
+      showToast({ title: "请输入配置名称", description: "配置名称不能为空", variant: "destructive" })
+      return
+    }
+    if (trimmed === renameConfig.name) {
+      setRenameConfig(null)
+      return
+    }
+
+    setIsRenaming(true)
+    try {
+      const res = await fetch("/api/configs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: renameConfig.id, name: trimmed }),
+      })
+
+      if (res.ok) {
+        const updated = (await res.json()) as Config
+        setConfigs((prev) =>
+          prev.map((c) =>
+            c.id === updated.id ? { ...c, name: updated.name, updatedAt: updated.updatedAt } : c
+          )
+        )
+        setPreviewConfig((prev) =>
+          prev && prev.id === updated.id
+            ? { ...prev, name: updated.name, updatedAt: updated.updatedAt }
+            : prev
+        )
+        setRenameConfig(null)
+        showToast({ title: "重命名成功", description: `已更新为 "${updated.name}"`, variant: "success" })
+      } else {
+        const message = await readErrorMessage(res, `重命名失败 (${res.status})`)
+        showToast({ title: "重命名失败", description: message, variant: "destructive" })
+      }
+    } catch (error) {
+      console.error("重命名配置失败:", error)
+      showToast({ title: "重命名失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setIsRenaming(false)
+    }
   }
 
   const handleDuplicate = async (id: string) => {
@@ -322,13 +374,23 @@ export default function GeneratedConfigsPage() {
                     )}
                   </Button>
 
-                  <DropdownMenu>
+                  <DropdownMenu modal={false}>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon-sm" aria-label={`${config.name} 的更多操作`}>
                         <MoreHorizontal />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-40">
+                      <DropdownMenuItem
+                        disabled={isRenaming}
+                        onSelect={() => {
+                          setRenameConfig(config)
+                          setRenameValue(config.name)
+                        }}
+                      >
+                        <PenLine className="h-3.5 w-3.5" />
+                        重命名
+                      </DropdownMenuItem>
                       <DropdownMenuItem
                         disabled={duplicatingId === config.id}
                         onSelect={() => handleDuplicate(config.id)}
@@ -390,6 +452,47 @@ export default function GeneratedConfigsPage() {
               </pre>
             </ScrollArea>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 重命名对话框 */}
+      <Dialog
+        open={!!renameConfig}
+        onOpenChange={(open) => {
+          if (!open && !isRenaming) setRenameConfig(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>重命名配置</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-1.5 py-1">
+            <label className="text-[13px] font-medium" htmlFor="rename-config-name">
+              配置名称
+            </label>
+            <Input
+              id="rename-config-name"
+              autoFocus
+              value={renameValue}
+              disabled={isRenaming}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void handleRename()
+                }
+              }}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenameConfig(null)} disabled={isRenaming}>
+              取消
+            </Button>
+            <Button onClick={() => void handleRename()} disabled={isRenaming || !renameValue.trim()}>
+              {isRenaming && <Loader2 className="animate-spin" />}
+              确定
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
