@@ -70,6 +70,7 @@ import { showToast } from "@/components/ui/toast"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ProxyChannelCard, formatBytes, formatSpeed } from "@/components/proxy-gateway/ProxyChannelCard"
 import { ProxyChannelDialog } from "@/components/proxy-gateway/ProxyChannelDialog"
+import { ChannelToNodeDialog } from "@/components/proxy-gateway/ChannelToNodeDialog"
 import {
   GatewayInspectorDialog,
   type GatewayInspectorTab,
@@ -134,6 +135,7 @@ function ProxyGatewayContent() {
   const [savingSettings, setSavingSettings] = useState(false)
   const [actionBusy, setActionBusy] = useState<string | null>(null)
   const [dialog, setDialog] = useState<ChannelDialogState>({ open: false, channel: null })
+  const [exportNodeChannel, setExportNodeChannel] = useState<ProxyChannel | null>(null)
   const [activeTab, setActiveTab] = useState<GatewayTab>("channels")
   const [searchKeyword, setSearchKeyword] = useState("")
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all")
@@ -938,6 +940,7 @@ function ProxyGatewayContent() {
                   status={statusByChannel.get(channel.id)}
                   gateway={settings}
                   onEdit={(item) => setDialog({ open: true, channel: item })}
+                  onAddToNodes={(item) => setExportNodeChannel(item)}
                   onDelete={handleDelete}
                   onChanged={() => {
                     void loadChannels()
@@ -1354,6 +1357,15 @@ function ProxyGatewayContent() {
         onSaved={() => {
           void loadChannels()
           void loadRuntime()
+        }}
+      />
+
+      <ChannelToNodeDialog
+        open={exportNodeChannel !== null}
+        channel={exportNodeChannel}
+        gateway={settings}
+        onOpenChange={(open) => {
+          if (!open) setExportNodeChannel(null)
         }}
       />
 

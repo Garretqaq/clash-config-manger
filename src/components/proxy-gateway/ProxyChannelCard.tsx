@@ -13,6 +13,7 @@ import {
   Globe2,
   Loader2,
   MoreHorizontal,
+  Network,
   Pencil,
   PlugZap,
   Power,
@@ -103,6 +104,7 @@ interface ProxyChannelCardProps {
   status?: ProxyChannelRuntimeStatus
   gateway: ProxyGatewaySettings
   onEdit: (channel: ProxyChannel) => void
+  onAddToNodes: (channel: ProxyChannel) => void
   onDelete: (channel: ProxyChannel) => void
   onChanged: () => void
 }
@@ -398,6 +400,7 @@ export function ProxyChannelCard({
   status,
   gateway,
   onEdit,
+  onAddToNodes,
   onDelete,
   onChanged,
 }: ProxyChannelCardProps) {
@@ -981,6 +984,20 @@ export function ProxyChannelCard({
                   variant="ghost"
                   size="icon-sm"
                   className="h-6 w-6"
+                  aria-label="添加到节点管理"
+                  onClick={() => onAddToNodes(channel)}
+                >
+                  <Network className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>添加到节点管理</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-6 w-6"
                   aria-label="编辑通道"
                   onClick={() => onEdit(channel)}
                 >
@@ -1006,6 +1023,10 @@ export function ProxyChannelCard({
                 <DropdownMenuItem onSelect={() => onEdit(channel)}>
                   <Pencil className="h-3.5 w-3.5" />
                   编辑通道
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onAddToNodes(channel)}>
+                  <Network className="h-3.5 w-3.5" />
+                  添加到节点管理
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void handleCopyAddress()}>
                   <Copy className="h-3.5 w-3.5" />
