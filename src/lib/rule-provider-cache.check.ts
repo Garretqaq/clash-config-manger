@@ -174,6 +174,27 @@ async function main() {
     assert.strictEqual(c2.status, 'miss')
     assert.strictEqual(c3.status, 'miss')
 
+    // 6b. 同 ID 不同 URL 的并发请求不应错误复用旧 URL 的在途结果
+    const urlA = { id: 'rp_diff_url', url: 'https://cdn.example.com/rules/a.yaml', format: 'yaml', interval: 60 }
+    const urlB = { id: 'rp_diff_url', url: 'https://cdn.example.com/rules/b.yaml', format: 'yaml', interval: 60 }
+    let diffCalls = 0
+    const diffFetcher: RuleProviderBufferFetcher = async (reqUrl) => {
+      diffCalls += 1
+      await new Promise((resolve) => setTimeout(resolve, reqUrl.endsWith('a.yaml') ? 30 : 5))
+      return {
+        status: 200,
+        buffer: Buffer.from(reqUrl, 'utf8'),
+        headers: {},
+      }
+    }
+    const [resA, resB] = await Promise.all([
+      fetchAndCacheRuleProvider(urlA, { cacheDir, now: () => nowMs, fetcher: diffFetcher }),
+      fetchAndCacheRuleProvider(urlB, { cacheDir, now: () => nowMs, fetcher: diffFetcher }),
+    ])
+    assert.strictEqual(diffCalls, 2)
+    assert.strictEqual(resA.buffer.toString('utf8'), urlA.url)
+    assert.strictEqual(resB.buffer.toString('utf8'), urlB.url)
+
     // 7. 删除缓存会同时清理 .bin 和 .meta.json
     await deleteRuleProviderCache(target.id, cacheDir)
     assert.strictEqual(await readRuleProviderCache(target.id, cacheDir), null)

@@ -77,7 +77,7 @@ export function toRuleProviderItem(row: RuleProviderRow): RuleProviderItem {
 }
 
 /**
- * 为启用中转但尚无 relayToken 的规则集懒生成令牌并落库
+ * 为启用中转但尚无 relayToken 的规则集懒生成令牌并落库（条件更新防并发覆盖）
  */
 export async function ensureRuleProviderRelayTokens(
   rows: RuleProviderRow[]
@@ -86,11 +86,18 @@ export async function ensureRuleProviderRelayTokens(
     rows.map(async (row) => {
       if (row.type === 'http' && row.proxyMode === 'relay' && !row.relayToken?.trim()) {
         const nextToken = nanoid(32)
-        await prisma.ruleProvider.update({
-          where: { id: row.id },
+        const result = await prisma.ruleProvider.updateMany({
+          where: { id: row.id, relayToken: null },
           data: { relayToken: nextToken },
         })
-        return { ...row, relayToken: nextToken }
+        if (result.count > 0) {
+          return { ...row, relayToken: nextToken }
+        }
+        const latest = await prisma.ruleProvider.findUnique({
+          where: { id: row.id },
+          select: { relayToken: true },
+        })
+        return { ...row, relayToken: latest?.relayToken ?? row.relayToken }
       }
       return row
     })

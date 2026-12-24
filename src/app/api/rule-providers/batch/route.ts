@@ -8,8 +8,10 @@ import { deleteRuleProviderCache } from '@/lib/rule-provider-cache'
 import {
   assertFetchProxyChannelUsable,
   assertFetchProxyNodeUsable,
+  mergeManualFetchProxyPassword,
   serializeFetchProxy,
   validateFetchProxyInput,
+  type SubscriptionFetchProxyConfig,
 } from '@/lib/subscription-fetch-proxy'
 import {
   findConfigsUsingProviders,
@@ -93,6 +95,15 @@ export async function POST(request: NextRequest) {
         configs.length > 0
           ? await removeMultipleProviderReferences(rows, { baseUrl })
           : { affected: 0, failures: [] }
+      if (sync.failures.length > 0) {
+        return NextResponse.json(
+          {
+            error: `以下配置清除引用失败，已中止删除以避免悬空引用：${sync.failures.join('、')}`,
+            failedConfigs: sync.failures,
+          },
+          { status: 500 }
+        )
+      }
 
       await prisma.ruleProvider.deleteMany({ where: { id: { in: rowIds } } })
       await Promise.all(rowIds.map((id) => deleteRuleProviderCache(id)))
@@ -121,7 +132,7 @@ export async function POST(request: NextRequest) {
       nextProxyMode = rawPatch.proxyMode.trim() as 'direct' | 'relay'
     }
 
-    let nextFetchProxySerialized: string | undefined
+    let nextFetchProxyConfig: SubscriptionFetchProxyConfig | undefined
     if (rawPatch.fetchProxy !== undefined) {
       const validatedProxy = validateFetchProxyInput(rawPatch.fetchProxy)
       if (!validatedProxy.ok) {
@@ -139,7 +150,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: usable.error }, { status: 400 })
         }
       }
-      nextFetchProxySerialized = serializeFetchProxy(validatedProxy.value)
+      nextFetchProxyConfig = validatedProxy.value
     }
 
     let nextInterval: number | undefined
@@ -173,7 +184,7 @@ export async function POST(request: NextRequest) {
 
     const hasAnyField =
       nextProxyMode !== undefined ||
-      nextFetchProxySerialized !== undefined ||
+      nextFetchProxyConfig !== undefined ||
       nextInterval !== undefined ||
       urlReplace !== undefined
     if (!hasAnyField) {
@@ -188,7 +199,7 @@ export async function POST(request: NextRequest) {
     const plannedUpdates: Array<{
       id: string
       data: Record<string, unknown>
-      urlChanged: boolean
+      clearCache: boolean
       yamlChanged: boolean
     }> = []
 
@@ -200,7 +211,7 @@ export async function POST(request: NextRequest) {
       }
 
       const data: Record<string, unknown> = {}
-      let urlChanged = false
+      let clearCache = false
       let yamlChanged = false
 
       if (nextInterval !== undefined && row.interval !== nextInterval) {
@@ -213,6 +224,9 @@ export async function POST(request: NextRequest) {
           if (row.proxyMode !== nextProxyMode) {
             data.proxyMode = nextProxyMode
             yamlChanged = true
+            if (row.proxyMode === 'relay' && nextProxyMode === 'direct') {
+              clearCache = true
+            }
           }
           if (nextProxyMode === 'relay' && !row.relayToken?.trim()) {
             data.relayToken = nanoid(32)
@@ -220,8 +234,10 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        if (nextFetchProxySerialized !== undefined) {
-          data.fetchProxy = nextFetchProxySerialized
+        if (nextFetchProxyConfig !== undefined) {
+          data.fetchProxy = serializeFetchProxy(
+            mergeManualFetchProxyPassword(nextFetchProxyConfig, row.fetchProxy)
+          )
         }
 
         if (urlReplace) {
@@ -232,7 +248,7 @@ export async function POST(request: NextRequest) {
               urlInvalidNames.push(row.name)
             } else {
               data.url = replaced.url
-              urlChanged = true
+              clearCache = true
               yamlChanged = true
             }
           }
@@ -240,7 +256,7 @@ export async function POST(request: NextRequest) {
       }
 
       if (Object.keys(data).length > 0) {
-        plannedUpdates.push({ id: row.id, data, urlChanged, yamlChanged })
+        plannedUpdates.push({ id: row.id, data, clearCache, yamlChanged })
       }
     }
 
@@ -264,7 +280,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const cacheResetIds = plannedUpdates.filter((u) => u.urlChanged).map((u) => u.id)
+    const cacheResetIds = plannedUpdates.filter((u) => u.clearCache).map((u) => u.id)
     if (cacheResetIds.length > 0) {
       await Promise.all(cacheResetIds.map((id) => deleteRuleProviderCache(id)))
     }

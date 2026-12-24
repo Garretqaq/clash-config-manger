@@ -174,6 +174,30 @@ export async function assertFetchProxyChannelUsable(
   return { ok: true }
 }
 
+/**
+ * 更新 manual 代理时若未重新填写密码且协议/主机/端口/用户名未变，则保留既有密码
+ */
+export function mergeManualFetchProxyPassword(
+  nextConfig: SubscriptionFetchProxyConfig,
+  existingRaw: string | null
+): SubscriptionFetchProxyConfig {
+  if (nextConfig.mode !== 'manual' || nextConfig.password) {
+    return nextConfig
+  }
+  const existing = parseFetchProxy(existingRaw)
+  if (
+    existing.mode === 'manual' &&
+    existing.password &&
+    existing.type === nextConfig.type &&
+    existing.host === nextConfig.host &&
+    existing.port === nextConfig.port &&
+    (existing.username ?? '') === (nextConfig.username ?? '')
+  ) {
+    return { ...nextConfig, password: existing.password }
+  }
+  return nextConfig
+}
+
 /** 序列化到数据库字段 */
 export function serializeFetchProxy(config: SubscriptionFetchProxyConfig): string {
   return JSON.stringify(config)

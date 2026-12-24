@@ -12,11 +12,11 @@ import {
 import {
   assertFetchProxyChannelUsable,
   assertFetchProxyNodeUsable,
+  mergeManualFetchProxyPassword,
   parseFetchProxy,
   serializeFetchProxy,
   toFetchProxyPayload,
   validateFetchProxyInput,
-  type SubscriptionFetchProxyConfig,
 } from '@/lib/subscription-fetch-proxy'
 import {
   countProviderUsage,
@@ -80,27 +80,6 @@ type ParsedProvider = RuleProviderPayload & {
 
 const EXTRA_MAX_LENGTH = 2048
 
-function mergeManualPasswordIfUnchanged(
-  nextConfig: SubscriptionFetchProxyConfig,
-  existingRaw: string | null
-): SubscriptionFetchProxyConfig {
-  if (nextConfig.mode !== 'manual' || nextConfig.password) {
-    return nextConfig
-  }
-  const existing = parseFetchProxy(existingRaw)
-  if (
-    existing.mode === 'manual' &&
-    existing.password &&
-    existing.type === nextConfig.type &&
-    existing.host === nextConfig.host &&
-    existing.port === nextConfig.port &&
-    (existing.username ?? '') === (nextConfig.username ?? '')
-  ) {
-    return { ...nextConfig, password: existing.password }
-  }
-  return nextConfig
-}
-
 async function validateAndNormalizeFetchProxy(
   rawInput: unknown,
   existingRaw: string | null
@@ -117,7 +96,7 @@ async function validateAndNormalizeFetchProxy(
     if (!usable.ok) return usable
   }
 
-  const merged = mergeManualPasswordIfUnchanged(validated.value, existingRaw)
+  const merged = mergeManualFetchProxyPassword(validated.value, existingRaw)
   return { ok: true, serialized: serializeFetchProxy(merged) }
 }
 
@@ -456,13 +435,14 @@ export async function PUT(request: NextRequest) {
       })) as RuleProviderRow
 
       const sync = await syncConfigsForProvider(updated, { baseUrl })
-      const [lookups, cache] = await Promise.all([
+      const [lookups, cache, usage] = await Promise.all([
         loadFetchProxyLookupMaps([updated]),
         getRuleProviderCacheSummary({ id: updated.id, url: updated.url }),
+        countProviderUsage(),
       ])
 
       return NextResponse.json({
-        ...serializeProvider(updated, sync.affected, { baseUrl, lookups, cache }),
+        ...serializeProvider(updated, usage.get(updated.id) ?? 0, { baseUrl, lookups, cache }),
         affectedConfigs: sync.affected,
         failedConfigs: sync.failures,
       })
@@ -532,7 +512,8 @@ export async function PUT(request: NextRequest) {
     const cacheInvalidated =
       existing.url !== updated.url ||
       existing.format !== updated.format ||
-      existing.type !== updated.type
+      existing.type !== updated.type ||
+      (existing.proxyMode === 'relay' && updated.proxyMode === 'direct')
     if (cacheInvalidated) {
       await deleteRuleProviderCache(existing.id)
     }
@@ -559,9 +540,9 @@ export async function PUT(request: NextRequest) {
       updated.type === 'http' && updated.proxyMode === 'relay'
         ? getRuleProviderCacheSummary({ id: updated.id, url: updated.url })
         : Promise.resolve<RuleProviderCacheSummary | undefined>(undefined),
-      yamlChanged ? Promise.resolve(null) : countProviderUsage(),
+      countProviderUsage(),
     ])
-    const usageCount = usage ? (usage.get(updated.id) ?? 0) : sync.affected
+    const usageCount = usage.get(updated.id) ?? 0
 
     return NextResponse.json({
       ...serializeProvider(updated, usageCount, { baseUrl, lookups, cache }),
@@ -610,6 +591,15 @@ export async function DELETE(request: NextRequest) {
       configs.length > 0
         ? await removeProviderReferences(existing, { baseUrl: getTrustedBaseUrl(request) })
         : { affected: 0, failures: [] }
+    if (sync.failures.length > 0) {
+      return NextResponse.json(
+        {
+          error: `以下配置清除引用失败，已中止删除以避免悬空引用：${sync.failures.join('、')}`,
+          failedConfigs: sync.failures,
+        },
+        { status: 500 }
+      )
+    }
     await prisma.ruleProvider.delete({ where: { id } })
     await deleteRuleProviderCache(id)
 

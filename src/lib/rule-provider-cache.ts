@@ -63,6 +63,26 @@ export interface FetchAndCacheOptions {
 }
 
 const inFlightRequests = new Map<string, Promise<RuleProviderCacheResult>>()
+const writeQueues = new Map<string, Promise<void>>()
+
+async function runExclusiveWrite<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = writeQueues.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const queued = prev.then(() => gate)
+  writeQueues.set(key, queued)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (writeQueues.get(key) === queued) {
+      writeQueues.delete(key)
+    }
+  }
+}
 
 export function getRuleProviderCacheDir(): string {
   return path.join(getDataDir(), 'rule-provider-cache')
@@ -243,7 +263,8 @@ export async function fetchAndCacheRuleProvider(
     return { buffer: existing.buffer, meta: existing.meta, status: 'hit' }
   }
 
-  const flightKey = `${cacheDir ?? 'default'}:${target.id}`
+  const writeKey = `${cacheDir ?? 'default'}:${target.id}`
+  const flightKey = `${writeKey}:${format}:${url}`
   const inFlight = inFlightRequests.get(flightKey)
   if (inFlight && !options.force) {
     return inFlight
@@ -276,7 +297,12 @@ export async function fetchAndCacheRuleProvider(
           ...existing.meta,
           fetchedAt: now(),
         }
-        await atomicWriteFile(getCachePaths(target.id, cacheDir).metaPath, JSON.stringify(refreshedMeta, null, 2))
+        await runExclusiveWrite(writeKey, async () => {
+          await atomicWriteFile(
+            getCachePaths(target.id, cacheDir).metaPath,
+            JSON.stringify(refreshedMeta, null, 2)
+          )
+        })
         return { buffer: existing.buffer, meta: refreshedMeta, status: 'revalidated' }
       }
 
@@ -299,7 +325,9 @@ export async function fetchAndCacheRuleProvider(
         fetchedAt: now(),
         size: response.buffer.length,
       }
-      await writeRuleProviderCache(target.id, nextMeta, response.buffer, cacheDir)
+      await runExclusiveWrite(writeKey, async () => {
+        await writeRuleProviderCache(target.id, nextMeta, response.buffer, cacheDir)
+      })
       return { buffer: response.buffer, meta: nextMeta, status: 'miss' }
     } catch (error) {
       if (existing && canRevalidate) {
@@ -310,11 +338,13 @@ export async function fetchAndCacheRuleProvider(
     }
   })()
 
-  inFlightRequests.set(flightKey, task)
+  if (!options.force) {
+    inFlightRequests.set(flightKey, task)
+  }
   try {
     return await task
   } finally {
-    if (inFlightRequests.get(flightKey) === task) {
+    if (!options.force && inFlightRequests.get(flightKey) === task) {
       inFlightRequests.delete(flightKey)
     }
   }

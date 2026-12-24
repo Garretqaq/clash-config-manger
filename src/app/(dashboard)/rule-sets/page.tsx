@@ -915,11 +915,9 @@ export default function RuleSetsPage() {
             <CardHeader className="flex-row flex-wrap items-center gap-2 space-y-0 border-b pb-3">
               <CardTitle className="text-[13px]">规则集定义</CardTitle>
               <Badge variant="mono">{providers.length}</Badge>
-              {relayStats.relayCount > 0 && (
-                <span className="text-[11px] text-muted-foreground">
-                  已开启中转 {relayStats.relayCount} · 已缓存 {relayStats.cachedCount}
-                </span>
-              )}
+              <span className="text-[11px] text-muted-foreground">
+                已开启中转 {relayStats.relayCount} · 已缓存 {relayStats.cachedCount}
+              </span>
               <Button size="sm" className="ml-auto" onClick={openCreateProvider}>
                 <Plus className="h-3.5 w-3.5" />
                 新建规则集
