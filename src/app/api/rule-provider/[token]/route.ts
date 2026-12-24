@@ -78,9 +78,9 @@ export async function GET(
       })
     }
 
-    const proxy = await resolveFetchProxy(parseFetchProxy(provider.fetchProxy))
     let result
     try {
+      const proxy = await resolveFetchProxy(parseFetchProxy(provider.fetchProxy))
       result = await fetchAndCacheRuleProvider(
         {
           id: provider.id,

@@ -15,6 +15,8 @@ import {
   exitNodeTag,
   hopGroupTag,
   hopNodeTag,
+  internalFetchNodeTag,
+  internalFetchUsername,
   parseJsonHops,
   parseJsonStringArray,
   parseNodeConfig,
@@ -1186,7 +1188,67 @@ async function runAsyncChecks() {
     parseWindowsTasklistRss('"mihomo.exe","172","Console","1","28,412 K"\r\n'),
     28412 * 1024
   )
-  assert.strictEqual(parseWindowsTasklistRss('INFO: No tasks are running which match the specified criteria.\r\n'), null)
+  assert.strictEqual(
+    parseWindowsTasklistRss('INFO: No tasks are running which match the specified criteria.\r\n'),
+    null
+  )
+}
+
+// ---------- internalFetch 内部回环单节点转发 ----------
+{
+  const internalNodes: RuntimeNode[] = [
+    {
+      id: 'n_vless_1',
+      name: 'VLESS-JP',
+      type: 'vless',
+      server: 'jp.example.com',
+      port: 443,
+      config: { uuid: '00000000-0000-0000-0000-000000000001', tls: true },
+    },
+    {
+      id: 'n_gost_1',
+      name: 'GOST-Relay',
+      type: 'gost-relay',
+      server: '1.2.3.4',
+      port: 8443,
+      config: {},
+    },
+  ]
+  const res = buildProxyRuntimeConfig({
+    gateway: { enabled: false, listenAddress: '127.0.0.1', listenPort: 10808, protocol: 'mixed' },
+    channels: [],
+    nodes: internalNodes,
+    groups: [],
+    apiPort: 19090,
+    apiSecret: 'api-secret',
+    internalFetch: {
+      port: 18080,
+      password: 'internal-password',
+      userPrefix: 'abcd1234',
+      nodeIds: ['n_vless_1', 'n_gost_1', 'n_missing', 'n_vless_1'],
+    },
+  })
+
+  assert.deepStrictEqual(res.channels, [])
+  assert.deepStrictEqual(res.internalFetchNodeIds, ['n_vless_1'])
+  const listeners = res.config.listeners as Array<Record<string, unknown>>
+  assert.strictEqual(listeners.length, 1)
+  assert.strictEqual(listeners[0].name, 'internal_fetch')
+  assert.strictEqual(listeners[0].type, 'socks')
+  assert.strictEqual(listeners[0].listen, '127.0.0.1')
+  assert.strictEqual(listeners[0].port, 18080)
+  const expectedUser = internalFetchUsername('abcd1234', 'n_vless_1')
+  assert.deepStrictEqual(listeners[0].users, [
+    { username: expectedUser, password: 'internal-password' },
+  ])
+  const proxies = res.config.proxies as Array<Record<string, unknown>>
+  assert.strictEqual(proxies.length, 1)
+  assert.strictEqual(proxies[0].name, internalFetchNodeTag('n_vless_1'))
+  const rules = res.config.rules as string[]
+  assert.deepStrictEqual(rules, [
+    `IN-USER,${expectedUser},${internalFetchNodeTag('n_vless_1')}`,
+    'MATCH,REJECT',
+  ])
 }
 
 runAsyncChecks()

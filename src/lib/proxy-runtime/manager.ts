@@ -29,15 +29,18 @@ import {
   connectionMatchKey,
   exitGroupTag,
   exitNodeTag,
+  internalFetchUsername,
   parseJsonHops,
   parseJsonStringArray,
   parseNodeConfig,
+  UNSUPPORTED_MIHOMO_NODE_TYPES,
   type BuiltChannel,
   type BuildChannelError,
   type RuntimeChannel,
   type RuntimeGroup,
   type RuntimeNode,
 } from './config-builder'
+import type { ProxyTarget } from '../proxy-agent'
 import { TrafficTracker, type ConnectionsSnapshot, type TrafficSnapshot } from './traffic'
 import { readProcessRssBytes } from './process-memory'
 
@@ -80,6 +83,11 @@ interface RuntimeState {
   version: string | null
   apiPort: number
   apiSecret: string
+  internalFetchPort: number
+  internalFetchSecret: string
+  internalFetchUserPrefix: string
+  onDemandInternalFetchNodeIds: Set<string>
+  builtInternalFetchNodeIds: Set<string>
   gatewayEnabled: boolean
   buildErrors: BuildChannelError[]
   channels: BuiltChannel[]
@@ -123,6 +131,11 @@ function getState(): RuntimeState {
       version: null,
       apiPort: 0,
       apiSecret: crypto.randomBytes(16).toString('hex'),
+      internalFetchPort: 0,
+      internalFetchSecret: crypto.randomBytes(16).toString('hex'),
+      internalFetchUserPrefix: crypto.randomBytes(4).toString('hex'),
+      onDemandInternalFetchNodeIds: new Set<string>(),
+      builtInternalFetchNodeIds: new Set<string>(),
       gatewayEnabled: false,
       buildErrors: [],
       channels: [],
@@ -176,6 +189,77 @@ function findFreePort(): Promise<number> {
       server.close(() => (port ? resolve(port) : reject(new Error('无法分配本地端口'))))
     })
   })
+}
+
+const DIRECT_FETCH_NODE_TYPES = new Set(['http', 'socks5'])
+
+function ensureInternalFetchSets(state: RuntimeState) {
+  if (!state.onDemandInternalFetchNodeIds) {
+    state.onDemandInternalFetchNodeIds = new Set<string>()
+  }
+  if (!state.builtInternalFetchNodeIds) {
+    state.builtInternalFetchNodeIds = new Set<string>()
+  }
+  if (!state.internalFetchSecret) {
+    state.internalFetchSecret = crypto.randomBytes(16).toString('hex')
+  }
+  if (!state.internalFetchUserPrefix) {
+    state.internalFetchUserPrefix = crypto.randomBytes(4).toString('hex')
+  }
+  if (typeof state.internalFetchPort !== 'number') {
+    state.internalFetchPort = 0
+  }
+}
+
+function extractNodeIdFromFetchProxyJson(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.mode === 'node' &&
+      typeof parsed.nodeId === 'string' &&
+      parsed.nodeId.trim()
+    ) {
+      return parsed.nodeId.trim()
+    }
+  } catch {
+    // 忽略损坏的 JSON
+  }
+  return null
+}
+
+async function loadDbInternalFetchNodeIds(nodes: RuntimeNode[]): Promise<string[]> {
+  const [subs, providers] = await Promise.all([
+    prisma.subscription.findMany({
+      where: { fetchProxy: { not: null } },
+      select: { fetchProxy: true },
+    }),
+    prisma.ruleProvider.findMany({
+      where: { fetchProxy: { not: null } },
+      select: { fetchProxy: true },
+    }),
+  ])
+
+  const nodeById = new Map(nodes.map((node) => [node.id, node]))
+  const result = new Set<string>()
+  for (const row of [...subs, ...providers]) {
+    const nodeId = extractNodeIdFromFetchProxyJson(row.fetchProxy)
+    if (!nodeId) continue
+    const node = nodeById.get(nodeId)
+    if (!node) continue
+    if (DIRECT_FETCH_NODE_TYPES.has(node.type)) continue
+    if (UNSUPPORTED_MIHOMO_NODE_TYPES.has(node.type)) continue
+    result.add(nodeId)
+  }
+  return Array.from(result)
+}
+
+async function ensureInternalFetchPort(state: RuntimeState): Promise<void> {
+  ensureInternalFetchSets(state)
+  if (state.internalFetchPort > 0) return
+  state.internalFetchPort = await findFreePort()
 }
 
 async function ensureApiPort(state: RuntimeState): Promise<void> {
@@ -407,6 +491,8 @@ async function stopProcess(): Promise<void> {
   state.startedAt = null
   state.stopping = false
   state.restartAttempts = 0
+  ensureInternalFetchSets(state)
+  state.builtInternalFetchNodeIds.clear()
   getNodeTests(state).clear()
   getTrafficTracker(state).reset()
 }
@@ -451,9 +537,18 @@ async function restoreManualSelections(channels: BuiltChannel[]) {
 async function doReconcile(): Promise<void> {
   const state = getState()
   state.started = true
+  ensureInternalFetchSets(state)
   await ensureApiPort(state)
 
   const source = await loadBuildSource()
+  const dbInternalNodeIds = await loadDbInternalFetchNodeIds(source.nodes)
+  const internalNodeIds = Array.from(
+    new Set([...dbInternalNodeIds, ...Array.from(state.onDemandInternalFetchNodeIds)])
+  )
+  if (internalNodeIds.length > 0) {
+    await ensureInternalFetchPort(state)
+  }
+
   const result = buildProxyRuntimeConfig({
     gateway: source.gateway,
     channels: source.channels,
@@ -461,11 +556,22 @@ async function doReconcile(): Promise<void> {
     groups: source.groups,
     apiPort: state.apiPort,
     apiSecret: state.apiSecret,
+    ...(internalNodeIds.length > 0
+      ? {
+          internalFetch: {
+            port: state.internalFetchPort,
+            password: state.internalFetchSecret,
+            userPrefix: state.internalFetchUserPrefix,
+            nodeIds: internalNodeIds,
+          },
+        }
+      : {}),
   })
 
   state.gatewayEnabled = source.gateway.enabled
   state.buildErrors = result.errors
   state.channels = result.channels
+  state.builtInternalFetchNodeIds = new Set(result.internalFetchNodeIds)
   state.updatedAt = new Date().toISOString()
 
   const binary = resolveMihomoBinary()
@@ -473,7 +579,7 @@ async function doReconcile(): Promise<void> {
   state.version = binary ? readMihomoVersion(binary) : null
   state.binaryPath = binary
 
-  const hasBuildable = result.channels.length > 0
+  const hasBuildable = result.channels.length > 0 || result.internalFetchNodeIds.length > 0
   if (!hasBuildable) {
     const hasPendingGatewayChannel = source.channels.some(
       (channel) => channel.enabled && channel.accessMode === 'gateway'
@@ -739,6 +845,9 @@ export async function performRuntimeAction(action: RuntimeAction): Promise<Proxy
       await stopProcess()
       state.channels = []
       state.buildErrors = []
+      ensureInternalFetchSets(state)
+      state.onDemandInternalFetchNodeIds.clear()
+      state.builtInternalFetchNodeIds.clear()
       state.lastError = null
       state.updatedAt = new Date().toISOString()
       return
@@ -778,6 +887,59 @@ export function isChannelRunning(channelId: string): boolean {
   const channel = state.channels.find((item) => item.channelId === channelId)
   if (!channel) return false
   return channel.accessMode === 'standalone' || state.gatewayEnabled
+}
+
+/**
+ * 为非 HTTP/SOCKS5 协议节点获取内置 Mihomo 回环 SOCKS5 代理目标（免建代理通道）
+ */
+export async function resolveInternalNodeFetchProxy(nodeId: string): Promise<ProxyTarget> {
+  const state = getState()
+  ensureInternalFetchSets(state)
+
+  const buildTarget = (): ProxyTarget => ({
+    type: 'socks5',
+    host: '127.0.0.1',
+    port: state.internalFetchPort,
+    username: internalFetchUsername(state.internalFetchUserPrefix, nodeId),
+    password: state.internalFetchSecret,
+  })
+
+  if (
+    state.running &&
+    state.internalFetchPort > 0 &&
+    state.builtInternalFetchNodeIds.has(nodeId)
+  ) {
+    return buildTarget()
+  }
+
+  await enqueue(async () => {
+    ensureInternalFetchSets(state)
+    if (
+      state.running &&
+      state.internalFetchPort > 0 &&
+      state.builtInternalFetchNodeIds.has(nodeId)
+    ) {
+      return
+    }
+    state.onDemandInternalFetchNodeIds.add(nodeId)
+    resetRestartBackoff(state)
+    await doReconcile()
+  })
+
+  if (!state.installed) {
+    throw new Error(
+      '未安装 Mihomo 内核，无法代理该协议节点（请先在「代理网关」页面安装内核，或改用 http/socks5 节点）'
+    )
+  }
+  if (
+    !state.running ||
+    state.internalFetchPort <= 0 ||
+    !state.builtInternalFetchNodeIds.has(nodeId)
+  ) {
+    throw new Error('内置代理运行时未能加载该节点，请检查节点配置或代理网关日志')
+  }
+
+  return buildTarget()
 }
 
 export function killProxyRuntimeSync(): void {

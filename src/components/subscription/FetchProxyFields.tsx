@@ -47,8 +47,10 @@ export interface ProxyChannelOption {
   listenPort: number | null
 }
 
-/** 能直接当代理出口的节点协议 */
-const SUPPORTED_NODE_TYPES = new Set(["http", "socks5"])
+/** Node.js 可直接建隧道的协议；其余支持协议自动经内置 Mihomo 回环转发 */
+const DIRECT_NODE_TYPES = new Set(["http", "socks5"])
+/** Mihomo 内核不支持的节点协议 */
+const UNSUPPORTED_NODE_TYPES = new Set(["gost-relay"])
 
 export const EMPTY_FETCH_PROXY: FetchProxyValue = {
   mode: "direct",
@@ -142,6 +144,7 @@ export function FetchProxyFields({
 }: FetchProxyFieldsProps) {
   const [nodes, setNodes] = useState<ProxyNodeOption[]>([])
   const [channels, setChannels] = useState<ProxyChannelOption[]>([])
+  const [nodeQuery, setNodeQuery] = useState("")
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -152,7 +155,7 @@ export function FetchProxyFields({
         const data = await res.json()
         if (cancelled || !Array.isArray(data)) return
         setNodes(
-          (data as ProxyNodeOption[]).filter((node) => SUPPORTED_NODE_TYPES.has(node.type))
+          (data as ProxyNodeOption[]).filter((node) => !UNSUPPORTED_NODE_TYPES.has(node.type))
         )
       })
       .catch((error) => {
@@ -184,6 +187,17 @@ export function FetchProxyFields({
     () => nodes.find((node) => node.id === value.nodeId),
     [nodes, value.nodeId]
   )
+  const filteredNodes = useMemo(() => {
+    const q = nodeQuery.trim().toLowerCase()
+    if (!q) return nodes
+    return nodes.filter((node) => {
+      if (node.id === value.nodeId) return true
+      const hay = `${node.name} ${node.type} ${node.server}:${node.port}`.toLowerCase()
+      return hay.includes(q)
+    })
+  }, [nodes, nodeQuery, value.nodeId])
+  const selectedNodeType = selected?.type ?? value.nodeType ?? ""
+  const usesInternalMihomo = Boolean(selectedNodeType && !DIRECT_NODE_TYPES.has(selectedNodeType))
   const selectedChannel = useMemo(
     () => channels.find((channel) => channel.id === value.channelId),
     [channels, value.channelId]
@@ -236,13 +250,21 @@ export function FetchProxyFields({
             <p className="text-[11px] text-muted-foreground">
               {loading
                 ? "正在读取节点…"
-                : "节点管理里没有 http / socks5 协议的节点。请先在节点管理中添加一个可直连的 http 或 socks5 代理节点（其他协议无法作为拉取出口）"}
+                : "节点管理里暂无可用节点，请先在节点管理中添加或同步节点"}
             </p>
           ) : (
             <>
               <Label htmlFor={`${idPrefix}-proxy-node`} className="text-[12px]">
-                代理节点（仅 http / socks5）
+                代理节点
               </Label>
+              {nodes.length > 8 && (
+                <Input
+                  className="h-8 text-[12px]"
+                  placeholder="搜索节点名、协议或地址…"
+                  value={nodeQuery}
+                  onChange={(e) => setNodeQuery(e.target.value)}
+                />
+              )}
               <Select
                 value={value.nodeId}
                 onValueChange={(nodeId) => {
@@ -261,13 +283,18 @@ export function FetchProxyFields({
                   <SelectValue placeholder="选择节点" />
                 </SelectTrigger>
                 <SelectContent>
-                  {nodes.map((node) => (
+                  {filteredNodes.map((node) => (
                     <SelectItem key={node.id} value={node.id}>
-                      {node.name}（{node.type} {node.server}:{node.port}）
+                      {node.name}（{node.type} · {node.server}:{node.port}）
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              {usesInternalMihomo && (
+                <p className="text-[11px] text-muted-foreground">
+                  非 HTTP/SOCKS5 协议将自动通过内置 Mihomo 在本机回环转发，无需手动建代理通道
+                </p>
+              )}
               {value.nodeId && !selected && value.nodeName ? (
                 <p className="text-[11px] text-muted-foreground">
                   当前节点：{value.nodeName}（{value.nodeType} {value.nodeServer}）

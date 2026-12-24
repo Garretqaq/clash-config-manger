@@ -56,6 +56,13 @@ export interface RuntimeChannel {
   activeNodeId: string | null
 }
 
+export interface InternalFetchConfig {
+  port: number
+  password: string
+  userPrefix: string
+  nodeIds: string[]
+}
+
 export interface BuildRuntimeInput {
   gateway: ProxyGatewaySettings
   channels: RuntimeChannel[]
@@ -64,6 +71,8 @@ export interface BuildRuntimeInput {
   /** Mihomo external-controller 端口与密钥（本机回环） */
   apiPort: number
   apiSecret: string
+  /** 可选：免建通道直选任意协议单节点时的内部回环转发配置 */
+  internalFetch?: InternalFetchConfig
 }
 
 export interface BuiltChannelNode {
@@ -101,6 +110,8 @@ export interface BuildResult {
   config: Record<string, unknown>
   yaml: string
   channels: BuiltChannel[]
+  /** 本次成功注入内部回环转发的节点 id 列表（对代理网关页面透明） */
+  internalFetchNodeIds: string[]
   errors: BuildChannelError[]
 }
 
@@ -141,6 +152,14 @@ export function hopGroupTag(channelId: string, index: number): string {
 
 export function hopNodeTag(channelId: string, index: number, nodeId: string): string {
   return `${hopGroupTag(channelId, index)}_n_${safeTagPart(nodeId)}`
+}
+
+export function internalFetchUsername(userPrefix: string, nodeId: string): string {
+  return `if_${safeTagPart(userPrefix)}_${safeTagPart(nodeId)}`
+}
+
+export function internalFetchNodeTag(nodeId: string): string {
+  return `fetch_n_${safeTagPart(nodeId)}`
 }
 
 function compileFilter(raw: string): RegExp | null {
@@ -463,6 +482,43 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
     })
   }
 
+  // 内部单节点回环转发：仅监听 127.0.0.1，不写入 builtChannels，对代理网关界面透明
+  const builtInternalFetchNodeIds: string[] = []
+  if (
+    input.internalFetch &&
+    input.internalFetch.port > 0 &&
+    input.internalFetch.port <= 65535 &&
+    input.internalFetch.password &&
+    input.internalFetch.nodeIds.length > 0
+  ) {
+    const internalUsers: Array<{ username: string; password: string }> = []
+    const uniqueNodeIds = Array.from(
+      new Set(input.internalFetch.nodeIds.map((id) => id.trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b))
+
+    for (const nodeId of uniqueNodeIds) {
+      const node = nodeById.get(nodeId)
+      if (!node || UNSUPPORTED_MIHOMO_NODE_TYPES.has(node.type)) continue
+      const tag = internalFetchNodeTag(node.id)
+      const username = internalFetchUsername(input.internalFetch.userPrefix, node.id)
+      proxies.push(buildProxyEntry(node, tag, null))
+      rules.push(`IN-USER,${username},${tag}`)
+      internalUsers.push({ username, password: input.internalFetch.password })
+      builtInternalFetchNodeIds.push(node.id)
+    }
+
+    if (builtInternalFetchNodeIds.length > 0) {
+      listeners.push({
+        name: 'internal_fetch',
+        type: 'socks',
+        port: input.internalFetch.port,
+        listen: '127.0.0.1',
+        udp: true,
+        users: internalUsers,
+      })
+    }
+  }
+
   rules.push('MATCH,REJECT')
 
   const config: Record<string, unknown> = {
@@ -485,7 +541,13 @@ export function buildProxyRuntimeConfig(input: BuildRuntimeInput): BuildResult {
 
   const yamlText = yaml.dump(config, { noRefs: true, lineWidth: -1 })
 
-  return { config, yaml: yamlText, channels: builtChannels, errors }
+  return {
+    config,
+    yaml: yamlText,
+    channels: builtChannels,
+    internalFetchNodeIds: builtInternalFetchNodeIds,
+    errors,
+  }
 }
 
 /** 数据库 JSON 字符串字段的安全解析 */

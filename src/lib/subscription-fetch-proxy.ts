@@ -1,5 +1,6 @@
 import { prisma } from './db'
 import type { ProxyTarget } from './proxy-agent'
+import { UNSUPPORTED_MIHOMO_NODE_TYPES } from './proxy-runtime/config-builder'
 import { getGatewaySettings } from './proxy-runtime/store'
 import { resolveChannelProxyTarget } from './proxy-runtime/probe'
 
@@ -29,7 +30,7 @@ export interface SubscriptionFetchProxyConfig {
   password?: string
 }
 
-/** 能直接当代理出口的节点协议（其余协议需要完整协议栈，不做支持） */
+/** 能直接由 Node.js 建立代理隧道的节点协议（其余支持协议自动经内置 Mihomo 回环转发） */
 export const FETCH_PROXY_NODE_TYPES = new Set(['http', 'socks5'])
 
 export function defaultFetchProxyConfig(): SubscriptionFetchProxyConfig {
@@ -140,7 +141,7 @@ export function validateFetchProxyInput(
   return { ok: true, value: { mode: 'node', nodeId } }
 }
 
-/** 校验所选节点存在且协议可直接作为代理出口 */
+/** 校验所选节点存在且协议受支持（http/socks5 直连，其余协议交由内置 Mihomo 转发） */
 export async function assertFetchProxyNodeUsable(
   nodeId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -151,8 +152,8 @@ export async function assertFetchProxyNodeUsable(
   if (!node) {
     return { ok: false, error: '所选节点不存在' }
   }
-  if (!FETCH_PROXY_NODE_TYPES.has(node.type)) {
-    return { ok: false, error: '只能选择 http 或 socks5 协议的节点作为拉取代理' }
+  if (UNSUPPORTED_MIHOMO_NODE_TYPES.has(node.type)) {
+    return { ok: false, error: `节点协议 ${node.type} 暂不支持作为拉取代理` }
   }
   return { ok: true }
 }
@@ -289,14 +290,19 @@ export async function resolveFetchProxy(
     select: { id: true, name: true, type: true, server: true, port: true, config: true },
   })
   if (!node) {
-    console.warn(`[订阅拉取] 代理节点已不存在（${config.nodeId}），本次直连`)
+    console.warn(`[拉取代理] 代理节点已不存在（${config.nodeId}），本次直连`)
     return null
   }
-  if (!FETCH_PROXY_NODE_TYPES.has(node.type)) {
+  if (UNSUPPORTED_MIHOMO_NODE_TYPES.has(node.type)) {
     console.warn(
-      `[订阅拉取] 节点 ${node.name} 的协议 ${node.type} 不能作为代理出口，本次直连`
+      `[拉取代理] 节点 ${node.name} 的协议 ${node.type} 暂不支持作为代理出口，本次直连`
     )
     return null
+  }
+
+  if (!FETCH_PROXY_NODE_TYPES.has(node.type)) {
+    const { resolveInternalNodeFetchProxy } = await import('./proxy-runtime/manager')
+    return resolveInternalNodeFetchProxy(node.id)
   }
 
   const extra = safeParseConfig(node.config)
