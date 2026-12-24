@@ -1,6 +1,6 @@
 {
   "name": "clash-config-manage",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Clash configuration file manager",
   "scripts": {
     "dev": "next dev",
