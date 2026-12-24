@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 import { ChevronDown, ChevronRight, Code } from "lucide-react"
 import {
   Dialog,
@@ -439,18 +439,19 @@ export function NodeEditorDialog({
   groups,
   onSubmit,
 }: NodeEditorDialogProps) {
-  const prevOpenRef = useRef(false)
-  const sessionRef = useRef(0)
-  if (open && !prevOpenRef.current) {
-    sessionRef.current += 1
+  const [session, setSession] = useState({ prevOpen: false, count: 0 })
+  if (open !== session.prevOpen) {
+    setSession({
+      prevOpen: open,
+      count: open ? session.count + 1 : session.count,
+    })
   }
-  prevOpenRef.current = open
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <NodeEditorDialogBody
-          key={`${mode}-${node?.id ?? "new"}-${sessionRef.current}`}
+          key={`${mode}-${node?.id ?? "new"}-${session.count}`}
           mode={mode}
           node={node}
           groups={groups}
