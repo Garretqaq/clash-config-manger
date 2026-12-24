@@ -22,6 +22,13 @@ import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -45,12 +52,6 @@ import {
 } from "@/components/subscription/FetchProxyFields"
 import { BatchRuleProviderDialog } from "@/components/rule-sets/BatchRuleProviderDialog"
 import type { HostedRuleSetRecord, RuleProviderRecord, RuleSnippetRecord } from "@/lib/types"
-
-const SELECT_CLASS =
-  "flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-
-const FILTER_SELECT_CLASS =
-  "flex h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
 
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
@@ -953,29 +954,35 @@ export default function RuleSetsPage() {
                       onChange={(e) => setSearchQuery(e.target.value)}
                     />
                   </div>
-                  <select
-                    aria-label="按模式筛选"
-                    className={FILTER_SELECT_CLASS}
+                  <Select
                     value={modeFilter}
-                    onChange={(e) =>
-                      setModeFilter(e.target.value as "all" | "relay" | "direct" | "file")
+                    onValueChange={(value) =>
+                      setModeFilter(value as "all" | "relay" | "direct" | "file")
                     }
                   >
-                    <option value="all">模式：全部</option>
-                    <option value="relay">模式：本地中转</option>
-                    <option value="direct">模式：直连远程</option>
-                    <option value="file">模式：本地文件</option>
-                  </select>
-                  <select
-                    aria-label="按引用状态筛选"
-                    className={FILTER_SELECT_CLASS}
+                    <SelectTrigger aria-label="按模式筛选" className="h-8 w-[140px] text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all" className="text-xs">模式：全部</SelectItem>
+                      <SelectItem value="relay" className="text-xs">模式：本地中转</SelectItem>
+                      <SelectItem value="direct" className="text-xs">模式：直连远程</SelectItem>
+                      <SelectItem value="file" className="text-xs">模式：本地文件</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select
                     value={usageFilter}
-                    onChange={(e) => setUsageFilter(e.target.value as "all" | "used" | "unused")}
+                    onValueChange={(value) => setUsageFilter(value as "all" | "used" | "unused")}
                   >
-                    <option value="all">引用：全部</option>
-                    <option value="used">引用：已被引用</option>
-                    <option value="unused">引用：未被引用</option>
-                  </select>
+                    <SelectTrigger aria-label="按引用状态筛选" className="h-8 w-[140px] text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all" className="text-xs">引用：全部</SelectItem>
+                      <SelectItem value="used" className="text-xs">引用：已被引用</SelectItem>
+                      <SelectItem value="unused" className="text-xs">引用：未被引用</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               )}
 
@@ -1366,41 +1373,50 @@ export default function RuleSetsPage() {
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <div className="space-y-1">
                 <label className="text-[12px] font-medium" htmlFor="rp-type">类型</label>
-                <select
-                  id="rp-type"
-                  className={SELECT_CLASS}
-                  value={providerForm.type}
-                  onChange={(e) => setProviderForm((f) => ({ ...f, type: e.target.value }))}
+                <Select
+                  value={providerForm.type || "http"}
+                  onValueChange={(value) => setProviderForm((f) => ({ ...f, type: value }))}
                 >
-                  <option value="http">http</option>
-                  <option value="file">file</option>
-                </select>
+                  <SelectTrigger id="rp-type" className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="http" className="text-xs">http</SelectItem>
+                    <SelectItem value="file" className="text-xs">file</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium" htmlFor="rp-behavior">behavior</label>
-                <select
-                  id="rp-behavior"
-                  className={SELECT_CLASS}
-                  value={providerForm.behavior}
-                  onChange={(e) => setProviderForm((f) => ({ ...f, behavior: e.target.value }))}
+                <Select
+                  value={providerForm.behavior || "domain"}
+                  onValueChange={(value) => setProviderForm((f) => ({ ...f, behavior: value }))}
                 >
-                  <option value="domain">domain</option>
-                  <option value="ipcidr">ipcidr</option>
-                  <option value="classical">classical</option>
-                </select>
+                  <SelectTrigger id="rp-behavior" className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="domain" className="text-xs">domain</SelectItem>
+                    <SelectItem value="ipcidr" className="text-xs">ipcidr</SelectItem>
+                    <SelectItem value="classical" className="text-xs">classical</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium" htmlFor="rp-format">format</label>
-                <select
-                  id="rp-format"
-                  className={SELECT_CLASS}
-                  value={providerForm.format}
-                  onChange={(e) => setProviderForm((f) => ({ ...f, format: e.target.value }))}
+                <Select
+                  value={providerForm.format || "yaml"}
+                  onValueChange={(value) => setProviderForm((f) => ({ ...f, format: value }))}
                 >
-                  <option value="yaml">yaml</option>
-                  <option value="text">text</option>
-                  <option value="mrs">mrs</option>
-                </select>
+                  <SelectTrigger id="rp-format" className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="yaml" className="text-xs">yaml</SelectItem>
+                    <SelectItem value="text" className="text-xs">text</SelectItem>
+                    <SelectItem value="mrs" className="text-xs">mrs</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
             <div className="space-y-1">
@@ -1442,20 +1458,27 @@ export default function RuleSetsPage() {
                   <label className="text-[12px] font-medium" htmlFor="rp-proxy-mode">
                     下发模式
                   </label>
-                  <select
-                    id="rp-proxy-mode"
-                    className={SELECT_CLASS}
+                  <Select
                     value={providerForm.proxyMode}
-                    onChange={(e) =>
+                    onValueChange={(value) =>
                       setProviderForm((f) => ({
                         ...f,
-                        proxyMode: e.target.value as "direct" | "relay",
+                        proxyMode: value as "direct" | "relay",
                       }))
                     }
                   >
-                    <option value="direct">直连远程（客户端直接拉取源 CDN）</option>
-                    <option value="relay">本地中转（服务端代拉并缓存）</option>
-                  </select>
+                    <SelectTrigger id="rp-proxy-mode" className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="direct" className="text-xs">
+                        直连远程（客户端直接拉取源 CDN）
+                      </SelectItem>
+                      <SelectItem value="relay" className="text-xs">
+                        本地中转（服务端代拉并缓存）
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 {providerForm.proxyMode === "relay" && (
@@ -1573,28 +1596,34 @@ export default function RuleSetsPage() {
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium" htmlFor="hrs-behavior">behavior</label>
-                <select
-                  id="hrs-behavior"
-                  className={SELECT_CLASS}
-                  value={hostedForm.behavior}
-                  onChange={(e) => setHostedForm((f) => ({ ...f, behavior: e.target.value }))}
+                <Select
+                  value={hostedForm.behavior || "domain"}
+                  onValueChange={(value) => setHostedForm((f) => ({ ...f, behavior: value }))}
                 >
-                  <option value="domain">domain</option>
-                  <option value="ipcidr">ipcidr</option>
-                  <option value="classical">classical</option>
-                </select>
+                  <SelectTrigger id="hrs-behavior" className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="domain" className="text-xs">domain</SelectItem>
+                    <SelectItem value="ipcidr" className="text-xs">ipcidr</SelectItem>
+                    <SelectItem value="classical" className="text-xs">classical</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium" htmlFor="hrs-format">format</label>
-                <select
-                  id="hrs-format"
-                  className={SELECT_CLASS}
-                  value={hostedForm.format}
-                  onChange={(e) => setHostedForm((f) => ({ ...f, format: e.target.value }))}
+                <Select
+                  value={hostedForm.format || "yaml"}
+                  onValueChange={(value) => setHostedForm((f) => ({ ...f, format: value }))}
                 >
-                  <option value="yaml">yaml</option>
-                  <option value="text">text</option>
-                </select>
+                  <SelectTrigger id="hrs-format" className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="yaml" className="text-xs">yaml</SelectItem>
+                    <SelectItem value="text" className="text-xs">text</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
             <div className="space-y-1">
