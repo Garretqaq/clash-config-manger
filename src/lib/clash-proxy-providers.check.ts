@@ -5,6 +5,7 @@ import {
   applyProxyFiltersAndPrefix,
   buildProxyProvidersMap,
   compileClashRegex,
+  extractRelayBaseUrlFromContent,
   parseProxyGroupMeta,
   validateProxyGroupMeta,
   type SubscriptionProviderInput,
@@ -247,6 +248,39 @@ rules:
   assert.strictEqual(
     validateProxyGroupMeta({ Bad: { type: 'select', filter: '([unclosed' } }).ok,
     false
+  )
+}
+
+// ---------- extractRelayBaseUrlFromContent ----------
+{
+  assert.strictEqual(
+    extractRelayBaseUrlFromContent(`
+proxy-providers:
+  机场A:
+    type: http
+    url: https://proxy.example.com/api/proxy-provider/tok_1
+`),
+    'https://proxy.example.com'
+  )
+  assert.strictEqual(
+    extractRelayBaseUrlFromContent(`
+rule-providers:
+  apple:
+    type: http
+    behavior: domain
+    url: https://rule.example.com/api/rule-provider/tok_rp_1
+`),
+    'https://rule.example.com'
+  )
+  assert.strictEqual(
+    extractRelayBaseUrlFromContent(`
+rule-providers:
+  apple:
+    type: http
+    behavior: domain
+    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/apple.txt
+`),
+    null
   )
 }
 

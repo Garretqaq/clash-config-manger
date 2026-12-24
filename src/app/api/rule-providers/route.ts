@@ -1,7 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { nanoid } from 'nanoid'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
+import { buildRuleProviderRelayUrl } from '@/lib/clash-rule-providers'
+import {
+  deleteRuleProviderCache,
+  getRuleProviderCacheSummary,
+  type RuleProviderCacheSummary,
+} from '@/lib/rule-provider-cache'
+import {
+  assertFetchProxyChannelUsable,
+  assertFetchProxyNodeUsable,
+  parseFetchProxy,
+  serializeFetchProxy,
+  toFetchProxyPayload,
+  validateFetchProxyInput,
+  type SubscriptionFetchProxyConfig,
+} from '@/lib/subscription-fetch-proxy'
 import {
   countProviderUsage,
   ensurePresetRuleProviders,
@@ -13,8 +29,8 @@ import {
   type RuleProviderRow,
 } from '@/lib/rule-provider-service'
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -35,7 +51,19 @@ async function parseJsonBody(
 const TYPES = new Set(['http', 'file'])
 const BEHAVIORS = new Set(['domain', 'ipcidr', 'classical'])
 const FORMATS = new Set(['yaml', 'text', 'mrs'])
-const KNOWN_KEYS = new Set(['name', 'type', 'behavior', 'format', 'url', 'path', 'interval'])
+const PROXY_MODES = new Set(['direct', 'relay'])
+const KNOWN_KEYS = new Set([
+  'name',
+  'type',
+  'behavior',
+  'format',
+  'url',
+  'path',
+  'interval',
+  'proxyMode',
+  'relayToken',
+  'fetchProxy',
+])
 
 function defaultPath(name: string, format: string): string {
   const ext = format === 'text' ? 'txt' : format === 'mrs' ? 'mrs' : 'yaml'
@@ -44,9 +72,54 @@ function defaultPath(name: string, format: string): string {
 }
 
 /** 规则集入库字段；extra 为透传键的 JSON 字符串 */
-type ParsedProvider = RuleProviderPayload & { extra: string }
+type ParsedProvider = RuleProviderPayload & {
+  extra: string
+  proxyMode: 'direct' | 'relay'
+  fetchProxy: string | null
+}
 
 const EXTRA_MAX_LENGTH = 2048
+
+function mergeManualPasswordIfUnchanged(
+  nextConfig: SubscriptionFetchProxyConfig,
+  existingRaw: string | null
+): SubscriptionFetchProxyConfig {
+  if (nextConfig.mode !== 'manual' || nextConfig.password) {
+    return nextConfig
+  }
+  const existing = parseFetchProxy(existingRaw)
+  if (
+    existing.mode === 'manual' &&
+    existing.password &&
+    existing.type === nextConfig.type &&
+    existing.host === nextConfig.host &&
+    existing.port === nextConfig.port &&
+    (existing.username ?? '') === (nextConfig.username ?? '')
+  ) {
+    return { ...nextConfig, password: existing.password }
+  }
+  return nextConfig
+}
+
+async function validateAndNormalizeFetchProxy(
+  rawInput: unknown,
+  existingRaw: string | null
+): Promise<{ ok: true; serialized: string } | { ok: false; error: string }> {
+  const validated = validateFetchProxyInput(rawInput)
+  if (!validated.ok) return validated
+
+  if (validated.value.mode === 'node') {
+    const usable = await assertFetchProxyNodeUsable(validated.value.nodeId!)
+    if (!usable.ok) return usable
+  }
+  if (validated.value.mode === 'channel') {
+    const usable = await assertFetchProxyChannelUsable(validated.value.channelId!)
+    if (!usable.ok) return usable
+  }
+
+  const merged = mergeManualPasswordIfUnchanged(validated.value, existingRaw)
+  return { ok: true, serialized: serializeFetchProxy(merged) }
+}
 
 function parseProviderPayload(
   data: Record<string, unknown>,
@@ -125,6 +198,15 @@ function parseProviderPayload(
     result.path = path
   }
 
+  if (data.proxyMode !== undefined) {
+    if (typeof data.proxyMode !== 'string' || !PROXY_MODES.has(data.proxyMode.trim())) {
+      return { ok: false, error: 'proxyMode 必须为 direct 或 relay' }
+    }
+    result.proxyMode = data.proxyMode.trim() as 'direct' | 'relay'
+  } else if (!partial) {
+    result.proxyMode = 'direct'
+  }
+
   if (data.extra !== undefined) {
     if (data.extra !== null && !isPlainObject(data.extra)) {
       return { ok: false, error: 'extra 必须是对象' }
@@ -147,7 +229,66 @@ function parseProviderPayload(
   return { ok: true, value: result }
 }
 
-function serializeProvider(row: RuleProviderRow, usageCount: number) {
+interface LookupMaps {
+  nodesById: Map<string, { name: string; type: string; server: string; port: number }>
+  channelsById: Map<string, { name: string }>
+}
+
+async function loadFetchProxyLookupMaps(rows: RuleProviderRow[]): Promise<LookupMaps> {
+  const nodeIds = new Set<string>()
+  const channelIds = new Set<string>()
+  for (const row of rows) {
+    const parsed = parseFetchProxy(row.fetchProxy)
+    if (parsed.mode === 'node' && parsed.nodeId) nodeIds.add(parsed.nodeId)
+    if (parsed.mode === 'channel' && parsed.channelId) channelIds.add(parsed.channelId)
+  }
+
+  const [nodes, channels] = await Promise.all([
+    nodeIds.size > 0
+      ? prisma.proxyNode.findMany({
+          where: { id: { in: Array.from(nodeIds) } },
+          select: { id: true, name: true, type: true, server: true, port: true },
+        })
+      : Promise.resolve([]),
+    channelIds.size > 0
+      ? prisma.proxyChannel.findMany({
+          where: { id: { in: Array.from(channelIds) } },
+          select: { id: true, name: true },
+        })
+      : Promise.resolve([]),
+  ])
+
+  return {
+    nodesById: new Map(nodes.map((node) => [node.id, node])),
+    channelsById: new Map(channels.map((channel) => [channel.id, { name: channel.name }])),
+  }
+}
+
+function serializeProvider(
+  row: RuleProviderRow,
+  usageCount: number,
+  options: {
+    baseUrl: string
+    lookups: LookupMaps
+    cache?: RuleProviderCacheSummary
+  }
+) {
+  const effectiveMode: 'direct' | 'relay' =
+    row.type === 'http' && row.proxyMode === 'relay' ? 'relay' : 'direct'
+  const fetchProxyConfig = parseFetchProxy(row.fetchProxy)
+  const node =
+    fetchProxyConfig.mode === 'node' && fetchProxyConfig.nodeId
+      ? options.lookups.nodesById.get(fetchProxyConfig.nodeId) ?? null
+      : null
+  const channel =
+    fetchProxyConfig.mode === 'channel' && fetchProxyConfig.channelId
+      ? options.lookups.channelsById.get(fetchProxyConfig.channelId) ?? null
+      : null
+  const relayUrl =
+    effectiveMode === 'relay' && row.relayToken?.trim()
+      ? buildRuleProviderRelayUrl(options.baseUrl, row.relayToken)
+      : undefined
+
   return {
     id: row.id,
     name: row.name,
@@ -157,6 +298,11 @@ function serializeProvider(row: RuleProviderRow, usageCount: number) {
     url: row.url,
     path: row.path,
     interval: row.interval,
+    proxyMode: effectiveMode,
+    relayToken: effectiveMode === 'relay' ? row.relayToken : null,
+    ...(relayUrl ? { relayUrl } : {}),
+    fetchProxy: toFetchProxyPayload(fetchProxyConfig, node, channel),
+    ...(options.cache ? { cache: options.cache } : {}),
     extra: parseProviderExtra(row.extra),
     isPreset: row.isPreset,
     presetTag: row.presetTag,
@@ -169,20 +315,39 @@ function serializeProvider(row: RuleProviderRow, usageCount: number) {
 // GET /api/rule-providers - 规则集库列表
 export async function GET(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     await ensurePresetRuleProviders()
 
-    const [rows, usage] = await Promise.all([
+    const [rowsRaw, usage] = await Promise.all([
       prisma.ruleProvider.findMany({
         orderBy: [{ presetTag: 'asc' }, { name: 'asc' }],
       }),
       countProviderUsage(),
     ])
+    const rows = rowsRaw as RuleProviderRow[]
+    const baseUrl = getTrustedBaseUrl(request)
+
+    const [lookups, caches] = await Promise.all([
+      loadFetchProxyLookupMaps(rows),
+      Promise.all(
+        rows.map((row) =>
+          row.type === 'http' && row.proxyMode === 'relay'
+            ? getRuleProviderCacheSummary({ id: row.id, url: row.url })
+            : Promise.resolve<RuleProviderCacheSummary | undefined>(undefined)
+        )
+      ),
+    ])
 
     return NextResponse.json(
-      (rows as RuleProviderRow[]).map((row) => serializeProvider(row, usage.get(row.id) ?? 0))
+      rows.map((row, index) =>
+        serializeProvider(row, usage.get(row.id) ?? 0, {
+          baseUrl,
+          lookups,
+          cache: caches[index],
+        })
+      )
     )
   } catch (error) {
     console.error('获取规则集库失败:', error)
@@ -193,7 +358,7 @@ export async function GET(request: NextRequest) {
 // POST /api/rule-providers - 新建规则集
 export async function POST(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     const parsedBody = await parseJsonBody(request)
@@ -206,30 +371,66 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: parsed.error }, { status: 400 })
     }
     const value = parsed.value as ParsedProvider
+    const effectiveProxyMode: 'direct' | 'relay' =
+      value.type === 'http' && value.proxyMode === 'relay' ? 'relay' : 'direct'
+
+    let serializedFetchProxy: string | null = null
+    if (parsedBody.data.fetchProxy !== undefined) {
+      const proxyResult = await validateAndNormalizeFetchProxy(parsedBody.data.fetchProxy, null)
+      if (!proxyResult.ok) {
+        return NextResponse.json({ error: proxyResult.error }, { status: 400 })
+      }
+      serializedFetchProxy = proxyResult.serialized
+    }
+
     const path = value.path || defaultPath(value.name, value.format)
+    const relayToken = effectiveProxyMode === 'relay' ? nanoid(32) : null
 
-    const created = await prisma.ruleProvider.create({
-      data: { ...value, path, isPreset: false },
-    })
+    const created = (await prisma.ruleProvider.create({
+      data: {
+        name: value.name,
+        type: value.type,
+        behavior: value.behavior,
+        format: value.format,
+        url: value.url,
+        path,
+        interval: value.interval,
+        extra: value.extra,
+        proxyMode: effectiveProxyMode,
+        relayToken,
+        fetchProxy: serializedFetchProxy,
+        isPreset: false,
+      },
+    })) as RuleProviderRow
 
-    return NextResponse.json(serializeProvider(created as RuleProviderRow, 0), { status: 201 })
+    const lookups = await loadFetchProxyLookupMaps([created])
+    const baseUrl = getTrustedBaseUrl(request)
+    const cache =
+      effectiveProxyMode === 'relay'
+        ? await getRuleProviderCacheSummary({ id: created.id, url: created.url })
+        : undefined
+
+    return NextResponse.json(
+      serializeProvider(created, 0, { baseUrl, lookups, cache }),
+      { status: 201 }
+    )
   } catch (error) {
     console.error('创建规则集失败:', error)
     return NextResponse.json({ error: '创建规则集失败' }, { status: 500 })
   }
 }
 
-// PUT /api/rule-providers - 更新规则集（改名时联动重写引用它的 RULE-SET 规则）
+// PUT /api/rule-providers - 更新规则集或轮换中转令牌（改名/中转地址变化时联动重生成配置）
 export async function PUT(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     const parsedBody = await parseJsonBody(request)
     if (!parsedBody.ok) {
       return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
     }
-    const { id } = parsedBody.data
+    const { id, rotateToken } = parsedBody.data
 
     if (typeof id !== 'string' || !id.trim()) {
       return NextResponse.json({ error: '缺少规则集 ID' }, { status: 400 })
@@ -242,37 +443,128 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: '规则集不存在' }, { status: 404 })
     }
 
+    const baseUrl = getTrustedBaseUrl(request)
+
+    // 轮换中转令牌
+    if (rotateToken === true) {
+      if (existing.type !== 'http' || existing.proxyMode !== 'relay') {
+        return NextResponse.json({ error: '仅已开启本地中转的 HTTP 规则集可重置令牌' }, { status: 400 })
+      }
+      const updated = (await prisma.ruleProvider.update({
+        where: { id: existing.id },
+        data: { relayToken: nanoid(32) },
+      })) as RuleProviderRow
+
+      const sync = await syncConfigsForProvider(updated, { baseUrl })
+      const [lookups, cache] = await Promise.all([
+        loadFetchProxyLookupMaps([updated]),
+        getRuleProviderCacheSummary({ id: updated.id, url: updated.url }),
+      ])
+
+      return NextResponse.json({
+        ...serializeProvider(updated, sync.affected, { baseUrl, lookups, cache }),
+        affectedConfigs: sync.affected,
+        failedConfigs: sync.failures,
+      })
+    }
+
     const parsed = parseProviderPayload(parsedBody.data, { partial: true })
     if (!parsed.ok) {
       return NextResponse.json({ error: parsed.error }, { status: 400 })
     }
     const value = parsed.value
 
-    if (Object.keys(value).length === 0) {
+    let nextFetchProxy: string | null | undefined = undefined
+    if (parsedBody.data.fetchProxy !== undefined) {
+      const proxyResult = await validateAndNormalizeFetchProxy(
+        parsedBody.data.fetchProxy,
+        existing.fetchProxy
+      )
+      if (!proxyResult.ok) {
+        return NextResponse.json({ error: proxyResult.error }, { status: 400 })
+      }
+      nextFetchProxy = proxyResult.serialized
+    }
+
+    if (Object.keys(value).length === 0 && nextFetchProxy === undefined) {
       return NextResponse.json({ error: '没有可更新的字段' }, { status: 400 })
     }
 
     const nextType = value.type ?? existing.type
     const nextFormat = value.format ?? existing.format
     const nextName = value.name ?? existing.name
+    const nextUrl = value.url ?? existing.url
     const nextPath =
       value.path !== undefined
         ? value.path || (nextType === 'http' ? defaultPath(nextName, nextFormat) : '')
         : existing.path
+    const nextProxyMode: 'direct' | 'relay' =
+      nextType === 'http'
+        ? (value.proxyMode ?? (existing.proxyMode === 'relay' ? 'relay' : 'direct'))
+        : 'direct'
+    const nextRelayToken =
+      nextProxyMode === 'relay'
+        ? (existing.relayToken?.trim() || nanoid(32))
+        : existing.relayToken
+
+    if (nextType === 'http' && !nextUrl.trim()) {
+      return NextResponse.json({ error: 'http 类型必须填写 url' }, { status: 400 })
+    }
+    if (nextType === 'file' && !nextPath.trim()) {
+      return NextResponse.json({ error: 'file 类型必须填写 path' }, { status: 400 })
+    }
+
+    const updateData: Record<string, unknown> = {
+      ...value,
+      path: nextPath,
+      proxyMode: nextProxyMode,
+      relayToken: nextRelayToken,
+    }
+    if (nextFetchProxy !== undefined) {
+      updateData.fetchProxy = nextFetchProxy
+    }
 
     const updated = (await prisma.ruleProvider.update({
       where: { id: existing.id },
-      data: { ...value, path: nextPath },
+      data: updateData,
     })) as RuleProviderRow
 
+    const cacheInvalidated =
+      existing.url !== updated.url ||
+      existing.format !== updated.format ||
+      existing.type !== updated.type
+    if (cacheInvalidated) {
+      await deleteRuleProviderCache(existing.id)
+    }
+
+    const yamlChanged =
+      existing.name !== updated.name ||
+      existing.type !== updated.type ||
+      existing.behavior !== updated.behavior ||
+      existing.format !== updated.format ||
+      existing.url !== updated.url ||
+      existing.path !== updated.path ||
+      existing.interval !== updated.interval ||
+      existing.extra !== updated.extra ||
+      existing.proxyMode !== updated.proxyMode ||
+      (updated.proxyMode === 'relay' && existing.relayToken !== updated.relayToken)
+
     const renamedFrom = existing.name !== updated.name ? existing.name : undefined
-    const sync = await syncConfigsForProvider(updated, {
-      renamedFrom,
-      baseUrl: getTrustedBaseUrl(request),
-    })
+    const sync = yamlChanged
+      ? await syncConfigsForProvider(updated, { renamedFrom, baseUrl })
+      : { affected: 0, failures: [] }
+
+    const [lookups, cache, usage] = await Promise.all([
+      loadFetchProxyLookupMaps([updated]),
+      updated.type === 'http' && updated.proxyMode === 'relay'
+        ? getRuleProviderCacheSummary({ id: updated.id, url: updated.url })
+        : Promise.resolve<RuleProviderCacheSummary | undefined>(undefined),
+      yamlChanged ? Promise.resolve(null) : countProviderUsage(),
+    ])
+    const usageCount = usage ? (usage.get(updated.id) ?? 0) : sync.affected
 
     return NextResponse.json({
-      ...serializeProvider(updated, sync.affected),
+      ...serializeProvider(updated, usageCount, { baseUrl, lookups, cache }),
       affectedConfigs: sync.affected,
       failedConfigs: sync.failures,
     })
@@ -285,7 +577,7 @@ export async function PUT(request: NextRequest) {
 // DELETE /api/rule-providers?id=&force=1 - 删除规则集（被引用时默认拒绝）
 export async function DELETE(request: NextRequest) {
   const auth = await requireAuth(request)
-  if ("response" in auth) return auth.response
+  if ('response' in auth) return auth.response
 
   try {
     const { searchParams } = new URL(request.url)
@@ -319,6 +611,7 @@ export async function DELETE(request: NextRequest) {
         ? await removeProviderReferences(existing, { baseUrl: getTrustedBaseUrl(request) })
         : { affected: 0, failures: [] }
     await prisma.ruleProvider.delete({ where: { id } })
+    await deleteRuleProviderCache(id)
 
     return NextResponse.json({
       success: true,

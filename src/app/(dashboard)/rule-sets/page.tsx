@@ -6,9 +6,15 @@ import {
   Pencil,
   Trash2,
   Copy,
+  Check,
   Server,
   ListFilter,
   Link2,
+  Search,
+  Settings2,
+  RefreshCw,
+  KeyRound,
+  Loader2,
 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
@@ -30,10 +36,21 @@ import { EmptyState, ErrorState, PageLoading } from "@/components/ui/states"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import { copyToClipboard } from "@/lib/utils"
+import {
+  EMPTY_FETCH_PROXY,
+  FetchProxyFields,
+  toFetchProxyPayload,
+  toFetchProxyValue,
+  type FetchProxyValue,
+} from "@/components/subscription/FetchProxyFields"
+import { BatchRuleProviderDialog } from "@/components/rule-sets/BatchRuleProviderDialog"
 import type { HostedRuleSetRecord, RuleProviderRecord, RuleSnippetRecord } from "@/lib/types"
 
 const SELECT_CLASS =
   "flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+
+const FILTER_SELECT_CLASS =
+  "flex h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
 
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
@@ -46,6 +63,55 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   }
 }
 
+function formatBytes(size: number | null | undefined): string {
+  if (typeof size !== "number" || !Number.isFinite(size) || size < 0) return ""
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function formatRelativeTime(iso: string | null | undefined): string {
+  if (!iso) return ""
+  const ts = new Date(iso).getTime()
+  if (!Number.isFinite(ts)) return ""
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (diffSec < 60) return "刚刚"
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
+  return `${Math.floor(diffSec / 86400)} 天前`
+}
+
+function getProxyBadgeLabel(record: RuleProviderRecord): string | null {
+  const fp = record.fetchProxy
+  if (!fp || fp.mode === "direct") return null
+  if (fp.mode === "channel") {
+    return `代理: ${fp.channelName || "网关通道"}`
+  }
+  if (fp.mode === "node") {
+    return `代理: ${fp.nodeName || "节点"}`
+  }
+  if (fp.mode === "manual") {
+    return `代理: ${fp.host}:${fp.port}`
+  }
+  return null
+}
+
+function getCacheStatusText(record: RuleProviderRecord): { text: string; stale: boolean } {
+  const cache = record.cache
+  if (!cache || !cache.cached) {
+    return { text: "未缓存（首次请求或点击刷新时拉取）", stale: true }
+  }
+  if (!cache.urlMatches) {
+    return { text: "缓存与当前源地址不一致，建议刷新", stale: true }
+  }
+  const parts = ["已缓存"]
+  const sizeText = formatBytes(cache.size)
+  if (sizeText) parts.push(sizeText)
+  const timeText = formatRelativeTime(cache.fetchedAt)
+  if (timeText) parts.push(timeText)
+  return { text: parts.join(" · "), stale: false }
+}
+
 interface ProviderForm {
   name: string
   type: string
@@ -54,6 +120,9 @@ interface ProviderForm {
   url: string
   path: string
   interval: string
+  proxyMode: "direct" | "relay"
+  fetchProxy: FetchProxyValue
+  relayUrl: string
 }
 
 const EMPTY_PROVIDER_FORM: ProviderForm = {
@@ -64,6 +133,9 @@ const EMPTY_PROVIDER_FORM: ProviderForm = {
   url: "",
   path: "",
   interval: "86400",
+  proxyMode: "direct",
+  fetchProxy: { ...EMPTY_FETCH_PROXY },
+  relayUrl: "",
 }
 
 interface HostedForm {
@@ -102,11 +174,23 @@ export default function RuleSetsPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
 
+  // 筛选与批量选择状态
+  const [searchQuery, setSearchQuery] = useState("")
+  const [modeFilter, setModeFilter] = useState<"all" | "relay" | "direct" | "file">("all")
+  const [usageFilter, setUsageFilter] = useState<"all" | "used" | "unused">("all")
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false)
+  const [refreshingIds, setRefreshingIds] = useState<Set<string>>(new Set())
+  const [batchRefreshing, setBatchRefreshing] = useState(false)
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const [copiedRelayId, setCopiedRelayId] = useState<string | null>(null)
+
   const [providerDialog, setProviderDialog] = useState<{ open: boolean; editingId: string | null }>(
     { open: false, editingId: null }
   )
   const [providerForm, setProviderForm] = useState<ProviderForm>(EMPTY_PROVIDER_FORM)
   const [savingProvider, setSavingProvider] = useState(false)
+  const [rotatingToken, setRotatingToken] = useState(false)
 
   const [hostedDialog, setHostedDialog] = useState<{ open: boolean; editingId: string | null }>(
     { open: false, editingId: null }
@@ -167,10 +251,91 @@ export default function RuleSetsPage() {
     [providers]
   )
 
+  const relayStats = useMemo(() => {
+    let relayCount = 0
+    let cachedCount = 0
+    for (const p of providers) {
+      if (p.type === "http" && p.proxyMode === "relay") {
+        relayCount += 1
+        if (p.cache?.cached && p.cache.urlMatches) cachedCount += 1
+      }
+    }
+    return { relayCount, cachedCount }
+  }, [providers])
+
+  const filteredProviders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return providers.filter((record) => {
+      if (modeFilter === "file" && record.type !== "file") return false
+      if (modeFilter === "relay" && !(record.type === "http" && record.proxyMode === "relay")) {
+        return false
+      }
+      if (modeFilter === "direct" && !(record.type === "http" && record.proxyMode !== "relay")) {
+        return false
+      }
+      const usage = record.usageCount ?? 0
+      if (usageFilter === "used" && usage === 0) return false
+      if (usageFilter === "unused" && usage > 0) return false
+      if (q) {
+        const hay = `${record.name}\n${record.url}\n${record.path}\n${record.presetTag ?? ""}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [providers, searchQuery, modeFilter, usageFilter])
+
+  // 筛选或数据刷新后自动剔除已不可见的选中 ID，防止误操作隐藏项
+  useEffect(() => {
+    const visibleIds = new Set(filteredProviders.map((item) => item.id))
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev
+      const next = new Set<string>()
+      prev.forEach((id) => {
+        if (visibleIds.has(id)) next.add(id)
+      })
+      return next.size === prev.size ? prev : next
+    })
+  }, [filteredProviders])
+
+  const selectedRecords = useMemo(
+    () => filteredProviders.filter((record) => selectedIds.has(record.id)),
+    [filteredProviders, selectedIds]
+  )
+
+  const allFilteredSelected =
+    filteredProviders.length > 0 && selectedIds.size === filteredProviders.length
+  const someFilteredSelected =
+    selectedIds.size > 0 && selectedIds.size < filteredProviders.length
+
+  const toggleSelectAllFiltered = (checked: boolean) => {
+    if (checked) {
+      setSelectedIds(new Set(filteredProviders.map((record) => record.id)))
+    } else {
+      setSelectedIds(new Set())
+    }
+  }
+
+  const toggleSelectOne = (id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const editingProviderRecord = useMemo(
+    () =>
+      providerDialog.editingId
+        ? providers.find((item) => item.id === providerDialog.editingId) ?? null
+        : null,
+    [providers, providerDialog.editingId]
+  )
+
   // ---------------- 规则集 ----------------
 
   const openCreateProvider = () => {
-    setProviderForm(EMPTY_PROVIDER_FORM)
+    setProviderForm({ ...EMPTY_PROVIDER_FORM, fetchProxy: { ...EMPTY_FETCH_PROXY } })
     setProviderDialog({ open: true, editingId: null })
   }
 
@@ -183,6 +348,9 @@ export default function RuleSetsPage() {
       url: record.url,
       path: record.path,
       interval: String(record.interval),
+      proxyMode: record.type === "http" && record.proxyMode === "relay" ? "relay" : "direct",
+      fetchProxy: toFetchProxyValue(record.fetchProxy),
+      relayUrl: record.relayUrl ?? "",
     })
     setProviderDialog({ open: true, editingId: record.id })
   }
@@ -205,7 +373,15 @@ export default function RuleSetsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(isEdit ? { id: providerDialog.editingId } : {}),
-          ...providerForm,
+          name: providerForm.name,
+          type: providerForm.type,
+          behavior: providerForm.behavior,
+          format: providerForm.format,
+          url: providerForm.url,
+          path: providerForm.path,
+          interval: providerForm.interval,
+          proxyMode: providerForm.type === "http" ? providerForm.proxyMode : "direct",
+          fetchProxy: toFetchProxyPayload(providerForm.fetchProxy),
         }),
       })
       if (!res.ok) {
@@ -245,6 +421,208 @@ export default function RuleSetsPage() {
     } finally {
       setSavingProvider(false)
     }
+  }
+
+  const rotateProviderToken = async () => {
+    if (!providerDialog.editingId || rotatingToken) return
+    const confirmed = await showConfirm({
+      title: "重置中转令牌",
+      description: "旧的中转链接将立即失效，引用该规则集的配置会自动重生成。确定继续？",
+      confirmText: "重置令牌",
+      variant: "destructive",
+    })
+    if (!confirmed) return
+
+    setRotatingToken(true)
+    try {
+      const res = await fetch("/api/rule-providers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: providerDialog.editingId, rotateToken: true }),
+      })
+      if (!res.ok) {
+        showToast({
+          title: "重置失败",
+          description: await readErrorMessage(res, `请求失败 (${res.status})`),
+          variant: "destructive",
+        })
+        return
+      }
+      const data = (await res.json()) as RuleProviderRecord & { affectedConfigs?: number }
+      setProviderForm((prev) => ({ ...prev, relayUrl: data.relayUrl ?? "" }))
+      showToast({
+        title: "中转令牌已重置",
+        description: data.affectedConfigs
+          ? `已同步重生成 ${data.affectedConfigs} 份配置`
+          : "新链接已生效",
+        variant: "success",
+      })
+      setReloadTick((t) => t + 1)
+    } catch (error) {
+      console.error("重置中转令牌失败:", error)
+      showToast({ title: "重置失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setRotatingToken(false)
+    }
+  }
+
+  const refreshSingleProvider = async (record: RuleProviderRecord) => {
+    if (refreshingIds.has(record.id)) return
+    setRefreshingIds((prev) => new Set(prev).add(record.id))
+    try {
+      const res = await fetch("/api/rule-providers/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [record.id] }),
+      })
+      if (!res.ok) {
+        showToast({
+          title: "刷新缓存失败",
+          description: await readErrorMessage(res, `请求失败 (${res.status})`),
+          variant: "destructive",
+        })
+        return
+      }
+      const data = (await res.json()) as {
+        results: Array<{ ok: boolean; error?: string; size?: number }>
+      }
+      const item = data.results[0]
+      if (item?.ok) {
+        showToast({
+          title: "缓存已更新",
+          description: `「${record.name}」${item.size ? ` · ${formatBytes(item.size)}` : ""}`,
+          variant: "success",
+        })
+      } else {
+        showToast({
+          title: "刷新失败",
+          description: item?.error ?? "未能拉取远程规则集",
+          variant: "destructive",
+        })
+      }
+      setReloadTick((t) => t + 1)
+    } catch (error) {
+      console.error("刷新规则集缓存失败:", error)
+      showToast({ title: "刷新失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setRefreshingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(record.id)
+        return next
+      })
+    }
+  }
+
+  const handleBatchRefresh = async () => {
+    if (selectedRecords.length === 0 || batchRefreshing) return
+    setBatchRefreshing(true)
+    try {
+      const res = await fetch("/api/rule-providers/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selectedRecords.map((r) => r.id) }),
+      })
+      if (!res.ok) {
+        showToast({
+          title: "批量刷新失败",
+          description: await readErrorMessage(res, `请求失败 (${res.status})`),
+          variant: "destructive",
+        })
+        return
+      }
+      const data = (await res.json()) as {
+        refreshed: number
+        failed: number
+        skipped: number
+      }
+      showToast({
+        title: "批量刷新完成",
+        description: `成功 ${data.refreshed} · 失败 ${data.failed}${data.skipped > 0 ? ` · 跳过非中转 ${data.skipped}` : ""}`,
+        variant: data.failed > 0 && data.refreshed === 0 ? "destructive" : "success",
+      })
+      setReloadTick((t) => t + 1)
+    } catch (error) {
+      console.error("批量刷新规则集缓存失败:", error)
+      showToast({ title: "批量刷新失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setBatchRefreshing(false)
+    }
+  }
+
+  const handleBatchDelete = async () => {
+    if (selectedRecords.length === 0 || batchDeleting) return
+    const ids = selectedRecords.map((r) => r.id)
+    const confirmed = await showConfirm({
+      title: "批量删除规则集",
+      description: `确定删除选中的 ${ids.length} 条规则集吗？`,
+      confirmText: "删除",
+      variant: "destructive",
+    })
+    if (!confirmed) return
+
+    setBatchDeleting(true)
+    try {
+      let res = await fetch("/api/rule-providers/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", ids }),
+      })
+      if (res.status === 409) {
+        const data = (await res.json()) as { configs?: Array<{ name: string }> }
+        const names = (data.configs ?? []).map((c) => c.name).join("、")
+        const force = await showConfirm({
+          title: "部分规则集仍被引用",
+          description: `以下配置引用了选中项：${names}。继续删除将同时移除相关 RULE-SET 规则。`,
+          confirmText: "仍然删除",
+          variant: "destructive",
+        })
+        if (!force) return
+        res = await fetch("/api/rule-providers/batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "delete", ids, force: true }),
+        })
+      }
+      if (!res.ok) {
+        showToast({
+          title: "批量删除失败",
+          description: await readErrorMessage(res, `请求失败 (${res.status})`),
+          variant: "destructive",
+        })
+        return
+      }
+      const data = (await res.json()) as {
+        deletedCount: number
+        affectedConfigs: number
+        failedConfigs: string[]
+      }
+      setSelectedIds(new Set())
+      showToast({
+        title: "批量删除成功",
+        description: `已删除 ${data.deletedCount} 条规则集${data.affectedConfigs > 0 ? `，同步更新 ${data.affectedConfigs} 份配置` : ""}`,
+        variant: data.failedConfigs?.length ? "destructive" : "success",
+      })
+      setReloadTick((t) => t + 1)
+    } catch (error) {
+      console.error("批量删除规则集失败:", error)
+      showToast({ title: "批量删除失败", description: "网络错误，请稍后重试", variant: "destructive" })
+    } finally {
+      setBatchDeleting(false)
+    }
+  }
+
+  const copyRelayUrl = async (url: string | undefined, id: string) => {
+    if (!url) return
+    const ok = await copyToClipboard(url)
+    if (!ok) {
+      showToast({ title: "复制失败", description: "请手动复制链接", variant: "destructive" })
+      return
+    }
+    setCopiedRelayId(id)
+    showToast({ title: "已复制中转链接", variant: "success" })
+    setTimeout(() => {
+      setCopiedRelayId((curr) => (curr === id ? null : curr))
+    }, 2000)
   }
 
   const deleteProvider = async (record: RuleProviderRecord) => {
@@ -534,61 +912,251 @@ export default function RuleSetsPage() {
 
         <TabsContent value="providers">
           <Card>
-            <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
+            <CardHeader className="flex-row flex-wrap items-center gap-2 space-y-0 border-b pb-3">
               <CardTitle className="text-[13px]">规则集定义</CardTitle>
               <Badge variant="mono">{providers.length}</Badge>
+              {relayStats.relayCount > 0 && (
+                <span className="text-[11px] text-muted-foreground">
+                  已开启中转 {relayStats.relayCount} · 已缓存 {relayStats.cachedCount}
+                </span>
+              )}
               <Button size="sm" className="ml-auto" onClick={openCreateProvider}>
                 <Plus className="h-3.5 w-3.5" />
                 新建规则集
               </Button>
             </CardHeader>
-            <CardContent className="pt-3">
+            <CardContent className="space-y-2.5 pt-3">
+              {/* 筛选与全选栏 */}
+              {providers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex h-8 items-center gap-2 pl-1">
+                    <Checkbox
+                      aria-label="全选当前筛选结果"
+                      checked={
+                        allFilteredSelected
+                          ? true
+                          : someFilteredSelected
+                            ? "indeterminate"
+                            : false
+                      }
+                      onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
+                    />
+                  </div>
+                  <div className="relative min-w-[180px] flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      className="h-8 pl-8 text-xs"
+                      placeholder="搜索名称或 URL（如 jsdelivr / mrs）"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                  </div>
+                  <select
+                    aria-label="按模式筛选"
+                    className={FILTER_SELECT_CLASS}
+                    value={modeFilter}
+                    onChange={(e) =>
+                      setModeFilter(e.target.value as "all" | "relay" | "direct" | "file")
+                    }
+                  >
+                    <option value="all">模式：全部</option>
+                    <option value="relay">模式：本地中转</option>
+                    <option value="direct">模式：直连远程</option>
+                    <option value="file">模式：本地文件</option>
+                  </select>
+                  <select
+                    aria-label="按引用状态筛选"
+                    className={FILTER_SELECT_CLASS}
+                    value={usageFilter}
+                    onChange={(e) => setUsageFilter(e.target.value as "all" | "used" | "unused")}
+                  >
+                    <option value="all">引用：全部</option>
+                    <option value="used">引用：已被引用</option>
+                    <option value="unused">引用：未被引用</option>
+                  </select>
+                </div>
+              )}
+
+              {/* 批量操作栏（仅选中时出现） */}
+              {selectedIds.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/25 bg-primary/5 px-3 py-2">
+                  <span className="text-[12px] font-medium text-foreground">
+                    已选 {selectedIds.size} / {filteredProviders.length} 项
+                  </span>
+                  {!allFilteredSelected && (
+                    <button
+                      type="button"
+                      className="text-[11px] text-primary hover:underline"
+                      onClick={() => toggleSelectAllFiltered(true)}
+                    >
+                      全选当前筛选 ({filteredProviders.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    取消选择
+                  </button>
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <Button size="sm" onClick={() => setBatchDialogOpen(true)}>
+                      <Settings2 className="h-3.5 w-3.5" />
+                      批量设置
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={batchRefreshing}
+                      onClick={handleBatchRefresh}
+                    >
+                      {batchRefreshing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      批量刷新缓存
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      disabled={batchDeleting}
+                      onClick={handleBatchDelete}
+                    >
+                      {batchDeleting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      批量删除
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               {providers.length === 0 ? (
-                <EmptyState icon={Server} title="规则集库为空" description="新建规则集，或在配置编辑页打开旧配置时自动收养内联规则集" />
+                <EmptyState
+                  icon={Server}
+                  title="规则集库为空"
+                  description="新建规则集，或在配置编辑页打开旧配置时自动收养内联规则集"
+                />
+              ) : filteredProviders.length === 0 ? (
+                <div className="rounded-md border border-dashed py-8 text-center text-[12px] text-muted-foreground">
+                  没有符合当前筛选条件的规则集
+                </div>
               ) : (
                 <div className="space-y-1.5">
-                  {providers.map((record) => (
-                    <div
-                      key={record.id}
-                      className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[12px] font-medium text-foreground">
-                            {record.name}
-                          </span>
-                          <Badge variant="mono">{record.type}</Badge>
-                          <Badge variant="mono">{record.behavior}</Badge>
-                          {record.format !== "yaml" && (
-                            <Badge variant="warning">{record.format}</Badge>
-                          )}
-                          {record.presetTag && (
-                            <Badge variant="secondary">{record.presetTag}</Badge>
-                          )}
-                          {(record.usageCount ?? 0) > 0 && (
-                            <span className="text-[11px] text-muted-foreground">
-                              {record.usageCount} 份配置引用
+                  {filteredProviders.map((record) => {
+                    const isRelay = record.type === "http" && record.proxyMode === "relay"
+                    const proxyLabel = isRelay ? getProxyBadgeLabel(record) : null
+                    const cacheInfo = isRelay ? getCacheStatusText(record) : null
+                    const isSelected = selectedIds.has(record.id)
+                    const isRefreshing = refreshingIds.has(record.id)
+                    const isCopied = copiedRelayId === record.id
+
+                    return (
+                      <div
+                        key={record.id}
+                        className={`flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 transition-colors ${
+                          isSelected ? "border-primary/40 bg-primary/[0.03]" : ""
+                        }`}
+                      >
+                        <Checkbox
+                          aria-label={`选择规则集 ${record.name}`}
+                          checked={isSelected}
+                          onCheckedChange={(checked) =>
+                            toggleSelectOne(record.id, checked === true)
+                          }
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[12px] font-medium text-foreground">
+                              {record.name}
                             </span>
+                            <Badge variant="mono">{record.type}</Badge>
+                            <Badge variant="mono">{record.behavior}</Badge>
+                            {record.format !== "yaml" && (
+                              <Badge variant="warning">{record.format}</Badge>
+                            )}
+                            {isRelay && <Badge variant="default">本地中转</Badge>}
+                            {proxyLabel && <Badge variant="outline">{proxyLabel}</Badge>}
+                            {record.presetTag && (
+                              <Badge variant="secondary">{record.presetTag}</Badge>
+                            )}
+                            {(record.usageCount ?? 0) > 0 && (
+                              <span className="text-[11px] text-muted-foreground">
+                                {record.usageCount} 份配置引用
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80">
+                            {record.type === "file" ? record.path : record.url}
+                          </p>
+                          {cacheInfo && (
+                            <p
+                              className={`mt-0.5 text-[10px] ${
+                                cacheInfo.stale
+                                  ? "text-[hsl(var(--warning))]"
+                                  : "text-muted-foreground"
+                              }`}
+                            >
+                              {cacheInfo.text}
+                            </p>
                           )}
                         </div>
-                        <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80">
-                          {record.type === "file" ? record.path : record.url}
-                        </p>
+                        <div className="flex items-center gap-0.5">
+                          {isRelay && (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="立即刷新缓存"
+                                title="立即刷新缓存"
+                                disabled={isRefreshing}
+                                onClick={() => refreshSingleProvider(record)}
+                              >
+                                <RefreshCw
+                                  className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                                />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="复制中转链接"
+                                title="复制中转链接"
+                                disabled={!record.relayUrl}
+                                onClick={() => copyRelayUrl(record.relayUrl, record.id)}
+                              >
+                                {isCopied ? (
+                                  <Check className="h-3.5 w-3.5 text-[hsl(var(--success))]" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="编辑"
+                            onClick={() => openEditProvider(record)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="删除"
+                            className="hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => deleteProvider(record)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
                       </div>
-                      <Button variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => openEditProvider(record)}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label="删除"
-                        className="hover:bg-destructive/10 hover:text-destructive"
-                        onClick={() => deleteProvider(record)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </CardContent>
@@ -717,12 +1285,24 @@ export default function RuleSetsPage() {
         </TabsContent>
       </Tabs>
 
+      {/* 批量设置对话框 */}
+      <BatchRuleProviderDialog
+        open={batchDialogOpen}
+        onOpenChange={setBatchDialogOpen}
+        selectedRecords={selectedRecords}
+        onSuccess={() => setReloadTick((t) => t + 1)}
+      />
+
       {/* 规则集编辑对话框 */}
       <Dialog
         open={providerDialog.open}
-        onOpenChange={(open) => !savingProvider && setProviderDialog({ open, editingId: open ? providerDialog.editingId : null })}
+        onOpenChange={(open) =>
+          !savingProvider &&
+          !rotatingToken &&
+          setProviderDialog({ open, editingId: open ? providerDialog.editingId : null })
+        }
       >
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{providerDialog.editingId ? "编辑规则集" : "新建规则集"}</DialogTitle>
           </DialogHeader>
@@ -809,12 +1389,116 @@ export default function RuleSetsPage() {
                 />
               </div>
             </div>
+
+            {providerForm.type === "http" && (
+              <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
+                <div className="space-y-1">
+                  <label className="text-[12px] font-medium" htmlFor="rp-proxy-mode">
+                    下发模式
+                  </label>
+                  <select
+                    id="rp-proxy-mode"
+                    className={SELECT_CLASS}
+                    value={providerForm.proxyMode}
+                    onChange={(e) =>
+                      setProviderForm((f) => ({
+                        ...f,
+                        proxyMode: e.target.value as "direct" | "relay",
+                      }))
+                    }
+                  >
+                    <option value="direct">直连远程（客户端直接拉取源 CDN）</option>
+                    <option value="relay">本地中转（服务端代拉并缓存）</option>
+                  </select>
+                </div>
+
+                {providerForm.proxyMode === "relay" && (
+                  <>
+                    <FetchProxyFields
+                      idPrefix="rp-edit"
+                      value={providerForm.fetchProxy}
+                      onChange={(value) => setProviderForm((f) => ({ ...f, fetchProxy: value }))}
+                      description="仅服务端中转拉取该规则集时生效"
+                      helperText="服务端无法直连源 CDN 时，可选择代理网关通道、节点或手动代理"
+                    />
+
+                    {editingProviderRecord && editingProviderRecord.proxyMode === "relay" && (
+                      <div className="space-y-2 rounded-md border bg-background p-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-muted-foreground">
+                            中转地址
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              readOnly
+                              className="h-8 flex-1 font-mono text-[11px]"
+                              value={providerForm.relayUrl}
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 px-2"
+                              onClick={() =>
+                                copyRelayUrl(providerForm.relayUrl, editingProviderRecord.id)
+                              }
+                            >
+                              {copiedRelayId === editingProviderRecord.id ? (
+                                <Check className="h-3.5 w-3.5" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 px-2"
+                              disabled={rotatingToken}
+                              onClick={rotateProviderToken}
+                            >
+                              <KeyRound className="h-3.5 w-3.5" />
+                              重置
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[11px] text-muted-foreground">
+                            {getCacheStatusText(editingProviderRecord).text}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-[11px]"
+                            disabled={refreshingIds.has(editingProviderRecord.id)}
+                            onClick={() => refreshSingleProvider(editingProviderRecord)}
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${
+                                refreshingIds.has(editingProviderRecord.id) ? "animate-spin" : ""
+                              }`}
+                            />
+                            刷新缓存
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setProviderDialog({ open: false, editingId: null })} disabled={savingProvider}>
+            <Button
+              variant="outline"
+              onClick={() => setProviderDialog({ open: false, editingId: null })}
+              disabled={savingProvider || rotatingToken}
+            >
               取消
             </Button>
-            <Button onClick={saveProvider} disabled={savingProvider}>
+            <Button onClick={saveProvider} disabled={savingProvider || rotatingToken}>
               保存
             </Button>
           </DialogFooter>

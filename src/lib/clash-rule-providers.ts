@@ -17,10 +17,45 @@ export type RuleProviderItem = {
   url: string // type=http 时必填
   path: string
   interval: string // 存字符串方便 UI；序列化时 Number() 转 YAML 数字
+  proxyMode?: 'direct' | 'relay'
+  relayToken?: string | null
+  relayUrl?: string
   extra?: Record<string, unknown> // 仅存在未知透传字段时附加（proxy/size-limit 等）
 }
 
-/** 规则集库记录 → 编辑器条目（保留未知透传键） */
+/** 构造规则集本地中转 URL */
+export function buildRuleProviderRelayUrl(baseUrl: string, token: string): string {
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, '')
+  const trimmedToken = token.trim()
+  return normalizedBase
+    ? `${normalizedBase}/api/rule-provider/${trimmedToken}`
+    : `/api/rule-provider/${trimmedToken}`
+}
+
+/** 校验是否为合法的 http / https URL */
+export function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/** 以字面字符串替换规则集 URL（避免正则转义问题） */
+export function applyRuleProviderUrlReplace(
+  url: string,
+  search: string,
+  replace: string
+): { changed: boolean; url: string } {
+  if (!search || !url.includes(search)) {
+    return { changed: false, url }
+  }
+  const nextUrl = url.split(search).join(replace)
+  return { changed: nextUrl !== url, url: nextUrl }
+}
+
+/** 规则集库记录 → 编辑器条目（保留未知透传键与中转元信息） */
 export function ruleProviderRecordToItem(record: {
   id: string
   name: string
@@ -30,6 +65,9 @@ export function ruleProviderRecordToItem(record: {
   url: string
   path: string
   interval: number
+  proxyMode?: string
+  relayToken?: string | null
+  relayUrl?: string
   extra?: Record<string, unknown>
 }): RuleProviderItem {
   const item: RuleProviderItem = {
@@ -41,6 +79,15 @@ export function ruleProviderRecordToItem(record: {
     url: record.url,
     path: record.path,
     interval: String(record.interval),
+  }
+  if (record.proxyMode === 'relay' || record.proxyMode === 'direct') {
+    item.proxyMode = record.proxyMode
+  }
+  if (record.relayToken !== undefined) {
+    item.relayToken = record.relayToken
+  }
+  if (record.relayUrl) {
+    item.relayUrl = record.relayUrl
   }
   if (record.extra && Object.keys(record.extra).length > 0) {
     item.extra = record.extra
@@ -109,8 +156,20 @@ export function parseRuleProviders(content: string): RuleProviderItem[] {
   return parseRuleProvidersMap(providers)
 }
 
+export interface SerializeRuleProvidersOptions {
+  /** 仅在产出最终 Clash YAML 时传入，用于把 relay 模式规则集的 url 改写为中转链接 */
+  baseUrl?: string
+  /** 若为 true，即使未传 baseUrl 也尝试按 relayUrl / relayToken 解析中转地址 */
+  resolveRelay?: boolean
+}
+
 // 结构化 provider 列表序列化回对象（丢弃空 name 项，保留未知透传字段）
-export function serializeRuleProviders(items: RuleProviderItem[]): Record<string, object> {
+export function serializeRuleProviders(
+  items: RuleProviderItem[],
+  options?: SerializeRuleProvidersOptions
+): Record<string, object> {
+  const shouldResolveRelay =
+    options !== undefined && (options.baseUrl !== undefined || options.resolveRelay === true)
   const result: Record<string, object> = {}
   for (const item of items) {
     const name = typeof item.name === 'string' ? item.name.trim() : ''
@@ -135,8 +194,18 @@ export function serializeRuleProviders(items: RuleProviderItem[]): Record<string
     }
 
     // type=file 或 url 为空时不输出 url 键
-    if (item.type !== 'file' && item.url !== '') {
-      entry.url = item.url
+    if (item.type !== 'file') {
+      let outputUrl = item.url
+      if (shouldResolveRelay && item.type === 'http' && item.proxyMode === 'relay') {
+        if (item.relayUrl && item.relayUrl.trim()) {
+          outputUrl = item.relayUrl.trim()
+        } else if (item.relayToken && item.relayToken.trim()) {
+          outputUrl = buildRuleProviderRelayUrl(options?.baseUrl ?? '', item.relayToken)
+        }
+      }
+      if (outputUrl !== '') {
+        entry.url = outputUrl
+      }
     }
     // path 为空时不输出 path: ''
     if (item.path !== '') {

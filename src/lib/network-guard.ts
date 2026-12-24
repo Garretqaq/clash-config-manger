@@ -381,6 +381,17 @@ export interface SafeFetchResponse {
   headers: Record<string, string>
 }
 
+export interface SafeFetchBufferResponse {
+  status: number
+  buffer: Buffer
+  headers: Record<string, string>
+}
+
+export interface SafeFetchBufferOptions extends SafeFetchOptions {
+  /** 允许 304 Not Modified 直接返回（不抛 UpstreamHttpError），用于条件请求缓存续期 */
+  acceptNotModified?: boolean
+}
+
 // 非 2xx 时最多保留多少字节的上游响应体用于诊断
 const ERROR_BODY_PREVIEW_BYTES = 512
 
@@ -466,13 +477,13 @@ function toHeaderRecord(headers: Record<string, unknown>): Record<string, string
 }
 
 /**
- * 读取响应体：enforce 模式超出上限直接报错，preview 模式只保留开头若干字节
+ * 读取响应体字节流：enforce 模式超出上限直接报错，preview 模式只保留开头若干字节
  */
-async function readStreamText(
+async function readStreamBuffer(
   stream: NodeJS.ReadableStream,
   limit: number,
   mode: 'enforce' | 'preview'
-): Promise<string> {
+): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
   try {
@@ -492,19 +503,19 @@ async function readStreamText(
   } finally {
     ;(stream as { destroy?: () => void }).destroy?.()
   }
-  return Buffer.concat(chunks, total).toString('utf8')
+  return Buffer.concat(chunks, total)
 }
 
 /**
- * 安全拉取文本资源及响应头：
+ * 安全拉取二进制资源及响应头（供 .mrs 等二进制规则集使用）：
  * - 强制校验 http:/https: 与私网 IP（maxRedirects: 0 逐跳校验 Location）
  * - 超时中断与流式按字节计数防 OOM
- * - 支持按调用方指定的 http / socks5 代理拉取（绕开上游按来源 ASN 的封禁）
+ * - 支持按调用方指定的 http / socks5 代理拉取
  */
-export async function safeFetchResponse(
+export async function safeFetchBuffer(
   url: string,
-  options: SafeFetchOptions = {}
-): Promise<SafeFetchResponse> {
+  options: SafeFetchBufferOptions = {}
+): Promise<SafeFetchBufferResponse> {
   const timeoutMs =
     typeof options.timeoutMs === 'number' && options.timeoutMs > 0
       ? options.timeoutMs
@@ -568,13 +579,22 @@ export async function safeFetchResponse(
         continue
       }
 
+      if (response.status === 304 && options.acceptNotModified) {
+        ;(stream as { destroy?: () => void }).destroy?.()
+        return { status: 304, buffer: Buffer.alloc(0), headers }
+      }
+
       if (response.status < 200 || response.status >= 300) {
-        const preview = await readStreamText(
+        const previewBuf = await readStreamBuffer(
           stream,
           ERROR_BODY_PREVIEW_BYTES,
           'preview'
-        ).catch(() => '')
-        throw new UpstreamHttpError(response.status, headers, sanitizePreview(preview))
+        ).catch(() => Buffer.alloc(0))
+        throw new UpstreamHttpError(
+          response.status,
+          headers,
+          sanitizePreview(previewBuf.toString('utf8'))
+        )
       }
 
       const declaredLength = Number(headers['content-length'])
@@ -583,8 +603,8 @@ export async function safeFetchResponse(
         throw new Error(`响应体积超过限制 (${maxBytes} 字节)`)
       }
 
-      const text = await readStreamText(stream, maxBytes, 'enforce')
-      return { text, headers }
+      const buffer = await readStreamBuffer(stream, maxBytes, 'enforce')
+      return { status: response.status, buffer, headers }
     }
   } catch (error) {
     if (controller.signal.aborted) {
@@ -606,6 +626,18 @@ export async function safeFetchResponse(
   } finally {
     clearTimeout(timeoutId)
   }
+}
+
+/**
+ * 安全拉取文本资源及响应头：
+ * - 复用 safeFetchBuffer 的 SSRF 防护、逐跳重定向校验、超时控制与代理支持
+ */
+export async function safeFetchResponse(
+  url: string,
+  options: SafeFetchOptions = {}
+): Promise<SafeFetchResponse> {
+  const { buffer, headers } = await safeFetchBuffer(url, options)
+  return { text: buffer.toString('utf8'), headers }
 }
 
 /**

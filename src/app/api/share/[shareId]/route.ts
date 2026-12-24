@@ -207,10 +207,11 @@ export async function GET(
         })
       }
 
+      const baseUrl = getTrustedBaseUrl(request)
       // 按最新节点数据、代理集与规则集库定义重新生成（配置保存后与模板分叉，content 作骨架）
       const { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames } =
         await resolveProxies(nodeMapping, {
-          baseUrl: getTrustedBaseUrl(request),
+          baseUrl,
           existingContent: config.content,
         })
       if (duplicateProxyNames.length > 0) {
@@ -240,7 +241,9 @@ export async function GET(
           proxyProviders,
           removeUnusedGroups: true,
           ruleProviders:
-            providers.length > 0 ? serializeRuleProviders(providers) : undefined,
+            providers.length > 0
+              ? serializeRuleProviders(providers, { baseUrl })
+              : undefined,
         })
       } catch (genError) {
         console.error('Failed to regenerate dynamic share config:', genError)

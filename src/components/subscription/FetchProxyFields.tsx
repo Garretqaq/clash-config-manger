@@ -124,14 +124,22 @@ interface FetchProxyFieldsProps {
   value: FetchProxyValue
   onChange: (value: FetchProxyValue) => void
   idPrefix: string
+  description?: string
+  helperText?: string
 }
 
 /**
- * 订阅级拉取代理表单：直连（默认）或使用节点管理里的 http / socks5 节点
+ * 拉取代理表单：直连（默认）、节点管理 http/socks5 节点、代理网关通道或手动代理
  * @author sgz
  * @since 2026-12-03
  */
-export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFieldsProps) {
+export function FetchProxyFields({
+  value,
+  onChange,
+  idPrefix,
+  description = "仅服务端拉取该订阅时生效",
+  helperText = "机场按来源 ASN 封禁机房 IP 时，用节点或代理网关通道换个出口；固定代理可手填地址",
+}: FetchProxyFieldsProps) {
   const [nodes, setNodes] = useState<ProxyNodeOption[]>([])
   const [channels, setChannels] = useState<ProxyChannelOption[]>([])
   const [loading, setLoading] = useState(true)
@@ -185,7 +193,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
     <div className="space-y-2 rounded-md border bg-muted/20 p-3">
       <div className="flex items-center justify-between gap-2">
         <Label className="text-[12px]">拉取代理</Label>
-        <span className="text-[11px] text-muted-foreground">仅服务端拉取该订阅时生效</span>
+        <span className="text-[11px] text-muted-foreground">{description}</span>
       </div>
 
       <Select
@@ -388,9 +396,7 @@ export function FetchProxyFields({ value, onChange, idPrefix }: FetchProxyFields
         </div>
       )}
 
-      <p className="text-[11px] text-muted-foreground">
-        机场按来源 ASN 封禁机房 IP 时，用节点或代理网关通道换个出口；固定代理可手填地址
-      </p>
+      <p className="text-[11px] text-muted-foreground">{helperText}</p>
     </div>
   )
 }

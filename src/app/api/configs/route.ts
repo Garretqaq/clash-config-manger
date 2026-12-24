@@ -91,9 +91,12 @@ async function resolveProviderIds(raw: unknown): Promise<ProviderResolution> {
 /**
  * 把「有序库条目」转成生成器需要的 rule-providers 映射
  */
-function toProvidersMap(items: RuleProviderItem[] | undefined): Record<string, object> | undefined {
+function toProvidersMap(
+  items: RuleProviderItem[] | undefined,
+  baseUrl?: string
+): Record<string, object> | undefined {
   if (!items) return undefined
-  return serializeRuleProviders(items)
+  return serializeRuleProviders(items, baseUrl ? { baseUrl } : undefined)
 }
 
 // GET /api/configs - 获取所有配置或单个配置
@@ -244,6 +247,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '模板不存在' }, { status: 404 })
     }
 
+    const baseUrl = getTrustedBaseUrl(request)
+
     // 规则集引用优先；旧客户端显式提交内联定义时收养进库；都未提供时收养模板中的内联定义
     let nextProviderIds: string[] = []
     let providersMap: Record<string, object> | undefined = undefined
@@ -254,7 +259,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: resolved.error }, { status: 400 })
       }
       nextProviderIds = resolved.ids
-      providersMap = toProvidersMap(resolved.items)
+      providersMap = toProvidersMap(resolved.items, baseUrl)
     } else if (ruleProviders !== undefined) {
       if (!isPlainObject(ruleProviders)) {
         return NextResponse.json({ error: 'ruleProviders 必须是对象' }, { status: 400 })
@@ -263,19 +268,21 @@ export async function POST(request: NextRequest) {
         parseRuleProvidersMap(ruleProviders as Record<string, unknown>)
       )
       nextProviderIds = adopted.ids
-      providersMap = serializeRuleProviders(adopted.providers)
+      providersMap = serializeRuleProviders(adopted.providers, { baseUrl })
     } else {
       const adopted = await adoptInlineRuleProviders(template.content)
       nextProviderIds = adopted.ids
       providersMap =
-        adopted.providers.length > 0 ? serializeRuleProviders(adopted.providers) : undefined
+        adopted.providers.length > 0
+          ? serializeRuleProviders(adopted.providers, { baseUrl })
+          : undefined
     }
 
     const buildResult = await buildConfigContent({
       skeletonContent: template.content,
       nodeMapping: validNodeMapping,
       groupMeta,
-      baseUrl: getTrustedBaseUrl(request),
+      baseUrl,
       rules,
       ruleProviders: providersMap,
       dns,
@@ -376,6 +383,8 @@ export async function PUT(request: NextRequest) {
       nextTemplateId = template.id
     }
 
+    const baseUrl = getTrustedBaseUrl(request)
+
     // 规则集引用：显式提交的引用 > 旧客户端提交的内联定义 > 沿用已保存的引用 > 收养骨架中的内联定义
     let nextProviderIds = parseProviderIds(existingConfig.ruleProviderIds)
     let providersMap: Record<string, object> | undefined = undefined
@@ -386,7 +395,7 @@ export async function PUT(request: NextRequest) {
         return NextResponse.json({ error: resolved.error }, { status: 400 })
       }
       nextProviderIds = resolved.ids
-      providersMap = toProvidersMap(resolved.items)
+      providersMap = toProvidersMap(resolved.items, baseUrl)
     } else if (ruleProviders !== undefined) {
       if (!isPlainObject(ruleProviders)) {
         return NextResponse.json({ error: 'ruleProviders 必须是对象' }, { status: 400 })
@@ -395,31 +404,35 @@ export async function PUT(request: NextRequest) {
         parseRuleProvidersMap(ruleProviders as Record<string, unknown>)
       )
       nextProviderIds = adopted.ids
-      providersMap = serializeRuleProviders(adopted.providers)
+      providersMap = serializeRuleProviders(adopted.providers, { baseUrl })
     } else if (nextProviderIds.length > 0) {
       const rows = await resolveRuleProviders(nextProviderIds)
       if (rows.length > 0) {
         nextProviderIds = rows.map((row) => row.id)
-        providersMap = serializeRuleProviders(rows.map(toRuleProviderItem))
+        providersMap = serializeRuleProviders(rows.map(toRuleProviderItem), { baseUrl })
       } else {
         // 引用的规则集已全部删除：回退为收养 content 中的内联定义
         const adopted = await adoptInlineRuleProviders(skeletonContent)
         nextProviderIds = adopted.ids
         providersMap =
-          adopted.providers.length > 0 ? serializeRuleProviders(adopted.providers) : undefined
+          adopted.providers.length > 0
+            ? serializeRuleProviders(adopted.providers, { baseUrl })
+            : undefined
       }
     } else {
       const adopted = await adoptInlineRuleProviders(skeletonContent)
       nextProviderIds = adopted.ids
       providersMap =
-        adopted.providers.length > 0 ? serializeRuleProviders(adopted.providers) : undefined
+        adopted.providers.length > 0
+          ? serializeRuleProviders(adopted.providers, { baseUrl })
+          : undefined
     }
 
     const buildResult = await buildConfigContent({
       skeletonContent,
       nodeMapping: validNodeMapping,
       groupMeta,
-      baseUrl: getTrustedBaseUrl(request),
+      baseUrl,
       rules,
       ruleProviders: providersMap,
       dns,

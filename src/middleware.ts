@@ -20,6 +20,7 @@ const STATIC_PREFIXES = ["/_next/"];
 const PUBLIC_SHARE_PAGE_REGEX = /^\/share\/[^/]+$/;
 const PUBLIC_SHARE_API_REGEX = /^\/api\/share\/[^/]+$/;
 const PUBLIC_RULESET_API_REGEX = /^\/api\/ruleset\/[^/]+\/[^/]+$/;
+const PUBLIC_RULE_PROVIDER_API_REGEX = /^\/api\/rule-provider\/[^/]+$/;
 const PUBLIC_PROXY_PROVIDER_API_REGEX = /^\/api\/proxy-provider\/[^/]+$/;
 const JWT_SEGMENT_REGEX = /^[A-Za-z0-9_-]+$/;
 
@@ -75,6 +76,11 @@ function isPublicRequest(request: NextRequest, pathname: string): boolean {
 
   // 托管规则集公开下发：凭 URL 中的 token 访问，供客户端 rule-providers 拉取
   if (request.method === "GET" && PUBLIC_RULESET_API_REGEX.test(pathname)) {
+    return true;
+  }
+
+  // 规则集本地中转公开下发：凭 URL 中的 token 访问，供客户端 rule-providers 拉取
+  if (request.method === "GET" && PUBLIC_RULE_PROVIDER_API_REGEX.test(pathname)) {
     return true;
   }
 

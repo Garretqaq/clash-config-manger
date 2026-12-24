@@ -105,6 +105,9 @@ function SortableProviderRow({
           {item.format && item.format !== "yaml" && (
             <Badge variant="warning">{item.format}</Badge>
           )}
+          {item.type === "http" && item.proxyMode === "relay" && (
+            <Badge variant="default">本地中转</Badge>
+          )}
           {!item.id && (
             <Badge variant="secondary" title="保存配置时将自动收录至规则集库">
               待收录
@@ -372,6 +375,9 @@ export function RuleProvidersEditor({
                         <Badge variant="mono">{record.type}</Badge>
                         <Badge variant="mono">{record.behavior}</Badge>
                         {record.format !== "yaml" && <Badge variant="warning">{record.format}</Badge>}
+                        {record.type === "http" && record.proxyMode === "relay" && (
+                          <Badge variant="default">本地中转</Badge>
+                        )}
                         {record.presetTag && <Badge variant="secondary">{record.presetTag}</Badge>}
                       </div>
                       <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/80">

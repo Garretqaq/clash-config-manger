@@ -1,8 +1,12 @@
 import assert from 'node:assert'
 import yaml from 'js-yaml'
 import {
+  applyRuleProviderUrlReplace,
+  buildRuleProviderRelayUrl,
+  isValidHttpUrl,
   parseRuleProviders,
   parseRuleProvidersYaml,
+  ruleProviderRecordToItem,
   serializeRuleProviders,
   serializeRuleProvidersYaml,
   validateRuleProviders,
@@ -346,6 +350,123 @@ assert.deepStrictEqual(libItems, {
   assert.strictEqual(parseRuleProvidersYaml('reject: [').ok, false)
   assert.strictEqual(parseRuleProvidersYaml('- reject').ok, false)
   assert.strictEqual(parseRuleProvidersYaml('reject: "not-an-object"').ok, false)
+}
+
+// ---------- 本地中转 URL 序列化与辅助函数 ----------
+{
+  assert.strictEqual(
+    buildRuleProviderRelayUrl('https://panel.example.com/', 'tok_abc'),
+    'https://panel.example.com/api/rule-provider/tok_abc'
+  )
+  assert.strictEqual(
+    buildRuleProviderRelayUrl('', 'tok_abc'),
+    '/api/rule-provider/tok_abc'
+  )
+
+  assert.strictEqual(isValidHttpUrl('https://cdn.example.com/a.txt'), true)
+  assert.strictEqual(isValidHttpUrl('http://127.0.0.1:8080/a.txt'), true)
+  assert.strictEqual(isValidHttpUrl('ftp://example.com/a.txt'), false)
+  assert.strictEqual(isValidHttpUrl('not a url'), false)
+
+  // 字面字符串替换（含正则特殊字符如 . ? + 也不误匹配）
+  assert.deepStrictEqual(
+    applyRuleProviderUrlReplace(
+      'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/apple.txt',
+      'https://cdn.jsdelivr.net/gh/',
+      'https://testingcf.jsdelivr.net/gh/'
+    ),
+    {
+      changed: true,
+      url: 'https://testingcf.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/apple.txt',
+    }
+  )
+  assert.deepStrictEqual(
+    applyRuleProviderUrlReplace('https://exampleXcom/a.txt', 'example.com', 'other.com'),
+    { changed: false, url: 'https://exampleXcom/a.txt' }
+  )
+
+  const relayRecord = ruleProviderRecordToItem({
+    id: 'rp_relay_1',
+    name: 'apple',
+    type: 'http',
+    behavior: 'domain',
+    format: 'text',
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/apple.txt',
+    path: './ruleset/apple.txt',
+    interval: 86400,
+    proxyMode: 'relay',
+    relayToken: 'tok_apple_123',
+  })
+  const directRecord = ruleProviderRecordToItem({
+    id: 'rp_direct_1',
+    name: 'direct',
+    type: 'http',
+    behavior: 'domain',
+    format: 'text',
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt',
+    path: './ruleset/direct.txt',
+    interval: 86400,
+    proxyMode: 'direct',
+    relayToken: null,
+  })
+  const fileRelayRecord = ruleProviderRecordToItem({
+    id: 'rp_file_1',
+    name: 'local_file',
+    type: 'file',
+    behavior: 'classical',
+    format: 'yaml',
+    url: '',
+    path: './ruleset/local.yaml',
+    interval: 86400,
+    proxyMode: 'relay',
+    relayToken: 'tok_ignored',
+  })
+
+  // 不传 options 时必须保持原始 URL（保证 YAML 编辑器往返与指纹匹配）
+  const rawSerialized = serializeRuleProviders([relayRecord, directRecord, fileRelayRecord]) as Record<
+    string,
+    Record<string, unknown>
+  >
+  assert.strictEqual(
+    rawSerialized.apple.url,
+    'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/apple.txt'
+  )
+  assert.strictEqual(rawSerialized.local_file.url, undefined)
+
+  // 传 baseUrl 时，http + relay 改写为中转 URL，direct 保留原 URL，file 不输出 url
+  const relaySerialized = serializeRuleProviders(
+    [relayRecord, directRecord, fileRelayRecord],
+    { baseUrl: 'https://panel.example.com/' }
+  ) as Record<string, Record<string, unknown>>
+  assert.strictEqual(
+    relaySerialized.apple.url,
+    'https://panel.example.com/api/rule-provider/tok_apple_123'
+  )
+  assert.strictEqual(
+    relaySerialized.direct.url,
+    'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt'
+  )
+  assert.strictEqual(relaySerialized.local_file.url, undefined)
+
+  // relayUrl 显式指定时优先使用 relayUrl
+  const explicitRelay = serializeRuleProviders(
+    [{ ...relayRecord, relayUrl: 'https://custom.example.com/api/rule-provider/custom_tok' }],
+    { resolveRelay: true }
+  ) as Record<string, Record<string, unknown>>
+  assert.strictEqual(
+    explicitRelay.apple.url,
+    'https://custom.example.com/api/rule-provider/custom_tok'
+  )
+
+  // 缺少 token 时回退原始 URL
+  const missingToken = serializeRuleProviders(
+    [{ ...relayRecord, relayToken: null, relayUrl: undefined }],
+    { baseUrl: 'https://panel.example.com' }
+  ) as Record<string, Record<string, unknown>>
+  assert.strictEqual(
+    missingToken.apple.url,
+    'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/apple.txt'
+  )
 }
 
 console.log('clash-rule-providers self-check passed')

@@ -311,24 +311,29 @@ export function sanitizeProviderPathName(name: string, fallbackId: string): stri
 }
 
 /**
- * 从已有配置 YAML 的 proxy-providers 段反解本系统中转 origin，供无 request 上下文的联动重生成兜底使用
+ * 从已有配置 YAML 的 proxy-providers / rule-providers 段反解本系统中转 origin，供无 request 上下文的联动重生成兜底使用
  */
 export function extractRelayBaseUrlFromContent(content: string | undefined): string | null {
   if (!content || !content.trim()) return null
   try {
     const parsed = yaml.load(content) as ClashConfig
-    const providers = parsed?.['proxy-providers']
-    if (!isPlainObject(providers)) return null
+    const sections: Array<{ data: unknown; prefix: string }> = [
+      { data: parsed?.['proxy-providers'], prefix: '/api/proxy-provider/' },
+      { data: parsed?.['rule-providers'], prefix: '/api/rule-provider/' },
+    ]
 
-    for (const rawEntry of Object.values(providers)) {
-      if (!isPlainObject(rawEntry) || typeof rawEntry.url !== 'string') continue
-      try {
-        const parsedUrl = new URL(rawEntry.url)
-        if (parsedUrl.pathname.startsWith('/api/proxy-provider/')) {
-          return parsedUrl.origin
+    for (const section of sections) {
+      if (!isPlainObject(section.data)) continue
+      for (const rawEntry of Object.values(section.data)) {
+        if (!isPlainObject(rawEntry) || typeof rawEntry.url !== 'string') continue
+        try {
+          const parsedUrl = new URL(rawEntry.url)
+          if (parsedUrl.pathname.startsWith(section.prefix)) {
+            return parsedUrl.origin
+          }
+        } catch {
+          // 忽略非法 URL
         }
-      } catch {
-        // 忽略非法 URL
       }
     }
   } catch {

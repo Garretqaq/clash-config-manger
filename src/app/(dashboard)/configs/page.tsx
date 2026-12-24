@@ -492,7 +492,7 @@ export default function ConfigsPage() {
         groupMeta,
         removeUnusedGroups: true,
         rules: serializeRules(rules),
-        ruleProviders: serializeRuleProviders(ruleProviders),
+        ruleProviders: serializeRuleProviders(ruleProviders, { baseUrl: origin }),
         dns: serializeDns(dns),
         general: serializeGeneral(general),
       })

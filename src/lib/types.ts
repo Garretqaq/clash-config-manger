@@ -134,6 +134,28 @@ export interface Config {
   updatedAt: Date
 }
 
+export interface RuleProviderFetchProxyInfo {
+  mode: 'direct' | 'node' | 'manual' | 'channel'
+  nodeId: string
+  nodeName: string
+  nodeType: string
+  nodeServer: string
+  channelId: string
+  channelName: string
+  type: 'http' | 'socks5'
+  host: string
+  port: number
+  username: string
+  hasPassword: boolean
+}
+
+export interface RuleProviderCacheInfo {
+  cached: boolean
+  fetchedAt: string | null
+  size: number | null
+  urlMatches: boolean
+}
+
 export interface RuleProviderRecord {
   id: string
   name: string
@@ -143,6 +165,11 @@ export interface RuleProviderRecord {
   url: string
   path: string
   interval: number
+  proxyMode?: 'direct' | 'relay'
+  relayToken?: string | null
+  relayUrl?: string
+  fetchProxy?: RuleProviderFetchProxyInfo
+  cache?: RuleProviderCacheInfo
   extra?: Record<string, unknown>
   isPreset: boolean
   presetTag: string | null

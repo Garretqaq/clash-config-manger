@@ -256,7 +256,7 @@ export function formatDuplicateNamesMessage(duplicates: DuplicateProxyName[]): s
   return `节点名重复：${preview}${suffix}，请先在节点页改名后再保存`
 }
 
-function resolveEffectiveBaseUrl(baseUrl?: string, existingContent?: string): string {
+export function resolveEffectiveBaseUrl(baseUrl?: string, existingContent?: string): string {
   if (baseUrl && baseUrl.trim()) {
     return baseUrl.trim().replace(/\/+$/, '')
   }
@@ -656,6 +656,8 @@ export async function regenerateConfigContent(params: RegenerateConfigParams): P
     throw new Error(`节点名与策略组或内置策略名冲突：${preview}`)
   }
 
+  const effectiveBaseUrl = resolveEffectiveBaseUrl(baseUrl, config.content)
+
   return ClashGenerator.generate({
     template: config.content,
     proxies,
@@ -664,6 +666,6 @@ export async function regenerateConfigContent(params: RegenerateConfigParams): P
     proxyProviders,
     removeUnusedGroups: true,
     rules: rules ? serializeRules(rules) : undefined,
-    ruleProviders: serializeRuleProviders(providers),
+    ruleProviders: serializeRuleProviders(providers, { baseUrl: effectiveBaseUrl }),
   })
 }

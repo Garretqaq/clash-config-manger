@@ -1,3 +1,4 @@
+import { nanoid } from 'nanoid'
 import { prisma } from './db'
 import {
   parseRuleProviders,
@@ -18,6 +19,9 @@ export interface RuleProviderRow {
   url: string
   path: string
   interval: number
+  proxyMode: string
+  relayToken: string | null
+  fetchProxy: string | null
   isPreset: boolean
   presetTag: string | null
   extra: string
@@ -64,7 +68,33 @@ export function parseProviderExtra(raw: unknown): Record<string, unknown> {
 }
 
 export function toRuleProviderItem(row: RuleProviderRow): RuleProviderItem {
-  return ruleProviderRecordToItem({ ...row, extra: parseProviderExtra(row.extra) })
+  return ruleProviderRecordToItem({
+    ...row,
+    proxyMode: row.proxyMode === 'relay' ? 'relay' : 'direct',
+    relayToken: row.relayToken,
+    extra: parseProviderExtra(row.extra),
+  })
+}
+
+/**
+ * 为启用中转但尚无 relayToken 的规则集懒生成令牌并落库
+ */
+export async function ensureRuleProviderRelayTokens(
+  rows: RuleProviderRow[]
+): Promise<RuleProviderRow[]> {
+  return Promise.all(
+    rows.map(async (row) => {
+      if (row.type === 'http' && row.proxyMode === 'relay' && !row.relayToken?.trim()) {
+        const nextToken = nanoid(32)
+        await prisma.ruleProvider.update({
+          where: { id: row.id },
+          data: { relayToken: nextToken },
+        })
+        return { ...row, relayToken: nextToken }
+      }
+      return row
+    })
+  )
 }
 
 /**
@@ -178,7 +208,8 @@ export async function resolveRuleProviders(ids: string[]): Promise<RuleProviderR
   const rows = (await prisma.ruleProvider.findMany({
     where: { id: { in: ids } },
   })) as RuleProviderRow[]
-  const byId = new Map(rows.map((row) => [row.id, row]))
+  const hydrated = await ensureRuleProviderRelayTokens(rows)
+  const byId = new Map(hydrated.map((row) => [row.id, row]))
   return ids.map((id) => byId.get(id)).filter((row): row is RuleProviderRow => Boolean(row))
 }
 
@@ -284,6 +315,137 @@ export async function syncConfigsForProvider(
   }
 
   return { affected, failures }
+}
+
+/**
+ * 多个规则集定义变更后，合并重算所有受影响的配置（每份配置只重生成一次）
+ */
+export async function syncConfigsForProviders(
+  providerIds: string[],
+  options: { baseUrl?: string } = {}
+): Promise<ProviderSyncResult> {
+  const uniqueIds = Array.from(new Set(providerIds.filter(Boolean)))
+  if (uniqueIds.length === 0) return { affected: 0, failures: [] }
+
+  const configs = await prisma.config.findMany({
+    where: {
+      OR: uniqueIds.map((id) => ({ ruleProviderIds: { contains: id } })),
+    },
+  })
+  const idSet = new Set(uniqueIds)
+  const matchedConfigs = configs.filter((config) =>
+    parseProviderIds(config.ruleProviderIds).some((id) => idSet.has(id))
+  )
+
+  let affected = 0
+  const failures: string[] = []
+
+  for (const config of matchedConfigs) {
+    try {
+      const ids = parseProviderIds(config.ruleProviderIds)
+      const rows = await resolveRuleProviders(ids)
+      const providers = rows.map(toRuleProviderItem)
+
+      const content = await regenerateConfigContent({
+        config,
+        providers,
+        baseUrl: options.baseUrl,
+      })
+      await prisma.config.update({
+        where: { id: config.id },
+        data: {
+          content,
+          ruleProviderIds: JSON.stringify(rows.map((row) => row.id)),
+        },
+      })
+      affected += 1
+    } catch (error) {
+      console.error(`批量重生成配置「${config.name}」失败:`, error)
+      failures.push(config.name)
+    }
+  }
+
+  return { affected, failures }
+}
+
+/**
+ * 强制批量删除规则集时清除引用（每份受影响配置仅重生成一次）
+ */
+export async function removeMultipleProviderReferences(
+  removedProviders: RuleProviderRow[],
+  options: { baseUrl?: string } = {}
+): Promise<ProviderSyncResult> {
+  if (removedProviders.length === 0) return { affected: 0, failures: [] }
+
+  const removedIdSet = new Set(removedProviders.map((p) => p.id))
+  const removedNameSet = new Set(removedProviders.map((p) => p.name.trim()))
+
+  const configs = await prisma.config.findMany({
+    where: {
+      OR: Array.from(removedIdSet).map((id) => ({ ruleProviderIds: { contains: id } })),
+    },
+  })
+  const matchedConfigs = configs.filter((config) =>
+    parseProviderIds(config.ruleProviderIds).some((id) => removedIdSet.has(id))
+  )
+
+  let affected = 0
+  const failures: string[] = []
+
+  for (const config of matchedConfigs) {
+    try {
+      const remainingIds = parseProviderIds(config.ruleProviderIds).filter(
+        (id) => !removedIdSet.has(id)
+      )
+      const rows = await resolveRuleProviders(remainingIds)
+      const providers = rows.map(toRuleProviderItem)
+      const survivingNames = new Set(providers.map((p) => p.name.trim()))
+
+      const rules = parseRules(config.content).filter((rule) => {
+        if (rule.type !== 'RULE-SET') return true
+        const refName = rule.value.trim()
+        if (!removedNameSet.has(refName)) return true
+        return survivingNames.has(refName)
+      })
+
+      const content = await regenerateConfigContent({
+        config,
+        providers,
+        rules,
+        baseUrl: options.baseUrl,
+      })
+      await prisma.config.update({
+        where: { id: config.id },
+        data: { content, ruleProviderIds: JSON.stringify(remainingIds) },
+      })
+      affected += 1
+    } catch (error) {
+      console.error(`批量清除配置「${config.name}」的规则集引用失败:`, error)
+      failures.push(config.name)
+    }
+  }
+
+  return { affected, failures }
+}
+
+/**
+ * 列出引用指定多个规则集中的任意一个的配置（去重，用于批量删除冲突提示）
+ */
+export async function findConfigsUsingProviders(
+  providerIds: string[]
+): Promise<Array<{ id: string; name: string }>> {
+  const uniqueIds = Array.from(new Set(providerIds.filter(Boolean)))
+  if (uniqueIds.length === 0) return []
+  const idSet = new Set(uniqueIds)
+  const configs = await prisma.config.findMany({
+    where: {
+      OR: uniqueIds.map((id) => ({ ruleProviderIds: { contains: id } })),
+    },
+    select: { id: true, name: true, ruleProviderIds: true },
+  })
+  return configs
+    .filter((config) => parseProviderIds(config.ruleProviderIds).some((id) => idSet.has(id)))
+    .map(({ id, name }) => ({ id, name }))
 }
 
 /**
