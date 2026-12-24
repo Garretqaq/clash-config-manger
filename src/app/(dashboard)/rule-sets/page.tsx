@@ -302,6 +302,19 @@ export default function RuleSetsPage() {
     [filteredProviders, selectedIds]
   )
 
+  const refreshTargetRecords = useMemo(() => {
+    const scope = selectedRecords.length > 0 ? selectedRecords : filteredProviders
+    return scope.filter((record) => record.type === "http" && record.proxyMode === "relay")
+  }, [selectedRecords, filteredProviders])
+
+  const openBatchSettings = () => {
+    if (filteredProviders.length === 0) return
+    if (selectedIds.size === 0) {
+      setSelectedIds(new Set(filteredProviders.map((record) => record.id)))
+    }
+    setBatchDialogOpen(true)
+  }
+
   const allFilteredSelected =
     filteredProviders.length > 0 && selectedIds.size === filteredProviders.length
   const someFilteredSelected =
@@ -514,13 +527,17 @@ export default function RuleSetsPage() {
   }
 
   const handleBatchRefresh = async () => {
-    if (selectedRecords.length === 0 || batchRefreshing) return
+    const targetRecords = selectedRecords.length > 0 ? selectedRecords : filteredProviders
+    const relayTargets = targetRecords.filter(
+      (record) => record.type === "http" && record.proxyMode === "relay"
+    )
+    if (relayTargets.length === 0 || batchRefreshing) return
     setBatchRefreshing(true)
     try {
       const res = await fetch("/api/rule-providers/refresh", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: selectedRecords.map((r) => r.id) }),
+        body: JSON.stringify({ ids: relayTargets.map((r) => r.id) }),
       })
       if (!res.ok) {
         showToast({
@@ -924,22 +941,9 @@ export default function RuleSetsPage() {
               </Button>
             </CardHeader>
             <CardContent className="space-y-2.5 pt-3">
-              {/* 筛选与全选栏 */}
+              {/* 筛选栏 */}
               {providers.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex h-8 items-center gap-2 pl-1">
-                    <Checkbox
-                      aria-label="全选当前筛选结果"
-                      checked={
-                        allFilteredSelected
-                          ? true
-                          : someFilteredSelected
-                            ? "indeterminate"
-                            : false
-                      }
-                      onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
-                    />
-                  </div>
                   <div className="relative min-w-[180px] flex-1">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
@@ -975,37 +979,79 @@ export default function RuleSetsPage() {
                 </div>
               )}
 
-              {/* 批量操作栏（仅选中时出现） */}
-              {selectedIds.size > 0 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/25 bg-primary/5 px-3 py-2">
-                  <span className="text-[12px] font-medium text-foreground">
-                    已选 {selectedIds.size} / {filteredProviders.length} 项
-                  </span>
-                  {!allFilteredSelected && (
-                    <button
-                      type="button"
-                      className="text-[11px] text-primary hover:underline"
-                      onClick={() => toggleSelectAllFiltered(true)}
-                    >
-                      全选当前筛选 ({filteredProviders.length})
-                    </button>
+              {/* 常驻批量操作栏 */}
+              {providers.length > 0 && (
+                <div
+                  className={`flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 transition-colors ${
+                    selectedIds.size > 0
+                      ? "border-primary/25 bg-primary/5"
+                      : "border-border bg-muted/30"
+                  }`}
+                >
+                  <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-foreground">
+                    <Checkbox
+                      aria-label="全选当前筛选结果"
+                      className="border-muted-foreground/45"
+                      disabled={filteredProviders.length === 0}
+                      checked={
+                        allFilteredSelected
+                          ? true
+                          : someFilteredSelected
+                            ? "indeterminate"
+                            : false
+                      }
+                      onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
+                    />
+                    {selectedIds.size > 0 ? (
+                      <span>
+                        已选 {selectedIds.size} / {filteredProviders.length} 项
+                      </span>
+                    ) : (
+                      <span>全选（0 / {filteredProviders.length}）</span>
+                    )}
+                  </label>
+                  {selectedIds.size > 0 ? (
+                    <>
+                      {!allFilteredSelected && (
+                        <button
+                          type="button"
+                          className="text-[11px] text-primary hover:underline"
+                          onClick={() => toggleSelectAllFiltered(true)}
+                        >
+                          全选当前筛选 ({filteredProviders.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                        onClick={() => setSelectedIds(new Set())}
+                      >
+                        取消选择
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground">
+                      未勾选时点「批量设置」将作用于当前筛选全部项
+                    </span>
                   )}
-                  <button
-                    type="button"
-                    className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-                    onClick={() => setSelectedIds(new Set())}
-                  >
-                    取消选择
-                  </button>
                   <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                    <Button size="sm" onClick={() => setBatchDialogOpen(true)}>
+                    <Button
+                      size="sm"
+                      disabled={filteredProviders.length === 0}
+                      onClick={openBatchSettings}
+                    >
                       <Settings2 className="h-3.5 w-3.5" />
                       批量设置
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={batchRefreshing}
+                      disabled={batchRefreshing || refreshTargetRecords.length === 0}
+                      title={
+                        refreshTargetRecords.length === 0
+                          ? "当前没有已开启本地中转的规则集"
+                          : `刷新 ${refreshTargetRecords.length} 条本地中转规则集缓存`
+                      }
                       onClick={handleBatchRefresh}
                     >
                       {batchRefreshing ? (
@@ -1019,7 +1065,8 @@ export default function RuleSetsPage() {
                       size="sm"
                       variant="outline"
                       className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      disabled={batchDeleting}
+                      disabled={batchDeleting || selectedIds.size === 0}
+                      title={selectedIds.size === 0 ? "请先勾选要删除的规则集" : "删除所选规则集"}
                       onClick={handleBatchDelete}
                     >
                       {batchDeleting ? (
@@ -1062,6 +1109,7 @@ export default function RuleSetsPage() {
                       >
                         <Checkbox
                           aria-label={`选择规则集 ${record.name}`}
+                          className="border-muted-foreground/45"
                           checked={isSelected}
                           onCheckedChange={(checked) =>
                             toggleSelectOne(record.id, checked === true)
