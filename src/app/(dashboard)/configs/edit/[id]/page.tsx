@@ -307,7 +307,7 @@ export default function EditConfigPage() {
                     enabled: sub.enabled,
                     namePrefix: sub.namePrefix,
                   })
-                } else {
+                } else if (canReadSubscriptions) {
                   missingSubscriptionCount += 1
                 }
               } else if (typeof item === "object" && item !== null && item.type === "nodeGroup") {
@@ -319,14 +319,14 @@ export default function EditConfigPage() {
                     name: nodeGroup.name,
                     nodes: nodesByGroupId.get(nodeGroup.id) ?? [],
                   })
-                } else {
+                } else if (canReadNodes) {
                   missingNodeGroupCount += 1
                 }
               } else if (typeof item === "string") {
                 const node = nodeMap.get(item)
                 if (node) {
                   validItems.push(node)
-                } else {
+                } else if (canReadNodes) {
                   missingNodeCount += 1
                 }
               }
@@ -685,6 +685,14 @@ export default function EditConfigPage() {
   )
 
   const handleSaveConfig = async () => {
+    if (missingReadDeps.length > 0) {
+      showToast({
+        title: "缺少依赖权限，已禁止保存",
+        description: `缺少「${missingReadDeps.join("、")}」只读权限，为防止覆盖丢失现有引用，请联系管理员补齐后再保存。`,
+        variant: "destructive",
+      })
+      return
+    }
     if (isSaving || !configData) return
 
     if (activeYamlErrorEntries.length > 0) {
@@ -963,7 +971,7 @@ export default function EditConfigPage() {
           </Button>
           {hasYamlErrors && <Badge variant="destructive">YAML 有误</Badge>}
           {isDirty && <Badge variant="warning">未保存</Badge>}
-          <Button size="sm" onClick={handleSaveConfig} disabled={isSaving}>
+          <Button size="sm" onClick={handleSaveConfig} disabled={isSaving || missingReadDeps.length > 0}>
             <Save />
             保存
           </Button>
@@ -974,7 +982,7 @@ export default function EditConfigPage() {
         <div className="mb-4 flex items-start gap-2 rounded-md border border-[hsl(var(--warning))]/40 bg-warning-soft px-3.5 py-2.5 text-[12px] leading-relaxed">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            当前账号缺少以下依赖模块的「只读」权限：{missingReadDeps.join("、")}。对应选择器已降级为空，如需完整编辑配置，请联系管理员在系统设置中补齐只读权限。
+            当前账号缺少以下依赖模块的「只读」权限：{missingReadDeps.join("、")}。为防止保存时覆盖丢失现有节点/订阅/规则集引用，<strong>已锁定保存</strong>，请联系管理员在系统设置中补齐只读权限。
           </span>
         </div>
       )}
@@ -1002,7 +1010,7 @@ export default function EditConfigPage() {
           <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-5 py-3.5 shadow-soft">
             <span className="text-[13px] font-semibold text-foreground">使用模板</span>
             <Badge variant="mono">
-              {selectedTemplate?.name || "模板已删除（已分叉）"}
+              {selectedTemplate?.name || (canReadTemplates ? "模板已删除（已分叉）" : "无模板查看权限")}
             </Badge>
             {selectedTemplate?.isDefault && <Badge variant="secondary">默认</Badge>}
           </div>

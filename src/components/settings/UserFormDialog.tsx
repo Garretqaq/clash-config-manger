@@ -27,6 +27,7 @@ import {
   getModuleLabel,
 } from "@/lib/permissions"
 import type { User } from "@/contexts/AuthContext"
+import { generateRandomPassword } from "./password-utils"
 
 interface UserFormDialogProps {
   open: boolean
@@ -40,19 +41,6 @@ const LEVEL_OPTIONS: { value: PermissionLevel; label: string }[] = [
   { value: "read", label: "只读" },
   { value: "write", label: "可管理" },
 ]
-
-function generateRandomPassword(length = 12): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%"
-  const array = new Uint32Array(length)
-  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
-    crypto.getRandomValues(array)
-  } else {
-    for (let i = 0; i < length; i++) {
-      array[i] = Math.floor(Math.random() * chars.length)
-    }
-  }
-  return Array.from(array, (n) => chars[n % chars.length]).join("")
-}
 
 export function UserFormDialog({
   open,

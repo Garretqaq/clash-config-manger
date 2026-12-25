@@ -5,7 +5,6 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   getJwtSecret,
   getSessionConfig,
-  getAdminConfig,
   isInitialized,
 } from "./config";
 import { prisma } from "./db";
@@ -117,22 +116,6 @@ export function verifyPassword(plainPassword: string, storedPassword: string): b
 // 获取登录最大尝试次数
 export function getLoginMaxAttempts(): number {
   return getSessionConfig().maxLoginAttempts;
-}
-
-// 验证管理员凭证（兼容旧调用方）
-export function validateAdminCredentials(username: string, password: string): boolean {
-  if (!isInitialized()) {
-    return false;
-  }
-
-  const admin = getAdminConfig();
-  if (!admin || !admin.username || !admin.password) {
-    return false;
-  }
-
-  const usernameMatch = timingSafeEqualText(username, admin.username);
-  const passwordMatch = verifyPassword(password, admin.password);
-  return usernameMatch && passwordMatch;
 }
 
 // 校验数据库用户凭证（先验密再判禁用态，避免泄露账号存在与启用状态）

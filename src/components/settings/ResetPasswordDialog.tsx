@@ -15,25 +15,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { showToast } from "@/components/ui/toast"
 import type { User } from "@/contexts/AuthContext"
+import { generateRandomPassword } from "./password-utils"
 
 interface ResetPasswordDialogProps {
   open: boolean
   user: User | null
   onOpenChange: (open: boolean) => void
   onSuccess: () => void
-}
-
-function generateRandomPassword(length = 12): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%"
-  const array = new Uint32Array(length)
-  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
-    crypto.getRandomValues(array)
-  } else {
-    for (let i = 0; i < length; i++) {
-      array[i] = Math.floor(Math.random() * chars.length)
-    }
-  }
-  return Array.from(array, (n) => chars[n % chars.length]).join("")
 }
 
 export function ResetPasswordDialog({

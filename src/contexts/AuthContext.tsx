@@ -109,12 +109,6 @@ function broadcastAuthSync(type: "login" | "logout") {
   }
 }
 
-export function notifyUnauthorized() {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT));
-  }
-}
-
 function isProtectedApiRequest(input: RequestInfo | URL, init?: RequestInit): boolean {
   if (typeof window === "undefined") return false;
   try {

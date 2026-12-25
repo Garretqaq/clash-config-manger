@@ -879,7 +879,7 @@ export default function ConfigsPage() {
               }
               setIsSaveOpen(true)
             }}
-            disabled={!selectedTemplate || isSaving}
+            disabled={!selectedTemplate || isSaving || missingReadDeps.length > 0}
           >
             <Save />
             保存配置
@@ -891,7 +891,7 @@ export default function ConfigsPage() {
         <div className="mb-4 flex items-start gap-2 rounded-md border border-[hsl(var(--warning))]/40 bg-warning-soft px-3.5 py-2.5 text-[12px] leading-relaxed">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            当前账号缺少以下依赖模块的「只读」权限：{missingReadDeps.join("、")}。对应选择器已降级为空，如需完整编辑配置，请联系管理员在系统设置中补齐只读权限。
+            当前账号缺少以下依赖模块的「只读」权限：{missingReadDeps.join("、")}。对应选择器已降级为空且<strong>已锁定保存</strong>，请联系管理员在系统设置中补齐只读权限。
           </span>
         </div>
       )}
