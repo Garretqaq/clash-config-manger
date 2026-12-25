@@ -83,9 +83,10 @@ model Config {
   nodeMapping Json     // { groupId: [nodeIds] }
   ruleProviderIds String   @default("[]") @db.VarChar(4096) // JSON string[]，有序
   content     String   @db.LongText
-  ownerId     String?  @db.VarChar(64)
-  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
+  ownerId     String?        @db.VarChar(64)
+  owner       User?          @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  sharedWith  ConfigAccess[]
+  createdAt   DateTime       @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([templateId])
@@ -104,9 +105,10 @@ model ShareLink {
   expiresAt     DateTime?
   views         Int       @default(0)
   isDynamic     Boolean   @default(false)  // 是否动态获取配置内容
-  ownerId       String?   @db.VarChar(64)
-  owner         User?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
-  createdAt     DateTime  @default(now())
+  ownerId       String?           @db.VarChar(64)
+  owner         User?             @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  sharedWith    ShareLinkAccess[]
+  createdAt     DateTime          @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@index([expiresAt])
@@ -209,11 +211,37 @@ model User {
   scopes       String      @default("{}") @db.VarChar(256) // JSON: Record<ScopedModule, ResourceScope>
   tokenVersion Int         @default(0)
   lastLoginAt  DateTime?
-  configs      Config[]
-  shareLinks   ShareLink[]
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
+  configs           Config[]
+  shareLinks        ShareLink[]
+  configAccesses    ConfigAccess[]
+  shareLinkAccesses ShareLinkAccess[]
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 
   @@index([role])
   @@index([enabled])
+}
+
+model ConfigAccess {
+  id        String   @id @default(cuid())
+  configId  String
+  userId    String
+  config    Config   @relation(fields: [configId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([configId, userId])
+  @@index([userId])
+}
+
+model ShareLinkAccess {
+  id          String    @id @default(cuid())
+  shareLinkId String
+  userId      String
+  shareLink   ShareLink @relation(fields: [shareLinkId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@unique([shareLinkId, userId])
+  @@index([userId])
 }

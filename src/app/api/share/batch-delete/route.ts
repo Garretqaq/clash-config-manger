@@ -62,11 +62,15 @@ export async function POST(request: NextRequest) {
 
     const uniqueShareIds = Array.from(new Set(shareIds.map((id) => id.trim())))
 
-    if (isOwnScopeOnly(auth.user, 'shares')) {
+    const ownOnly = isOwnScopeOnly(auth.user, 'shares')
+    if (ownOnly) {
       const foreignCount = await prisma.shareLink.count({
         where: {
           shareId: { in: uniqueShareIds },
-          OR: [{ ownerId: null }, { ownerId: { not: auth.user.id } }],
+          AND: [
+            { OR: [{ ownerId: null }, { ownerId: { not: auth.user.id } }] },
+            { sharedWith: { none: { userId: auth.user.id } } },
+          ],
         },
       })
       if (foreignCount > 0) {
@@ -75,8 +79,14 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await prisma.shareLink.deleteMany({
-      where: isOwnScopeOnly(auth.user, 'shares')
-        ? { shareId: { in: uniqueShareIds }, ownerId: auth.user.id }
+      where: ownOnly
+        ? {
+            shareId: { in: uniqueShareIds },
+            OR: [
+              { ownerId: auth.user.id },
+              { sharedWith: { some: { userId: auth.user.id } } },
+            ],
+          }
         : { shareId: { in: uniqueShareIds } },
     })
 

@@ -54,7 +54,20 @@ const CONFIG_OWNER_INCLUDE = {
   owner: {
     select: { username: true },
   },
+  sharedWith: {
+    select: {
+      userId: true,
+      user: { select: { id: true, username: true } },
+    },
+    orderBy: { createdAt: 'asc' as const },
+  },
 } as const
+
+function getSharedUserIds(
+  sharedWith?: { userId: string }[] | null
+): string[] {
+  return Array.isArray(sharedWith) ? sharedWith.map((item) => item.userId) : []
+}
 
 function formatConfigResponse(config: {
   id: string
@@ -65,14 +78,18 @@ function formatConfigResponse(config: {
   content: string
   ownerId?: string | null
   owner?: { username: string } | null
+  sharedWith?: { userId: string; user: { id: string; username: string } }[] | null
   createdAt: Date
   updatedAt: Date
 }) {
-  const { owner, ...rest } = config
+  const { owner, sharedWith, ...rest } = config
   return {
     ...rest,
     ownerId: config.ownerId ?? null,
     ownerName: owner?.username ?? null,
+    sharedUsers: Array.isArray(sharedWith)
+      ? sharedWith.map((item) => ({ id: item.user.id, username: item.user.username }))
+      : [],
     nodeMapping: safeParseJsonObject(config.nodeMapping, {}),
     ruleProviderIds: parseProviderIds(config.ruleProviderIds),
   }
@@ -130,7 +147,14 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: '配置不存在' }, { status: 404 })
       }
 
-      if (!canAccessOwnedResource(auth.user, 'configs', config.ownerId)) {
+      if (
+        !canAccessOwnedResource(
+          auth.user,
+          'configs',
+          config.ownerId,
+          getSharedUserIds(config.sharedWith)
+        )
+      ) {
         return NextResponse.json({ error: '无权访问他人的配置' }, { status: 403 })
       }
 
@@ -146,7 +170,12 @@ export async function GET(request: NextRequest) {
 
     const ownerFilter = searchParams.get('ownerId')?.trim()
     const where: Prisma.ConfigWhereInput = isOwnScopeOnly(auth.user, 'configs')
-      ? { ownerId: auth.user.id }
+      ? {
+          OR: [
+            { ownerId: auth.user.id },
+            { sharedWith: { some: { userId: auth.user.id } } },
+          ],
+        }
       : ownerFilter
         ? { ownerId: ownerFilter }
         : {}
@@ -219,9 +248,17 @@ export async function POST(request: NextRequest) {
       const duplicatedResult = await prisma.$transaction(async (tx) => {
         const original = await tx.config.findUnique({
           where: { id: duplicateFromId },
+          include: { sharedWith: { select: { userId: true } } },
         })
         if (!original) return { status: 'not_found' as const }
-        if (!canAccessOwnedResource(auth.user, 'configs', original.ownerId)) {
+        if (
+          !canAccessOwnedResource(
+            auth.user,
+            'configs',
+            original.ownerId,
+            getSharedUserIds(original.sharedWith)
+          )
+        ) {
           return { status: 'forbidden' as const }
         }
 
@@ -383,13 +420,21 @@ export async function PUT(request: NextRequest) {
 
     const existingConfig = await prisma.config.findUnique({
       where: { id: id.trim() },
+      include: { sharedWith: { select: { userId: true } } },
     })
 
     if (!existingConfig) {
       return NextResponse.json({ error: '配置不存在' }, { status: 404 })
     }
 
-    if (!canAccessOwnedResource(auth.user, 'configs', existingConfig.ownerId)) {
+    if (
+      !canAccessOwnedResource(
+        auth.user,
+        'configs',
+        existingConfig.ownerId,
+        getSharedUserIds(existingConfig.sharedWith)
+      )
+    ) {
       return NextResponse.json({ error: '无权修改他人的配置' }, { status: 403 })
     }
 
@@ -548,7 +593,14 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: '配置不存在' }, { status: 404 })
     }
 
-    if (!canAccessOwnedResource(auth.user, 'configs', existing.ownerId)) {
+    if (
+      !canAccessOwnedResource(
+        auth.user,
+        'configs',
+        existing.ownerId,
+        getSharedUserIds(existing.sharedWith)
+      )
+    ) {
       return NextResponse.json({ error: '无权修改他人的配置' }, { status: 403 })
     }
 
@@ -594,12 +646,23 @@ export async function DELETE(request: NextRequest) {
 
     const target = await prisma.config.findUnique({
       where: { id },
-      select: { id: true, ownerId: true },
+      select: {
+        id: true,
+        ownerId: true,
+        sharedWith: { select: { userId: true } },
+      },
     })
     if (!target) {
       return NextResponse.json({ error: '配置不存在' }, { status: 404 })
     }
-    if (!canAccessOwnedResource(auth.user, 'configs', target.ownerId)) {
+    if (
+      !canAccessOwnedResource(
+        auth.user,
+        'configs',
+        target.ownerId,
+        getSharedUserIds(target.sharedWith)
+      )
+    ) {
       return NextResponse.json({ error: '无权删除他人的配置' }, { status: 403 })
     }
 

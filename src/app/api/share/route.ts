@@ -29,7 +29,12 @@ export async function GET(request: NextRequest) {
     const conditions: Prisma.ShareLinkWhereInput[] = []
 
     if (isOwnScopeOnly(auth.user, 'shares')) {
-      conditions.push({ ownerId: auth.user.id })
+      conditions.push({
+        OR: [
+          { ownerId: auth.user.id },
+          { sharedWith: { some: { userId: auth.user.id } } },
+        ],
+      })
     } else if (ownerFilter) {
       conditions.push({ ownerId: ownerFilter })
     }
@@ -76,16 +81,27 @@ export async function GET(request: NextRequest) {
         owner: {
           select: { username: true },
         },
+        sharedWith: {
+          select: {
+            userId: true,
+            user: { select: { id: true, username: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
         createdAt: true,
       },
     })
 
     const linksWithStatus = shareLinks.map((link) => {
-      const { owner, ...rest } = link
+      const { owner, sharedWith, ...rest } = link
       return {
         ...rest,
         ownerId: link.ownerId ?? null,
         ownerName: owner?.username ?? null,
+        sharedUsers: sharedWith.map((item) => ({
+          id: item.user.id,
+          username: item.user.username,
+        })),
         status: link.expiresAt && new Date(link.expiresAt) <= now ? 'expired' : 'active',
       }
     })
@@ -206,13 +222,21 @@ export async function POST(request: NextRequest) {
     if (normalizedConfigId) {
       const config = await prisma.config.findUnique({
         where: { id: normalizedConfigId },
+        include: { sharedWith: { select: { userId: true } } },
       })
 
       if (!config) {
         return NextResponse.json({ error: '配置不存在' }, { status: 404 })
       }
 
-      if (!canAccessOwnedResource(auth.user, 'configs', config.ownerId)) {
+      if (
+        !canAccessOwnedResource(
+          auth.user,
+          'configs',
+          config.ownerId,
+          config.sharedWith.map((item) => item.userId)
+        )
+      ) {
         return NextResponse.json({ error: '无权分享他人的配置' }, { status: 403 })
       }
 
@@ -306,13 +330,21 @@ export async function DELETE(request: NextRequest) {
 
     const shareLink = await prisma.shareLink.findUnique({
       where: { shareId },
+      include: { sharedWith: { select: { userId: true } } },
     })
 
     if (!shareLink) {
       return NextResponse.json({ error: '分享链接不存在' }, { status: 404 })
     }
 
-    if (!canAccessOwnedResource(auth.user, 'shares', shareLink.ownerId)) {
+    if (
+      !canAccessOwnedResource(
+        auth.user,
+        'shares',
+        shareLink.ownerId,
+        shareLink.sharedWith.map((item) => item.userId)
+      )
+    ) {
       return NextResponse.json({ error: '无权删除他人的分享链接' }, { status: 403 })
     }
 

@@ -81,13 +81,21 @@ export async function PATCH(
 
     const shareLink = await prisma.shareLink.findUnique({
       where: { shareId: shareId.trim() },
+      include: { sharedWith: { select: { userId: true } } },
     })
 
     if (!shareLink) {
       return NextResponse.json({ error: '分享链接不存在' }, { status: 404 })
     }
 
-    if (!canAccessOwnedResource(auth.user, 'shares', shareLink.ownerId)) {
+    if (
+      !canAccessOwnedResource(
+        auth.user,
+        'shares',
+        shareLink.ownerId,
+        shareLink.sharedWith.map((item) => item.userId)
+      )
+    ) {
       return NextResponse.json({ error: '无权修改他人的分享链接' }, { status: 403 })
     }
 

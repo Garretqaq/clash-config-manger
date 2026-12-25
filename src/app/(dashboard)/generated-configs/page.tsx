@@ -44,12 +44,14 @@ import {
   Plus,
   Loader2,
   MoreHorizontal,
+  Users,
 } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import { useAuth } from "@/contexts/AuthContext"
 import { ShareDialog } from "@/components/share/ShareDialog"
-import type { Config } from "@/lib/types"
+import { ResourceAccessDialog } from "@/components/settings/ResourceAccessDialog"
+import type { Config, SharedUserSummary } from "@/lib/types"
 import { formatDate, copyToClipboard, sanitizeFilename } from "@/lib/utils"
 
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
@@ -65,11 +67,12 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 
 export default function GeneratedConfigsPage() {
   const router = useRouter()
-  const { user, canWrite, isOwnOnly } = useAuth()
+  const { user, isAdmin, canWrite, isOwnOnly } = useAuth()
   const canWriteConfigs = canWrite("configs")
   const canWriteShares = canWrite("shares")
   const configsOwnOnly = isOwnOnly("configs")
   const [ownerFilter, setOwnerFilter] = useState<string>("all")
+  const [assignConfig, setAssignConfig] = useState<Config | null>(null)
   const [configs, setConfigs] = useState<Config[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -293,7 +296,7 @@ export default function GeneratedConfigsPage() {
   }, [configs, configsOwnOnly, ownerFilter, user?.id])
 
   const headerDescription = configsOwnOnly
-    ? "仅显示并管理你创建的配置文件"
+    ? "仅显示你创建的及管理员分配给你的配置文件"
     : "管理所有已生成的配置文件"
 
   if (loading) {
@@ -390,6 +393,22 @@ export default function GeneratedConfigsPage() {
                     {config.ownerName}
                   </Badge>
                 )}
+                {configsOwnOnly && config.ownerId && config.ownerId !== user?.id && (
+                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">
+                    分配给我
+                  </Badge>
+                )}
+                {isAdmin && (config.sharedUsers?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAssignConfig(config)}
+                    title={`已分配给：${config.sharedUsers!.map((u) => u.username).join("、")}`}
+                    className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/15"
+                  >
+                    <Users className="h-2.5 w-2.5" />
+                    共享 {config.sharedUsers!.length} 人
+                  </button>
+                )}
               </div>
 
               <pre className="mx-5 mb-4 max-h-24 flex-1 overflow-hidden rounded-md border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
@@ -439,6 +458,17 @@ export default function GeneratedConfigsPage() {
                 )}
 
                 <div className="ml-auto flex items-center gap-0.5">
+                  {isAdmin && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => setAssignConfig(config)}
+                      title="分配给用户"
+                      aria-label={`将配置 ${config.name} 分配给用户`}
+                    >
+                      <Users />
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -461,6 +491,12 @@ export default function GeneratedConfigsPage() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-40">
+                        {isAdmin && (
+                          <DropdownMenuItem onSelect={() => setAssignConfig(config)}>
+                            <Users className="h-3.5 w-3.5" />
+                            分配给用户
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem
                           disabled={isRenaming}
                           onSelect={() => {
@@ -585,6 +621,24 @@ export default function GeneratedConfigsPage() {
         configName={shareConfig?.name || ""}
         configContent={shareConfig?.content || ""}
       />
+
+      {/* 定向分配对话框 */}
+      {assignConfig && (
+        <ResourceAccessDialog
+          open={true}
+          onOpenChange={(open) => !open && setAssignConfig(null)}
+          resourceModule="configs"
+          resourceName={assignConfig.name}
+          ownerId={assignConfig.ownerId}
+          initialSharedUsers={assignConfig.sharedUsers}
+          saveEndpoint={`/api/configs/${encodeURIComponent(assignConfig.id)}/access`}
+          onSaved={(sharedUsers: SharedUserSummary[]) => {
+            setConfigs((prev) =>
+              prev.map((c) => (c.id === assignConfig.id ? { ...c, sharedUsers } : c))
+            )
+          }}
+        />
+      )}
     </>
   )
 }

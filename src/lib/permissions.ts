@@ -255,12 +255,15 @@ export function isOwnScopeOnly(
 export function canAccessOwnedResource(
   user: { id: string; role: UserRole; scopes?: ModuleScopes | null } | null | undefined,
   mod: ScopedModule,
-  ownerId: string | null | undefined
+  ownerId: string | null | undefined,
+  sharedUserIds?: readonly string[] | null
 ): boolean {
   if (!user) return false
   if (user.role === 'admin') return true
   if (getResourceScope(user, mod) === 'all') return true
-  return Boolean(ownerId) && ownerId === user.id
+  if (Boolean(ownerId) && ownerId === user.id) return true
+  if (Array.isArray(sharedUserIds) && sharedUserIds.includes(user.id)) return true
+  return false
 }
 
 export function getModuleLabel(mod: PermissionModule): string {

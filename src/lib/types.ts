@@ -123,6 +123,11 @@ export interface SubscriptionProviderMount {
   namePrefix?: string
 }
 
+export interface SharedUserSummary {
+  id: string
+  username: string
+}
+
 export interface Config {
   id: string
   name: string
@@ -132,6 +137,7 @@ export interface Config {
   content: string
   ownerId?: string | null
   ownerName?: string | null
+  sharedUsers?: SharedUserSummary[]
   createdAt: Date
   updatedAt: Date
 }
@@ -247,6 +253,7 @@ export interface ShareLink {
   isDynamic: boolean
   ownerId?: string | null
   ownerName?: string | null
+  sharedUsers?: SharedUserSummary[]
   createdAt: string
 }
 
