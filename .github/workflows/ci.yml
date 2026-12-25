@@ -19,6 +19,8 @@ permissions:
 
 jobs:
   verify:
+    # 发版提交（chore(release): ...）由 tag 触发的 release.yml 统一执行 tsc/lint 与打包，这里跳过避免重复跑
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release):')
     runs-on: ubuntu-latest
 
     steps:
