@@ -25,6 +25,7 @@ import {
 } from './clash-proxy-providers'
 import { validateDns, type DnsConfig } from './clash-dns'
 import { serializeGeneral, validateGeneral, type GeneralConfig } from './clash-general'
+import { parsePermissions, shouldMaskSubscriptionUrls } from './permissions'
 import type { NodeMappingItem } from './types'
 
 export { findConflictingProxyNames, findDuplicateProxyNames }
@@ -286,7 +287,7 @@ export function resolveEffectiveBaseUrl(baseUrl?: string, existingContent?: stri
  */
 export async function resolveProxies(
   nodeMapping: Record<string, NodeMappingItem[]>,
-  options: { baseUrl?: string; existingContent?: string } = {}
+  options: { baseUrl?: string; existingContent?: string; forceRelay?: boolean } = {}
 ): Promise<ResolvedProxies> {
   const items = Object.values(nodeMapping).flat()
 
@@ -338,10 +339,10 @@ export async function resolveProxies(
       : Promise.resolve([]),
   ])
 
-  // 为处于中转模式（或无 URL）且缺少 providerToken 的历史订阅懒生成令牌并落库
+  // 为处于中转模式、强制脱敏中转（或无 URL）且缺少 providerToken 的订阅懒生成令牌并落库
   const subscriptions = await Promise.all(
     subscriptionsRaw.map(async (sub) => {
-      const needsRelay = sub.proxyMode === 'relay' || !sub.url.trim()
+      const needsRelay = Boolean(options.forceRelay) || sub.proxyMode === 'relay' || !sub.url.trim()
       if (needsRelay && !sub.providerToken) {
         const nextToken = nanoid(32)
         await prisma.subscription.update({
@@ -370,6 +371,7 @@ export async function resolveProxies(
     {
       baseUrl: effectiveBaseUrl,
       userAgent: process.env.SUBSCRIPTION_USER_AGENT?.trim(),
+      forceRelay: options.forceRelay,
     }
   )
 
@@ -464,6 +466,7 @@ export interface BuildConfigParams {
   nodeMapping: Record<string, NodeMappingItem[]>
   groupMeta?: unknown
   baseUrl?: string
+  forceRelay?: boolean
   rules?: unknown
   ruleProviders?: unknown
   dns?: unknown
@@ -484,6 +487,7 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
     nodeMapping,
     groupMeta,
     baseUrl,
+    forceRelay,
     rules,
     ruleProviders,
     dns,
@@ -583,7 +587,11 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
   }
 
   const { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames } =
-    await resolveProxies(nodeMapping, { baseUrl, existingContent: skeletonContent })
+    await resolveProxies(nodeMapping, {
+      baseUrl,
+      existingContent: skeletonContent,
+      forceRelay,
+    })
 
   if (duplicateProxyNames.length > 0) {
     return {
@@ -629,11 +637,12 @@ export async function buildConfigContent(params: BuildConfigParams): Promise<Bui
 }
 
 export interface RegenerateConfigParams {
-  config: { content: string; nodeMapping: unknown }
+  config: { content: string; nodeMapping: unknown; ownerId?: string | null }
   providers: RuleProviderItem[]
   /** 覆盖规则（如规则集改名后的引用重写）；缺省沿用 content 内的规则 */
   rules?: RuleItem[]
   baseUrl?: string
+  forceRelay?: boolean
 }
 
 /**
@@ -642,9 +651,28 @@ export interface RegenerateConfigParams {
 export async function regenerateConfigContent(params: RegenerateConfigParams): Promise<string> {
   const { config, providers, rules, baseUrl } = params
 
+  let effectiveForceRelay = params.forceRelay
+  if (effectiveForceRelay === undefined && config.ownerId) {
+    const owner = await prisma.user.findUnique({
+      where: { id: config.ownerId },
+      select: { role: true, maskSubscriptionUrl: true, permissions: true },
+    })
+    if (owner) {
+      effectiveForceRelay = shouldMaskSubscriptionUrls({
+        role: owner.role === 'admin' ? 'admin' : 'user',
+        maskSubscriptionUrl: owner.maskSubscriptionUrl,
+        permissions: parsePermissions(owner.permissions),
+      })
+    }
+  }
+
   const nodeMapping = validateNodeMapping(safeParseJsonObject(config.nodeMapping, {})) ?? {}
   const { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames } =
-    await resolveProxies(nodeMapping, { baseUrl, existingContent: config.content })
+    await resolveProxies(nodeMapping, {
+      baseUrl,
+      existingContent: config.content,
+      forceRelay: effectiveForceRelay,
+    })
 
   if (duplicateProxyNames.length > 0) {
     throw new Error(formatDuplicateNamesMessage(duplicateProxyNames))

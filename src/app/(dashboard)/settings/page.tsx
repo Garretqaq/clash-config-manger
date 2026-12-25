@@ -74,7 +74,12 @@ export default function SettingsPage() {
                   </div>
                   <p className="mt-0.5 text-[12px] text-muted-foreground">
                     {user.remark ? `${user.remark} · ` : ""}
-                    {formatPermissionSummary(user.role, user.permissions, user.scopes)}
+                    {formatPermissionSummary(
+                      user.role,
+                      user.permissions,
+                      user.scopes,
+                      user.maskSubscriptionUrl
+                    )}
                   </p>
                 </div>
               </div>

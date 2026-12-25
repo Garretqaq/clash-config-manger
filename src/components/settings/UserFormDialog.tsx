@@ -66,6 +66,7 @@ export function UserFormDialog({
   const [enabled, setEnabled] = useState(true)
   const [permissions, setPermissions] = useState<ModulePermissions>({ ...EMPTY_PERMISSIONS })
   const [scopes, setScopes] = useState<ModuleScopes>({ ...DEFAULT_OWN_SCOPES })
+  const [maskSubscriptionUrl, setMaskSubscriptionUrl] = useState(true)
   const [autoHint, setAutoHint] = useState("")
   const [error, setError] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -79,14 +80,16 @@ export function UserFormDialog({
       setEnabled(editingUser.enabled)
       setPermissions({ ...editingUser.permissions })
       setScopes({ ...editingUser.scopes })
+      setMaskSubscriptionUrl(Boolean(editingUser.maskSubscriptionUrl))
     } else {
       setUsername("")
       setPassword("")
       setRemark("")
       setEnabled(true)
-      // 默认给出安全的最小权限，配置/分享默认仅自己范围
+      // 默认给出安全的最小权限，配置/分享默认仅自己范围且脱敏机场链接
       setPermissions({ ...EMPTY_PERMISSIONS, configs: "read", shares: "read" })
       setScopes({ ...DEFAULT_OWN_SCOPES })
+      setMaskSubscriptionUrl(true)
     }
     setShowPassword(false)
     setAutoHint("")
@@ -111,6 +114,7 @@ export function UserFormDialog({
     if (!preset) return
     setPermissions({ ...preset.permissions })
     setScopes({ ...preset.scopes })
+    setMaskSubscriptionUrl(preset.maskSubscriptionUrl)
     setAutoHint(`已应用预设「${preset.label}」：${preset.description}`)
   }
 
@@ -141,7 +145,7 @@ export function UserFormDialog({
         : "/api/users"
       const method = isEditing ? "PATCH" : "POST"
       const payload = isEditing
-        ? { remark: remark.trim(), enabled, permissions, scopes }
+        ? { remark: remark.trim(), enabled, permissions, scopes, maskSubscriptionUrl }
         : {
             username: username.trim(),
             password,
@@ -149,6 +153,7 @@ export function UserFormDialog({
             enabled,
             permissions,
             scopes,
+            maskSubscriptionUrl,
           }
 
       const res = await fetch(url, {
@@ -404,7 +409,24 @@ export function UserFormDialog({
               })}
             </div>
 
+            <div className="flex items-center justify-between gap-3 rounded-md border bg-muted/25 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium text-foreground">脱敏机场链接</p>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  隐藏订阅原始 URL；该账号保存、预览及动态分享配置时，系统会自动把直连订阅改写为本系统中转链接。
+                </p>
+              </div>
+              <Switch
+                checked={maskSubscriptionUrl}
+                onCheckedChange={setMaskSubscriptionUrl}
+                aria-label="脱敏机场链接"
+              />
+            </div>
+
             <div className="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
+              <p>
+                · 免订阅权限编辑配置：即使将「订阅管理」设为「不可访问」，只要拥有「配置管理-可管理」，子账号仍可通过脱敏引用创建并保存配置（无法看到订阅菜单与机场原始链接）。
+              </p>
               <p>
                 · 严格只读：所有增删改、节点/通道测速、查出口 IP、订阅同步、规则集刷新、切换节点与网关启停均需要「可管理」。
               </p>

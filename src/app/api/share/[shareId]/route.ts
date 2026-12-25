@@ -2,7 +2,11 @@ import { createHash, timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
-import { canAccessOwnedResource } from '@/lib/permissions'
+import {
+  canAccessOwnedResource,
+  parsePermissions,
+  shouldMaskSubscriptionUrls,
+} from '@/lib/permissions'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { publicLimiter, getClientIp } from '@/lib/rate-limit'
 import { ClashGenerator } from '@/lib/clash-generator'
@@ -81,21 +85,13 @@ export async function PATCH(
 
     const shareLink = await prisma.shareLink.findUnique({
       where: { shareId: shareId.trim() },
-      include: { sharedWith: { select: { userId: true } } },
     })
 
     if (!shareLink) {
       return NextResponse.json({ error: '分享链接不存在' }, { status: 404 })
     }
 
-    if (
-      !canAccessOwnedResource(
-        auth.user,
-        'shares',
-        shareLink.ownerId,
-        shareLink.sharedWith.map((item) => item.userId)
-      )
-    ) {
+    if (!canAccessOwnedResource(auth.user, 'shares', shareLink.ownerId)) {
       return NextResponse.json({ error: '无权修改他人的分享链接' }, { status: 403 })
     }
 
@@ -151,6 +147,9 @@ export async function GET(
     // Find share link
     const shareLink = await prisma.shareLink.findUnique({
       where: { shareId },
+      include: {
+        owner: { select: { role: true, maskSubscriptionUrl: true, permissions: true } },
+      },
     })
 
     if (!shareLink) {
@@ -183,6 +182,9 @@ export async function GET(
     if (shareLink.isDynamic && shareLink.configId) {
       const config = await prisma.config.findUnique({
         where: { id: shareLink.configId },
+        include: {
+          owner: { select: { role: true, maskSubscriptionUrl: true, permissions: true } },
+        },
       })
 
       if (!config) {
@@ -221,11 +223,26 @@ export async function GET(
       }
 
       const baseUrl = getTrustedBaseUrl(request)
+      const configOwnerNeedsMask = config.owner
+        ? shouldMaskSubscriptionUrls({
+            role: config.owner.role === 'admin' ? 'admin' : 'user',
+            maskSubscriptionUrl: config.owner.maskSubscriptionUrl,
+            permissions: parsePermissions(config.owner.permissions),
+          })
+        : false
+      const shareOwnerNeedsMask = shareLink.owner
+        ? shouldMaskSubscriptionUrls({
+            role: shareLink.owner.role === 'admin' ? 'admin' : 'user',
+            maskSubscriptionUrl: shareLink.owner.maskSubscriptionUrl,
+            permissions: parsePermissions(shareLink.owner.permissions),
+          })
+        : false
       // 按最新节点数据、代理集与规则集库定义重新生成（配置保存后与模板分叉，content 作骨架）
       const { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames } =
         await resolveProxies(nodeMapping, {
           baseUrl,
           existingContent: config.content,
+          forceRelay: configOwnerNeedsMask || shareOwnerNeedsMask,
         })
       if (duplicateProxyNames.length > 0) {
         // 不把节点名暴露给公开分享的访问者

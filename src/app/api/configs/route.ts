@@ -1,9 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
+import { nanoid } from 'nanoid'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
-import { canAccessOwnedResource, isOwnScopeOnly } from '@/lib/permissions'
+import {
+  canAccessOwnedResource,
+  isOwnScopeOnly,
+  parsePermissions,
+  shouldMaskSubscriptionUrls,
+} from '@/lib/permissions'
+import { sanitizeProxyProvidersInYaml } from '@/lib/clash-proxy-providers'
 import {
   parseRuleProvidersMap,
   serializeRuleProviders,
@@ -128,6 +135,35 @@ function toProvidersMap(
   return serializeRuleProviders(items, baseUrl ? { baseUrl } : undefined)
 }
 
+async function sanitizeConfigsForUser<T extends { content: string }>(
+  configs: T[],
+  user: Parameters<typeof shouldMaskSubscriptionUrls>[0],
+  baseUrl: string
+): Promise<T[]> {
+  if (!shouldMaskSubscriptionUrls(user)) return configs
+  if (!configs.some((c) => c.content.includes('proxy-providers'))) return configs
+
+  const subscriptionsRaw = await prisma.subscription.findMany({
+    select: { id: true, name: true, url: true, providerToken: true },
+  })
+  const subscriptions = await Promise.all(
+    subscriptionsRaw.map(async (sub) => {
+      if (sub.providerToken?.trim()) return sub
+      const token = nanoid(32)
+      await prisma.subscription.update({
+        where: { id: sub.id },
+        data: { providerToken: token },
+      })
+      return { ...sub, providerToken: token }
+    })
+  )
+
+  return configs.map((config) => ({
+    ...config,
+    content: sanitizeProxyProvidersInYaml(config.content, subscriptions, baseUrl),
+  }))
+}
+
 // GET /api/configs - 获取所有配置或单个配置
 export async function GET(request: NextRequest) {
   const auth = await requireAuth(request, { module: 'configs', level: 'read' })
@@ -136,6 +172,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id')
+    const baseUrl = getTrustedBaseUrl(request)
 
     if (id) {
       const config = await prisma.config.findUnique({
@@ -160,9 +197,14 @@ export async function GET(request: NextRequest) {
 
       // 懒迁移：旧配置的内联规则集收养进库，并返回实时定义供编辑器使用
       const resolved = await adoptConfigRuleProviders(config)
+      const [sanitized] = await sanitizeConfigsForUser(
+        [formatConfigResponse(config)],
+        auth.user,
+        baseUrl
+      )
 
       return NextResponse.json({
-        ...formatConfigResponse(config),
+        ...sanitized,
         ruleProviderIds: resolved.ids,
         ruleProviders: resolved.providers,
       })
@@ -188,7 +230,12 @@ export async function GET(request: NextRequest) {
       },
     })
 
-    return NextResponse.json(configs.map(formatConfigResponse))
+    const sanitizedList = await sanitizeConfigsForUser(
+      configs.map(formatConfigResponse),
+      auth.user,
+      baseUrl
+    )
+    return NextResponse.json(sanitizedList)
   } catch (error) {
     console.error('获取配置失败:', error)
     return NextResponse.json({ error: '获取配置失败' }, { status: 500 })
@@ -355,6 +402,7 @@ export async function POST(request: NextRequest) {
       nodeMapping: validNodeMapping,
       groupMeta,
       baseUrl,
+      forceRelay: shouldMaskSubscriptionUrls(auth.user),
       rules,
       ruleProviders: providersMap,
       dns,
@@ -420,7 +468,10 @@ export async function PUT(request: NextRequest) {
 
     const existingConfig = await prisma.config.findUnique({
       where: { id: id.trim() },
-      include: { sharedWith: { select: { userId: true } } },
+      include: {
+        sharedWith: { select: { userId: true } },
+        owner: { select: { role: true, maskSubscriptionUrl: true, permissions: true } },
+      },
     })
 
     if (!existingConfig) {
@@ -514,11 +565,20 @@ export async function PUT(request: NextRequest) {
           : undefined
     }
 
+    const ownerNeedsMask = existingConfig.owner
+      ? shouldMaskSubscriptionUrls({
+          role: existingConfig.owner.role === 'admin' ? 'admin' : 'user',
+          maskSubscriptionUrl: existingConfig.owner.maskSubscriptionUrl,
+          permissions: parsePermissions(existingConfig.owner.permissions),
+        })
+      : false
+
     const buildResult = await buildConfigContent({
       skeletonContent,
       nodeMapping: validNodeMapping,
       groupMeta,
       baseUrl,
+      forceRelay: shouldMaskSubscriptionUrls(auth.user) || ownerNeedsMask,
       rules,
       ruleProviders: providersMap,
       dns,

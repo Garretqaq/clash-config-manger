@@ -92,7 +92,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "数据范围配置格式无效" }, { status: 400 });
   }
 
+  if (
+    record.maskSubscriptionUrl !== undefined &&
+    typeof record.maskSubscriptionUrl !== "boolean"
+  ) {
+    return NextResponse.json({ error: "脱敏机场链接参数无效" }, { status: 400 });
+  }
+
   const enabled = record.enabled ?? true;
+  const maskSubscriptionUrl = record.maskSubscriptionUrl ?? true;
   const permissions = normalizePermissionsInput(record.permissions);
   // 新建子账号默认采用「仅自己」范围，避免误暴露他人配置/分享
   const scopes = normalizeScopesInput(record.scopes, "own");
@@ -117,6 +125,7 @@ export async function POST(request: NextRequest) {
         remark: remarkResult.value,
         permissions: serializePermissions(permissions),
         scopes: serializeScopes(scopes),
+        maskSubscriptionUrl,
         tokenVersion: 0,
       },
       select: {
@@ -127,6 +136,7 @@ export async function POST(request: NextRequest) {
         remark: true,
         permissions: true,
         scopes: true,
+        maskSubscriptionUrl: true,
         lastLoginAt: true,
         createdAt: true,
         updatedAt: true,

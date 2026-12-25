@@ -124,12 +124,10 @@ export async function GET(
       },
     })
 
-    const isRelayEffective =
-      subscription !== null &&
-      (subscription.proxyMode === 'relay' || !subscription.url.trim())
-
-    if (!subscription || !subscription.enabled || !isRelayEffective) {
-      return new NextResponse('代理集不存在或未启用中转', {
+    // 持有有效 32 位 providerToken 且订阅启用时允许中转下发，
+    // 兼容为脱敏子账号强制改写为中转链接的直连订阅。
+    if (!subscription || !subscription.enabled) {
+      return new NextResponse('代理集不存在或已禁用', {
         status: 404,
         headers: NO_STORE_HEADERS,
       })

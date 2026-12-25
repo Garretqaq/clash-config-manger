@@ -13,7 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Trash2, Copy, Search, Loader2, Pencil, Share2 as Share2Icon, Users } from "lucide-react"
+import { Trash2, Copy, Search, Loader2, Pencil, Share2 as Share2Icon } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import {
@@ -27,8 +27,7 @@ import {
 import { Label } from "@/components/ui/label"
 import { EmptyState, PageLoading } from "@/components/ui/states"
 import { useAuth } from "@/contexts/AuthContext"
-import { ResourceAccessDialog } from "@/components/settings/ResourceAccessDialog"
-import type { ShareLink, SharedUserSummary } from "@/lib/types"
+import type { ShareLink } from "@/lib/types"
 import { formatDate, copyToClipboard } from "@/lib/utils"
 
 interface ShareLinkWithStatus extends ShareLink {
@@ -48,11 +47,10 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 export default function SharesPage() {
-  const { user, isAdmin, canWrite, isOwnOnly } = useAuth()
+  const { user, canWrite, isOwnOnly } = useAuth()
   const canWriteShares = canWrite("shares")
   const sharesOwnOnly = isOwnOnly("shares")
   const [ownerFilter, setOwnerFilter] = useState<string>("all")
-  const [assignLink, setAssignLink] = useState<ShareLinkWithStatus | null>(null)
   const [shareLinks, setShareLinks] = useState<ShareLinkWithStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
@@ -294,7 +292,7 @@ export default function SharesPage() {
       <PageHeader
         title="分享管理"
         description={
-          sharesOwnOnly ? "仅显示你创建的及管理员分配给你的分享链接" : "管理已分享的配置文件链接"
+          sharesOwnOnly ? "仅显示并管理你创建的分享链接" : "管理已分享的配置文件链接"
         }
       >
         {canWriteShares && visibleSelectedIds.length > 0 && (
@@ -406,35 +404,14 @@ export default function SharesPage() {
                       </td>
                     )}
                     <td className="max-w-[220px] truncate px-3 py-2 text-[13px] font-medium text-foreground">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate">
-                          {link.title || <span className="text-muted-foreground">—</span>}
-                        </span>
-                        {sharesOwnOnly && link.ownerId && link.ownerId !== user?.id && (
-                          <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px] font-normal">
-                            分配给我
-                          </Badge>
-                        )}
-                      </div>
+                      {link.title || <span className="text-muted-foreground">—</span>}
                     </td>
                     <td className="hidden max-w-[220px] truncate px-3 py-2 text-[13px] text-muted-foreground md:table-cell">
                       {link.configName || "—"}
                     </td>
                     {!sharesOwnOnly && (
-                      <td className="hidden max-w-[160px] px-3 py-2 text-[12px] text-muted-foreground md:table-cell">
-                        <div className="flex items-center gap-1">
-                          <span className="truncate">{link.ownerName || "—"}</span>
-                          {isAdmin && (link.sharedUsers?.length ?? 0) > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setAssignLink(link)}
-                              title={`已分配给：${link.sharedUsers!.map((u) => u.username).join("、")}`}
-                              className="inline-flex shrink-0 items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/15"
-                            >
-                              +{link.sharedUsers!.length}
-                            </button>
-                          )}
-                        </div>
+                      <td className="hidden max-w-[140px] truncate px-3 py-2 text-[12px] text-muted-foreground md:table-cell">
+                        {link.ownerName || "—"}
                       </td>
                     )}
                     <td className="hidden px-3 py-2 sm:table-cell">
@@ -467,17 +444,6 @@ export default function SharesPage() {
                         >
                           <Copy />
                         </Button>
-                        {isAdmin && (
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => setAssignLink(link)}
-                            title="分配给用户"
-                            aria-label="分配给用户"
-                          >
-                            <Users />
-                          </Button>
-                        )}
                         {canWriteShares && (
                           <>
                             <Button
@@ -538,26 +504,6 @@ export default function SharesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* 定向分配对话框 */}
-      {assignLink && (
-        <ResourceAccessDialog
-          open={true}
-          onOpenChange={(open) => !open && setAssignLink(null)}
-          resourceModule="shares"
-          resourceName={assignLink.title || assignLink.configName || assignLink.shareId}
-          ownerId={assignLink.ownerId}
-          initialSharedUsers={assignLink.sharedUsers}
-          saveEndpoint={`/api/share/${encodeURIComponent(assignLink.shareId)}/access`}
-          onSaved={(sharedUsers: SharedUserSummary[]) => {
-            setShareLinks((prev) =>
-              prev.map((item) =>
-                item.shareId === assignLink.shareId ? { ...item, sharedUsers } : item
-              )
-            )
-          }}
-        />
-      )}
     </div>
   )
 }

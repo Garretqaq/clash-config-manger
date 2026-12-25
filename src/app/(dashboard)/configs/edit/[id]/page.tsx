@@ -137,17 +137,15 @@ export default function EditConfigPage() {
   const { canRead, canWrite } = useAuth()
   const canReadNodes = canRead("nodes")
   const canReadTemplates = canRead("templates")
-  const canReadSubscriptions = canRead("subscriptions")
   const canReadRuleSets = canRead("rule-sets")
   const canWriteRuleSets = canWrite("rule-sets")
   const missingReadDeps = useMemo(() => {
     const list: string[] = []
     if (!canReadNodes) list.push("节点管理")
     if (!canReadTemplates) list.push("模板管理")
-    if (!canReadSubscriptions) list.push("订阅管理")
     if (!canReadRuleSets) list.push("规则集管理")
     return list
-  }, [canReadNodes, canReadTemplates, canReadSubscriptions, canReadRuleSets])
+  }, [canReadNodes, canReadTemplates, canReadRuleSets])
 
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
@@ -205,7 +203,7 @@ export default function EditConfigPage() {
             fetchIf(canReadNodes, "/api/nodes"),
             fetchIf(canReadTemplates, "/api/templates"),
             fetchIf(canReadNodes, "/api/groups"),
-            fetchIf(canReadSubscriptions, "/api/subscriptions"),
+            fetch("/api/subscriptions/references", { signal: controller.signal }),
             fetchIf(canReadRuleSets, "/api/rule-providers"),
             fetchIf(canReadRuleSets, "/api/rule-snippets"),
           ])
@@ -307,7 +305,7 @@ export default function EditConfigPage() {
                     enabled: sub.enabled,
                     namePrefix: sub.namePrefix,
                   })
-                } else if (canReadSubscriptions) {
+                } else {
                   missingSubscriptionCount += 1
                 }
               } else if (typeof item === "object" && item !== null && item.type === "nodeGroup") {
@@ -418,7 +416,7 @@ export default function EditConfigPage() {
     return () => {
       controller.abort()
     }
-  }, [configId, reloadTick, canReadNodes, canReadTemplates, canReadSubscriptions, canReadRuleSets])
+  }, [configId, reloadTick, canReadNodes, canReadTemplates, canReadRuleSets])
 
   const handleRetry = () => {
     setLoadError(null)

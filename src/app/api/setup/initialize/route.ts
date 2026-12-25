@@ -250,6 +250,7 @@ export async function POST(request: NextRequest) {
         enabled: true,
         permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
         scopes: serializeScopes(DEFAULT_ALL_SCOPES),
+        maskSubscriptionUrl: false,
         lastLoginAt: now,
       },
       create: {
@@ -260,6 +261,7 @@ export async function POST(request: NextRequest) {
         remark: "初始管理员",
         permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
         scopes: serializeScopes(DEFAULT_ALL_SCOPES),
+        maskSubscriptionUrl: false,
         tokenVersion: 0,
         lastLoginAt: now,
       },

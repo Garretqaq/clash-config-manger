@@ -627,7 +627,6 @@ export default function GeneratedConfigsPage() {
         <ResourceAccessDialog
           open={true}
           onOpenChange={(open) => !open && setAssignConfig(null)}
-          resourceModule="configs"
           resourceName={assignConfig.name}
           ownerId={assignConfig.ownerId}
           initialSharedUsers={assignConfig.sharedUsers}

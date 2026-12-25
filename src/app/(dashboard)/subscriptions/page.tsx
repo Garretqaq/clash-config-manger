@@ -608,7 +608,11 @@ export default function SubscriptionsPage() {
                       </span>
                     </div>
                     <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                      {hasUrl ? sub.url : "本地 YAML 导入（通过本系统中转下发）"}
+                      {hasUrl
+                        ? sub.urlMasked
+                          ? `${sub.url}（机场链接已脱敏）`
+                          : sub.url
+                        : "本地 YAML 导入（通过本系统中转下发）"}
                     </p>
                   </div>
 

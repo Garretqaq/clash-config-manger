@@ -70,6 +70,7 @@ export interface Subscription {
   id: string
   name: string
   url: string
+  urlMasked?: boolean
   enabled: boolean
   providerToken?: string | null
   proxyMode?: 'direct' | 'relay' | string
@@ -253,7 +254,6 @@ export interface ShareLink {
   isDynamic: boolean
   ownerId?: string | null
   ownerName?: string | null
-  sharedUsers?: SharedUserSummary[]
   createdAt: string
 }
 

@@ -19,12 +19,14 @@ import {
   hasPermission,
   isOwnScopeOnly,
   isScopedModule,
+  maskUrlText,
   normalizePermissionsInput,
   normalizeScopesInput,
   parsePermissions,
   parseScopes,
   serializePermissions,
   serializeScopes,
+  shouldMaskSubscriptionUrls,
 } from './permissions'
 
 // 1. 模块列表与默认权限常量
@@ -93,7 +95,6 @@ for (const mod of PERMISSION_MODULES) {
 {
   assert.deepStrictEqual(MODULE_WRITE_DEPENDENCIES.configs, [
     'nodes',
-    'subscriptions',
     'templates',
     'rule-sets',
   ])
@@ -105,11 +106,11 @@ for (const mod of PERMISSION_MODULES) {
   const upgraded = applyWriteDependencies(base, 'configs', 'write')
   assert.strictEqual(upgraded.permissions.configs, 'write')
   assert.strictEqual(upgraded.permissions.nodes, 'read')
-  assert.strictEqual(upgraded.permissions.subscriptions, 'read')
+  assert.strictEqual(upgraded.permissions.subscriptions, 'none')
   assert.strictEqual(upgraded.permissions.templates, 'write') // 已有 write 不降级
   assert.strictEqual(upgraded.permissions['rule-sets'], 'read')
   assert.strictEqual(upgraded.permissions['proxy-gateway'], 'none')
-  assert.deepStrictEqual(upgraded.autoUpgraded, ['nodes', 'subscriptions', 'rule-sets'])
+  assert.deepStrictEqual(upgraded.autoUpgraded, ['nodes', 'rule-sets'])
 
   const gw = applyWriteDependencies(EMPTY_PERMISSIONS, 'proxy-gateway', 'write')
   assert.strictEqual(gw.permissions['proxy-gateway'], 'write')
@@ -130,6 +131,7 @@ for (const mod of PERMISSION_MODULES) {
   assert.strictEqual(presetMap.configs_and_shares.configs, 'write')
   assert.strictEqual(presetMap.configs_and_shares.shares, 'write')
   assert.strictEqual(presetMap.configs_and_shares.nodes, 'read')
+  assert.strictEqual(presetMap.configs_and_shares.subscriptions, 'none')
   assert.strictEqual(presetMap.configs_and_shares['proxy-gateway'], 'none')
   assert.strictEqual(presetMap.proxy_gateway_read['proxy-gateway'], 'read')
   assert.strictEqual(presetMap.proxy_gateway_read.nodes, 'none')
@@ -281,6 +283,57 @@ for (const mod of PERMISSION_MODULES) {
     ),
     '2 项可管理'
   )
+  assert.strictEqual(
+    formatPermissionSummary(
+      'user',
+      { ...EMPTY_PERMISSIONS, configs: 'write', shares: 'write' },
+      DEFAULT_OWN_SCOPES,
+      true
+    ),
+    '2 项可管理（配置/分享仅自己，脱敏链接）'
+  )
+}
+
+// 9. 脱敏机场链接判定与 URL 掩码
+{
+  assert.strictEqual(
+    shouldMaskSubscriptionUrls({
+      role: 'admin',
+      maskSubscriptionUrl: true,
+      permissions: EMPTY_PERMISSIONS,
+    }),
+    false
+  )
+  assert.strictEqual(
+    shouldMaskSubscriptionUrls({
+      role: 'user',
+      maskSubscriptionUrl: false,
+      permissions: { ...EMPTY_PERMISSIONS, subscriptions: 'none', configs: 'write' },
+    }),
+    true
+  )
+  assert.strictEqual(
+    shouldMaskSubscriptionUrls({
+      role: 'user',
+      maskSubscriptionUrl: true,
+      permissions: { ...EMPTY_PERMISSIONS, subscriptions: 'read' },
+    }),
+    true
+  )
+  assert.strictEqual(
+    shouldMaskSubscriptionUrls({
+      role: 'user',
+      maskSubscriptionUrl: false,
+      permissions: { ...EMPTY_PERMISSIONS, subscriptions: 'read' },
+    }),
+    false
+  )
+  assert.strictEqual(maskUrlText(''), '')
+  const masked = maskUrlText('https://airport.example.com/api/v1/client/subscribe?token=secret123')
+  assert.ok(masked.startsWith('https://'))
+  assert.ok(!masked.includes('secret123'))
+  assert.ok(!masked.includes('subscribe'))
+  assert.strictEqual(maskUrlText('not-a-url'), '••••')
 }
 
 console.log('permissions.check.ts 全部通过')

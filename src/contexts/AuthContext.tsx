@@ -16,6 +16,7 @@ import {
   getResourceScope,
   hasPermission,
   isOwnScopeOnly,
+  shouldMaskSubscriptionUrls,
 } from "@/lib/permissions";
 
 export interface User {
@@ -26,6 +27,7 @@ export interface User {
   remark: string;
   permissions: ModulePermissions;
   scopes: ModuleScopes;
+  maskSubscriptionUrl: boolean;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -65,6 +67,7 @@ interface AuthContextType {
   canWrite: (mod: PermissionModule) => boolean;
   getScope: (mod: ScopedModule) => ResourceScope;
   isOwnOnly: (mod: ScopedModule) => boolean;
+  maskSubscriptionUrls: boolean;
   setCurrentUser: (user: User) => void;
   login: (username: string, password: string, captchaId?: string, captchaCode?: string) => Promise<User>;
   logout: () => Promise<void>;
@@ -109,6 +112,7 @@ function normalizeUserPayload(raw: unknown): User | null {
     remark: typeof r.remark === "string" ? r.remark : "",
     permissions,
     scopes,
+    maskSubscriptionUrl: role === "admin" ? false : Boolean(r.maskSubscriptionUrl),
     lastLoginAt: typeof r.lastLoginAt === "string" ? r.lastLoginAt : null,
     createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
@@ -231,6 +235,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           remark: "",
           permissions: { ...EMPTY_PERMISSIONS },
           scopes: { ...DEFAULT_ALL_SCOPES },
+          maskSubscriptionUrl: true,
           lastLoginAt: null,
           createdAt: "",
           updatedAt: "",
@@ -323,6 +328,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const maskSubscriptionUrls = useMemo(
+    () => shouldMaskSubscriptionUrls(user),
+    [user]
+  );
+
   const defaultLandingPath = useMemo(() => getDefaultLandingPath(user), [user]);
 
   return (
@@ -337,6 +347,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         canWrite,
         getScope,
         isOwnOnly,
+        maskSubscriptionUrls,
         setCurrentUser,
         login,
         logout,

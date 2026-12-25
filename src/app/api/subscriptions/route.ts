@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { nanoid } from 'nanoid'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { maskUrlText, shouldMaskSubscriptionUrls } from '@/lib/permissions'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { ClashParser } from '@/lib/clash-parser'
 import {
@@ -298,12 +299,16 @@ export async function GET(request: NextRequest) {
       },
     })
 
+    const maskUrls = shouldMaskSubscriptionUrls(auth.user)
     const withRelayUrls = await Promise.all(
       subscriptions.map(async (sub) => {
         const token = await ensureProviderToken(sub)
         const fetchProxyConfig = parseFetchProxy(sub.fetchProxy)
+        const hasUrl = Boolean(sub.url && sub.url.trim())
         return {
           ...sub,
+          url: maskUrls && hasUrl ? maskUrlText(sub.url) : sub.url,
+          ...(maskUrls ? { urlMasked: true, proxyMode: 'relay' } : {}),
           providerToken: token,
           relayUrl: buildRelayUrl(baseUrl, token),
           fetchProxy: toFetchProxyPayload(

@@ -143,17 +143,15 @@ export default function ConfigsPage() {
   const { canRead, canWrite } = useAuth()
   const canReadNodes = canRead("nodes")
   const canReadTemplates = canRead("templates")
-  const canReadSubscriptions = canRead("subscriptions")
   const canReadRuleSets = canRead("rule-sets")
   const canWriteRuleSets = canWrite("rule-sets")
   const missingReadDeps = useMemo(() => {
     const list: string[] = []
     if (!canReadNodes) list.push("节点管理")
     if (!canReadTemplates) list.push("模板管理")
-    if (!canReadSubscriptions) list.push("订阅管理")
     if (!canReadRuleSets) list.push("规则集管理")
     return list
-  }, [canReadNodes, canReadTemplates, canReadSubscriptions, canReadRuleSets])
+  }, [canReadNodes, canReadTemplates, canReadRuleSets])
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
@@ -353,7 +351,7 @@ export default function ConfigsPage() {
             fetchIf(canReadNodes, "/api/nodes"),
             fetchIf(canReadTemplates, "/api/templates"),
             fetchIf(canReadNodes, "/api/groups"),
-            fetchIf(canReadSubscriptions, "/api/subscriptions"),
+            fetch("/api/subscriptions/references", { signal: controller.signal }),
             fetchIf(canReadRuleSets, "/api/rule-providers"),
             fetchIf(canReadRuleSets, "/api/rule-snippets"),
           ])
@@ -424,7 +422,6 @@ export default function ConfigsPage() {
     reloadTick,
     canReadNodes,
     canReadTemplates,
-    canReadSubscriptions,
     canReadRuleSets,
   ])
 

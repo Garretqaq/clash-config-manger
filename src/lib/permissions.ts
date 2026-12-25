@@ -32,6 +32,7 @@ export interface PermissionPreset {
   description: string
   permissions: ModulePermissions
   scopes: ModuleScopes
+  maskSubscriptionUrl: boolean
 }
 
 export interface PermissionRequirement {
@@ -124,7 +125,7 @@ export const FULL_ADMIN_PERMISSIONS: ModulePermissions = {
  * 避免意外暴露代理通道凭据，改由表单提示由管理员决定。
  */
 export const MODULE_WRITE_DEPENDENCIES: Partial<Record<PermissionModule, readonly PermissionModule[]>> = {
-  configs: ['nodes', 'subscriptions', 'templates', 'rule-sets'],
+  configs: ['nodes', 'templates', 'rule-sets'],
   'proxy-gateway': ['nodes'],
 }
 
@@ -135,14 +136,15 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
     description: '全部 7 个业务模块均可管理（配置与分享为全部范围），不含系统设置与账号管理',
     permissions: { ...FULL_ADMIN_PERMISSIONS },
     scopes: { ...DEFAULT_ALL_SCOPES },
+    maskSubscriptionUrl: false,
   },
   {
     id: 'configs_and_shares',
     label: '配置与分享',
-    description: '仅管理自己创建的配置与分享，依赖的节点/订阅/模板/规则集为只读',
+    description: '仅管理自己的配置与分享，隐藏订阅菜单并脱敏机场链接',
     permissions: {
       nodes: 'read',
-      subscriptions: 'read',
+      subscriptions: 'none',
       configs: 'write',
       shares: 'write',
       templates: 'read',
@@ -150,6 +152,7 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
       'proxy-gateway': 'none',
     },
     scopes: { ...DEFAULT_OWN_SCOPES },
+    maskSubscriptionUrl: true,
   },
   {
     id: 'proxy_gateway_read',
@@ -160,6 +163,7 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
       'proxy-gateway': 'read',
     },
     scopes: { ...DEFAULT_OWN_SCOPES },
+    maskSubscriptionUrl: true,
   },
   {
     id: 'readonly_all',
@@ -175,6 +179,7 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
       'proxy-gateway': 'read',
     },
     scopes: { ...DEFAULT_ALL_SCOPES },
+    maskSubscriptionUrl: false,
   },
 ]
 
@@ -392,10 +397,51 @@ export function getRequiredPermissionForPathname(pathname: string): PermissionRe
   return null
 }
 
+export function shouldMaskSubscriptionUrls(
+  user:
+    | {
+        role: UserRole
+        maskSubscriptionUrl?: boolean
+        permissions?: ModulePermissions | null
+      }
+    | null
+    | undefined
+): boolean {
+  if (!user) return true
+  if (user.role === 'admin') return false
+  if (user.maskSubscriptionUrl === true) return true
+  if (user.permissions && user.permissions.subscriptions === 'none') return true
+  return false
+}
+
+export function maskUrlText(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    const host = parsed.hostname
+    let maskedHost = '***'
+    if (host.includes('.')) {
+      const parts = host.split('.')
+      const tld = parts.pop() ?? ''
+      const label = parts.join('.')
+      const maskedLabel =
+        label.length <= 2 ? `${label[0] ?? '*'}***` : `${label[0]}***${label[label.length - 1]}`
+      maskedHost = `${maskedLabel}.${tld}`
+    } else if (host.length > 0) {
+      maskedHost = `${host[0]}***`
+    }
+    return `${parsed.protocol}//${maskedHost}/••••`
+  } catch {
+    return '••••'
+  }
+}
+
 export function formatPermissionSummary(
   role: UserRole,
   permissions: ModulePermissions,
-  scopes?: ModuleScopes | null
+  scopes?: ModuleScopes | null,
+  maskSubscriptionUrl?: boolean
 ): string {
   if (role === 'admin') return '全部权限（唯一管理员）'
   const writeCount = PERMISSION_MODULES.filter((m) => permissions[m.key] === 'write').length
@@ -405,6 +451,7 @@ export function formatPermissionSummary(
   if (writeCount > 0) parts.push(`${writeCount} 项可管理`)
   if (readCount > 0) parts.push(`${readCount} 项只读`)
 
+  const notes: string[] = []
   const ownLabels: string[] = []
   if (permissions.configs !== 'none' && scopes?.configs === 'own') {
     ownLabels.push('配置')
@@ -412,6 +459,15 @@ export function formatPermissionSummary(
   if (permissions.shares !== 'none' && scopes?.shares === 'own') {
     ownLabels.push('分享')
   }
+  if (ownLabels.length > 0) {
+    notes.push(`${ownLabels.join('/')}仅自己`)
+  }
+  if (
+    maskSubscriptionUrl &&
+    (permissions.configs !== 'none' || permissions.subscriptions !== 'none')
+  ) {
+    notes.push('脱敏链接')
+  }
   const base = parts.join(' · ')
-  return ownLabels.length > 0 ? `${base}（${ownLabels.join('/')}仅自己）` : base
+  return notes.length > 0 ? `${base}（${notes.join('，')}）` : base
 }

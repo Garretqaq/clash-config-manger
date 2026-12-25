@@ -237,7 +237,12 @@ export function AccountManagementSection() {
                         </div>
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">
-                        {formatPermissionSummary(item.role, item.permissions, item.scopes)}
+                        {formatPermissionSummary(
+                          item.role,
+                          item.permissions,
+                          item.scopes,
+                          item.maskSubscriptionUrl
+                        )}
                       </td>
                       <td className="px-4 py-3 text-[12px] text-muted-foreground">
                         {formatDateTime(item.lastLoginAt)}

@@ -70,6 +70,7 @@ export async function PATCH(
       enabled?: boolean;
       permissions?: string;
       scopes?: string;
+      maskSubscriptionUrl?: boolean;
       passwordHash?: string;
       tokenVersion?: { increment: number };
     } = {};
@@ -123,6 +124,13 @@ export async function PATCH(
       data.scopes = serializeScopes(merged);
     }
 
+    if (record.maskSubscriptionUrl !== undefined) {
+      if (typeof record.maskSubscriptionUrl !== "boolean") {
+        return NextResponse.json({ error: "脱敏机场链接参数无效" }, { status: 400 });
+      }
+      data.maskSubscriptionUrl = record.maskSubscriptionUrl;
+    }
+
     if (record.password !== undefined) {
       const passwordResult = validatePassword(record.password, "新密码");
       if (!passwordResult.valid) {
@@ -151,6 +159,7 @@ export async function PATCH(
         remark: true,
         permissions: true,
         scopes: true,
+        maskSubscriptionUrl: true,
         lastLoginAt: true,
         createdAt: true,
         updatedAt: true,

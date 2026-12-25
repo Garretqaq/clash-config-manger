@@ -7,6 +7,7 @@ import {
   compileClashRegex,
   extractRelayBaseUrlFromContent,
   parseProxyGroupMeta,
+  sanitizeProxyProvidersInYaml,
   validateProxyGroupMeta,
   type SubscriptionProviderInput,
 } from './clash-proxy-providers'
@@ -282,6 +283,66 @@ rule-providers:
 `),
     null
   )
+}
+
+// forceRelay 强制把直连订阅改写为中转链接
+{
+  const forced = buildProxyProvidersMap(
+    [
+      {
+        id: 'sub_direct_1',
+        name: '直连机场',
+        url: 'https://secret.airport.example/sub?token=topsecret',
+        enabled: true,
+        providerToken: 'tok_forced_1',
+        proxyMode: 'direct',
+        interval: 3600,
+        namePrefix: '[A] ',
+        filter: 'HK',
+        excludeFilter: '',
+      },
+    ],
+    { baseUrl: 'https://panel.example.com', forceRelay: true }
+  )
+  const entry = forced.proxyProviders['直连机场'] as Record<string, unknown>
+  assert.strictEqual(entry.url, 'https://panel.example.com/api/proxy-provider/tok_forced_1')
+  assert.strictEqual(entry.header, undefined)
+  assert.strictEqual(entry.override, undefined)
+  assert.strictEqual(entry.filter, undefined)
+}
+
+// sanitizeProxyProvidersInYaml 替换已知直连 URL，掩码未知 URL
+{
+  const rawYaml = `
+proxy-providers:
+  机场A:
+    type: http
+    url: https://secret.airport.example/sub?token=abc123
+    interval: 3600
+    header:
+      User-Agent:
+        - clash-verge/v2.0.3
+  未知机场:
+    type: http
+    url: https://unknown.example.org/link?key=xyz999
+    interval: 3600
+`
+  const sanitized = sanitizeProxyProvidersInYaml(
+    rawYaml,
+    [
+      {
+        id: 'sub1',
+        name: '机场A',
+        url: 'https://secret.airport.example/sub?token=abc123',
+        providerToken: 'tok_sub1',
+      },
+    ],
+    'https://panel.example.com'
+  )
+  assert.ok(sanitized.includes('https://panel.example.com/api/proxy-provider/tok_sub1'))
+  assert.ok(!sanitized.includes('abc123'))
+  assert.ok(!sanitized.includes('xyz999'))
+  assert.ok(!sanitized.includes('User-Agent'))
 }
 
 console.log('clash-proxy-providers.check.ts 全部通过')

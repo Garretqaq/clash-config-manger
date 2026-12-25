@@ -67,10 +67,7 @@ export async function POST(request: NextRequest) {
       const foreignCount = await prisma.shareLink.count({
         where: {
           shareId: { in: uniqueShareIds },
-          AND: [
-            { OR: [{ ownerId: null }, { ownerId: { not: auth.user.id } }] },
-            { sharedWith: { none: { userId: auth.user.id } } },
-          ],
+          OR: [{ ownerId: null }, { ownerId: { not: auth.user.id } }],
         },
       })
       if (foreignCount > 0) {
@@ -82,10 +79,7 @@ export async function POST(request: NextRequest) {
       where: ownOnly
         ? {
             shareId: { in: uniqueShareIds },
-            OR: [
-              { ownerId: auth.user.id },
-              { sharedWith: { some: { userId: auth.user.id } } },
-            ],
+            ownerId: auth.user.id,
           }
         : { shareId: { in: uniqueShareIds } },
     })

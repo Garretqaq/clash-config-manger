@@ -17,13 +17,11 @@ import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { showToast } from "@/components/ui/toast"
 import type { User } from "@/contexts/AuthContext"
-import type { ScopedModule } from "@/lib/permissions"
 import type { SharedUserSummary } from "@/lib/types"
 
 interface ResourceAccessDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  resourceModule: ScopedModule
   resourceName: string
   ownerId?: string | null
   initialSharedUsers?: SharedUserSummary[]
@@ -31,12 +29,12 @@ interface ResourceAccessDialogProps {
   onSaved: (sharedUsers: SharedUserSummary[]) => void
 }
 
-function getModulePermissionHint(user: User, mod: ScopedModule): {
+function getConfigPermissionHint(user: User): {
   label: string
   variant: "default" | "secondary" | "outline"
 } {
-  const level = user.permissions[mod] ?? "none"
-  const scope = user.scopes[mod] ?? "all"
+  const level = user.permissions.configs ?? "none"
+  const scope = user.scopes.configs ?? "all"
   if (level === "none") {
     return { label: "无模块权限", variant: "outline" }
   }
@@ -53,7 +51,6 @@ function getModulePermissionHint(user: User, mod: ScopedModule): {
 export function ResourceAccessDialog({
   open,
   onOpenChange,
-  resourceModule,
   resourceName,
   ownerId,
   initialSharedUsers,
@@ -66,8 +63,6 @@ export function ResourceAccessDialog({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [search, setSearch] = useState("")
   const [saving, setSaving] = useState(false)
-
-  const moduleLabel = resourceModule === "configs" ? "配置" : "分享链接"
 
   useEffect(() => {
     if (!open) return
@@ -172,11 +167,10 @@ export function ResourceAccessDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Users className="h-4 w-4 text-primary" />
-            分配{moduleLabel}给指定用户
+            分配配置给指定用户
           </DialogTitle>
           <DialogDescription>
-            将「{resourceName}」分配给选中的子账号。对方能看到并执行的操作跟随其自身的「
-            {moduleLabel === "配置" ? "配置管理" : "分享管理"}」模块权限（只读或可管理）。
+            将「{resourceName}」分配给选中的子账号。对方能看到并执行的操作跟随其自身的「配置管理」模块权限（只读或可管理）。
           </DialogDescription>
         </DialogHeader>
 
@@ -238,7 +232,7 @@ export function ResourceAccessDialog({
                 <div className="divide-y">
                   {filteredUsers.map((u) => {
                     const checked = selectedIds.has(u.id)
-                    const hint = getModulePermissionHint(u, resourceModule)
+                    const hint = getConfigPermissionHint(u)
                     return (
                       <label
                         key={u.id}
@@ -276,7 +270,7 @@ export function ResourceAccessDialog({
             </ScrollArea>
 
             <p className="text-[11px] text-muted-foreground">
-              已选择 {selectedIds.size} 个子账号 · 配置与分享的分配相互独立，不会自动连带。
+              已选择 {selectedIds.size} 个子账号
             </p>
           </div>
         )}

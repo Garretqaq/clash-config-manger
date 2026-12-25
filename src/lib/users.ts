@@ -27,6 +27,7 @@ export interface AuthenticatedUser {
   remark: string;
   permissions: ModulePermissions;
   scopes: ModuleScopes;
+  maskSubscriptionUrl: boolean;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -42,6 +43,7 @@ export interface DbUserRecord {
   remark: string;
   permissions: string;
   scopes: string;
+  maskSubscriptionUrl: boolean;
   tokenVersion: number;
   lastLoginAt: Date | null;
   createdAt: Date;
@@ -67,6 +69,7 @@ export function serializeUser(
     remark: dbUser.remark,
     permissions: getEffectivePermissions(role, parsedPermissions),
     scopes: getEffectiveScopes(role, parsedScopes),
+    maskSubscriptionUrl: role === "admin" ? false : Boolean(dbUser.maskSubscriptionUrl),
     lastLoginAt: dbUser.lastLoginAt ? dbUser.lastLoginAt.toISOString() : null,
     createdAt: dbUser.createdAt.toISOString(),
     updatedAt: dbUser.updatedAt.toISOString(),
@@ -227,6 +230,7 @@ export async function findUserByUsernameInsensitive(
       remark: true,
       permissions: true,
       scopes: true,
+      maskSubscriptionUrl: true,
       tokenVersion: true,
       lastLoginAt: true,
       createdAt: true,
@@ -249,6 +253,7 @@ export async function listAllUsers(): Promise<AuthenticatedUser[]> {
       remark: true,
       permissions: true,
       scopes: true,
+      maskSubscriptionUrl: true,
       lastLoginAt: true,
       createdAt: true,
       updatedAt: true,

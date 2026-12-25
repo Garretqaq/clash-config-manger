@@ -1,5 +1,6 @@
 import yaml from 'js-yaml'
 import type { ClashConfig } from './types'
+import { maskUrlText } from './permissions'
 
 export const PROXY_GROUP_TYPES = ['select', 'url-test', 'fallback', 'load-balance'] as const
 export type ProxyGroupType = (typeof PROXY_GROUP_TYPES)[number]
@@ -382,7 +383,7 @@ export function findConflictingProxyNames(
  */
 export function buildProxyProvidersMap(
   subs: SubscriptionProviderInput[],
-  options: { baseUrl?: string; userAgent?: string } = {}
+  options: { baseUrl?: string; userAgent?: string; forceRelay?: boolean } = {}
 ): {
   proxyProviders: Record<string, object>
   providerKeyBySubId: Map<string, string>
@@ -398,7 +399,8 @@ export function buildProxyProvidersMap(
   for (const sub of subs) {
     if (!sub.enabled) continue
 
-    const effectiveMode = sub.proxyMode === 'relay' || !sub.url.trim() ? 'relay' : 'direct'
+    const effectiveMode =
+      options.forceRelay || sub.proxyMode === 'relay' || !sub.url.trim() ? 'relay' : 'direct'
     let url = ''
     if (effectiveMode === 'relay') {
       if (sub.relayUrl && sub.relayUrl.trim()) {
@@ -472,4 +474,64 @@ export function buildProxyProvidersMap(
   }
 
   return { proxyProviders, providerKeyBySubId }
+}
+
+/**
+ * 将配置 YAML 的 proxy-providers 中暴露的直连机场 URL 替换为本系统中转链接（未匹配到的外部 URL 做掩码脱敏）。
+ * 同时移除可能泄漏机场信息的原始 header/override/filter 等直连参数，保持中转语义一致。
+ */
+export function sanitizeProxyProvidersInYaml(
+  content: string,
+  subscriptions: Array<{ id: string; name: string; url: string; providerToken?: string | null }>,
+  baseUrl?: string
+): string {
+  if (!content || !content.includes('proxy-providers')) return content
+  try {
+    const parsed = yaml.load(content)
+    if (!isPlainObject(parsed) || !isPlainObject(parsed['proxy-providers'])) {
+      return content
+    }
+
+    const normalizedBaseUrl = baseUrl ? baseUrl.replace(/\/+$/, '') : ''
+    const byUrl = new Map<string, string>()
+    const byName = new Map<string, string>()
+
+    for (const sub of subscriptions) {
+      const token = sub.providerToken?.trim()
+      if (!token) continue
+      const relayUrl = normalizedBaseUrl
+        ? `${normalizedBaseUrl}/api/proxy-provider/${token}`
+        : `/api/proxy-provider/${token}`
+      if (sub.url.trim()) {
+        byUrl.set(sub.url.trim(), relayUrl)
+      }
+      if (sub.name.trim()) {
+        byName.set(sub.name.trim(), relayUrl)
+      }
+    }
+
+    let changed = false
+    const providers = parsed['proxy-providers'] as Record<string, unknown>
+    for (const [key, rawEntry] of Object.entries(providers)) {
+      if (!isPlainObject(rawEntry)) continue
+      const rawUrl = typeof rawEntry.url === 'string' ? rawEntry.url.trim() : ''
+      if (!rawUrl) continue
+      if (rawUrl.includes('/api/proxy-provider/')) continue
+
+      const matchedRelay = byUrl.get(rawUrl) ?? byName.get(key.trim())
+      rawEntry.url = matchedRelay ?? maskUrlText(rawUrl)
+      if (matchedRelay) {
+        delete rawEntry.header
+        delete rawEntry.override
+        delete rawEntry.filter
+        delete rawEntry['exclude-filter']
+      }
+      changed = true
+    }
+
+    if (!changed) return content
+    return yaml.dump(parsed, { lineWidth: -1, noRefs: true })
+  } catch {
+    return content
+  }
 }
