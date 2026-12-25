@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -215,32 +217,26 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Generate release notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+          node scripts/generate-release-notes.mjs --tag "$TAG" --repo "$REPO" --out dist/release-notes.md
+          cat dist/release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
-          generate_release_notes: true
+          generate_release_notes: false
           # tag 带 -rc/-beta 等后缀时标记为预发布
           prerelease: ${{ contains(steps.version.outputs.version, '-') }}
           fail_on_unmatched_files: true
           files: dist/*.tar.gz
-          body: |
-            **版本**: `${{ steps.version.outputs.version }}`
-            **内置 Mihomo**: `${{ steps.mihomo.outputs.version }}`
-            **多架构镜像 digest**: `${{ steps.build-push.outputs.digest }}`
-
-            支持的镜像标签（`linux/amd64`、`linux/arm64`）：
-
-            ```text
-            ${{ steps.meta.outputs.tags }}
-            ```
-
-            附件 `clash-config-manage-${{ steps.version.outputs.version }}.tar.gz` 是部署包，内含已锁定到本版本镜像标签的 `docker-compose.yml`、`Dockerfile` 与 `docker-entrypoint.sh`。解压后执行：
-
-            ```bash
-            docker compose up -d
-            ```
+          body_path: dist/release-notes.md
 
       - name: Trigger Deployment Webhook
         env:
