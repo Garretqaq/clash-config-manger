@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { canAccessOwnedResource, isOwnScopeOnly } from '@/lib/permissions'
 import { createLimiter, getClientIp } from '@/lib/rate-limit'
 import { nanoid } from 'nanoid'
 import { getTrustedBaseUrl } from '@/lib/base-url'
@@ -24,7 +25,14 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status') || 'all'
     const now = new Date()
 
+    const ownerFilter = (searchParams.get('ownerId') || '').trim()
     const conditions: Prisma.ShareLinkWhereInput[] = []
+
+    if (isOwnScopeOnly(auth.user, 'shares')) {
+      conditions.push({ ownerId: auth.user.id })
+    } else if (ownerFilter) {
+      conditions.push({ ownerId: ownerFilter })
+    }
 
     if (q) {
       conditions.push({
@@ -64,14 +72,23 @@ export async function GET(request: NextRequest) {
         expiresAt: true,
         views: true,
         isDynamic: true,
+        ownerId: true,
+        owner: {
+          select: { username: true },
+        },
         createdAt: true,
       },
     })
 
-    const linksWithStatus = shareLinks.map((link) => ({
-      ...link,
-      status: link.expiresAt && new Date(link.expiresAt) <= now ? 'expired' : 'active',
-    }))
+    const linksWithStatus = shareLinks.map((link) => {
+      const { owner, ...rest } = link
+      return {
+        ...rest,
+        ownerId: link.ownerId ?? null,
+        ownerName: owner?.username ?? null,
+        status: link.expiresAt && new Date(link.expiresAt) <= now ? 'expired' : 'active',
+      }
+    })
 
     return NextResponse.json(linksWithStatus, {
       headers: {
@@ -195,6 +212,10 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: '配置不存在' }, { status: 404 })
       }
 
+      if (!canAccessOwnedResource(auth.user, 'configs', config.ownerId)) {
+        return NextResponse.json({ error: '无权分享他人的配置' }, { status: 403 })
+      }
+
       const shareLink = await prisma.shareLink.create({
         data: {
           shareId,
@@ -205,6 +226,7 @@ export async function POST(request: NextRequest) {
           title: trimmedTitle,
           expiresAt,
           isDynamic: true,
+          ownerId: auth.user.id,
         },
       })
 
@@ -244,6 +266,7 @@ export async function POST(request: NextRequest) {
         title: trimmedTitle,
         expiresAt,
         isDynamic: false,
+        ownerId: auth.user.id,
       },
     })
 
@@ -287,6 +310,10 @@ export async function DELETE(request: NextRequest) {
 
     if (!shareLink) {
       return NextResponse.json({ error: '分享链接不存在' }, { status: 404 })
+    }
+
+    if (!canAccessOwnedResource(auth.user, 'shares', shareLink.ownerId)) {
+      return NextResponse.json({ error: '无权删除他人的分享链接' }, { status: 403 })
     }
 
     await prisma.shareLink.delete({ where: { id: shareLink.id } })

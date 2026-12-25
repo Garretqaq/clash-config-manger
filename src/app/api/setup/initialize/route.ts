@@ -12,7 +12,12 @@ import { isInitialized, type DatabaseType } from "@/lib/config";
 import { generateToken, hashPassword, setAuthCookie } from "@/lib/auth";
 import { prisma, resetPrismaClient } from "@/lib/db";
 import { resetUserBootstrapCache } from "@/lib/users";
-import { FULL_ADMIN_PERMISSIONS, serializePermissions } from "@/lib/permissions";
+import {
+  DEFAULT_ALL_SCOPES,
+  FULL_ADMIN_PERMISSIONS,
+  serializePermissions,
+  serializeScopes,
+} from "@/lib/permissions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -244,6 +249,7 @@ export async function POST(request: NextRequest) {
         role: "admin",
         enabled: true,
         permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
+        scopes: serializeScopes(DEFAULT_ALL_SCOPES),
         lastLoginAt: now,
       },
       create: {
@@ -253,6 +259,7 @@ export async function POST(request: NextRequest) {
         enabled: true,
         remark: "初始管理员",
         permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
+        scopes: serializeScopes(DEFAULT_ALL_SCOPES),
         tokenVersion: 0,
         lastLoginAt: now,
       },

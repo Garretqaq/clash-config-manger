@@ -3,7 +3,9 @@ import { hashPassword, requireAuth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import {
   normalizePermissionsInput,
+  normalizeScopesInput,
   serializePermissions,
+  serializeScopes,
 } from "@/lib/permissions";
 import {
   ensureInitialAdminUser,
@@ -81,8 +83,19 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "权限配置格式无效" }, { status: 400 });
   }
 
+  if (
+    record.scopes !== undefined &&
+    (!record.scopes ||
+      typeof record.scopes !== "object" ||
+      Array.isArray(record.scopes))
+  ) {
+    return NextResponse.json({ error: "数据范围配置格式无效" }, { status: 400 });
+  }
+
   const enabled = record.enabled ?? true;
   const permissions = normalizePermissionsInput(record.permissions);
+  // 新建子账号默认采用「仅自己」范围，避免误暴露他人配置/分享
+  const scopes = normalizeScopesInput(record.scopes, "own");
 
   try {
     await ensureInitialAdminUser();
@@ -103,6 +116,7 @@ export async function POST(request: NextRequest) {
         enabled,
         remark: remarkResult.value,
         permissions: serializePermissions(permissions),
+        scopes: serializeScopes(scopes),
         tokenVersion: 0,
       },
       select: {
@@ -112,6 +126,7 @@ export async function POST(request: NextRequest) {
         enabled: true,
         remark: true,
         permissions: true,
+        scopes: true,
         lastLoginAt: true,
         createdAt: true,
         updatedAt: true,

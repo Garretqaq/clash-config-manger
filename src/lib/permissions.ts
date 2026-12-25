@@ -7,6 +7,12 @@ export type PermissionModule =
   | 'rule-sets'
   | 'proxy-gateway'
 
+export type ScopedModule = 'configs' | 'shares'
+
+export type ResourceScope = 'all' | 'own'
+
+export type ModuleScopes = Record<ScopedModule, ResourceScope>
+
 export type PermissionLevel = 'none' | 'read' | 'write'
 
 export type UserRole = 'admin' | 'user'
@@ -25,6 +31,7 @@ export interface PermissionPreset {
   label: string
   description: string
   permissions: ModulePermissions
+  scopes: ModuleScopes
 }
 
 export interface PermissionRequirement {
@@ -79,6 +86,18 @@ export const PERMISSION_MODULES: readonly PermissionModuleMeta[] = [
 
 const MODULE_KEY_SET = new Set<string>(PERMISSION_MODULES.map((m) => m.key))
 
+export const SCOPED_MODULES: readonly ScopedModule[] = ['configs', 'shares'] as const
+
+export const DEFAULT_ALL_SCOPES: ModuleScopes = {
+  configs: 'all',
+  shares: 'all',
+}
+
+export const DEFAULT_OWN_SCOPES: ModuleScopes = {
+  configs: 'own',
+  shares: 'own',
+}
+
 export const EMPTY_PERMISSIONS: ModulePermissions = {
   nodes: 'none',
   subscriptions: 'none',
@@ -113,13 +132,14 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
   {
     id: 'full_business',
     label: '全业务可管理',
-    description: '全部 7 个业务模块均可管理，不含系统设置与账号管理',
+    description: '全部 7 个业务模块均可管理（配置与分享为全部范围），不含系统设置与账号管理',
     permissions: { ...FULL_ADMIN_PERMISSIONS },
+    scopes: { ...DEFAULT_ALL_SCOPES },
   },
   {
     id: 'configs_and_shares',
     label: '配置与分享',
-    description: '可编辑配置与管理分享，依赖的节点/订阅/模板/规则集为只读',
+    description: '仅管理自己创建的配置与分享，依赖的节点/订阅/模板/规则集为只读',
     permissions: {
       nodes: 'read',
       subscriptions: 'read',
@@ -129,6 +149,7 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
       'rule-sets': 'read',
       'proxy-gateway': 'none',
     },
+    scopes: { ...DEFAULT_OWN_SCOPES },
   },
   {
     id: 'proxy_gateway_read',
@@ -138,6 +159,7 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
       ...EMPTY_PERMISSIONS,
       'proxy-gateway': 'read',
     },
+    scopes: { ...DEFAULT_OWN_SCOPES },
   },
   {
     id: 'readonly_all',
@@ -152,11 +174,93 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
       'rule-sets': 'read',
       'proxy-gateway': 'read',
     },
+    scopes: { ...DEFAULT_ALL_SCOPES },
   },
 ]
 
 function isValidLevel(value: unknown): value is PermissionLevel {
   return value === 'none' || value === 'read' || value === 'write'
+}
+
+function isValidScope(value: unknown): value is ResourceScope {
+  return value === 'all' || value === 'own'
+}
+
+export function isScopedModule(mod: PermissionModule): mod is ScopedModule {
+  return mod === 'configs' || mod === 'shares'
+}
+
+export function normalizeScopesInput(
+  raw: unknown,
+  fallback: ResourceScope = 'all'
+): ModuleScopes {
+  const result: ModuleScopes = {
+    configs: fallback,
+    shares: fallback,
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result
+  }
+  const record = raw as Record<string, unknown>
+  for (const mod of SCOPED_MODULES) {
+    if (isValidScope(record[mod])) {
+      result[mod] = record[mod]
+    }
+  }
+  return result
+}
+
+export function parseScopes(raw: string | null | undefined): ModuleScopes {
+  if (!raw || typeof raw !== 'string') {
+    return { ...DEFAULT_ALL_SCOPES }
+  }
+  try {
+    // 存量未设置 scopes 的账号默认回落为 all，避免升级后既有子账号突然看不到原数据
+    return normalizeScopesInput(JSON.parse(raw), 'all')
+  } catch {
+    return { ...DEFAULT_ALL_SCOPES }
+  }
+}
+
+export function serializeScopes(scopes: ModuleScopes): string {
+  return JSON.stringify(normalizeScopesInput(scopes, 'all'))
+}
+
+export function getEffectiveScopes(
+  role: UserRole,
+  scopes: ModuleScopes | null | undefined
+): ModuleScopes {
+  if (role === 'admin') {
+    return { ...DEFAULT_ALL_SCOPES }
+  }
+  return normalizeScopesInput(scopes, 'all')
+}
+
+export function getResourceScope(
+  user: { role: UserRole; scopes?: ModuleScopes | null } | null | undefined,
+  mod: ScopedModule
+): ResourceScope {
+  if (!user || user.role === 'admin') return 'all'
+  const val = user.scopes?.[mod]
+  return isValidScope(val) ? val : 'all'
+}
+
+export function isOwnScopeOnly(
+  user: { role: UserRole; scopes?: ModuleScopes | null } | null | undefined,
+  mod: ScopedModule
+): boolean {
+  return Boolean(user && user.role !== 'admin' && getResourceScope(user, mod) === 'own')
+}
+
+export function canAccessOwnedResource(
+  user: { id: string; role: UserRole; scopes?: ModuleScopes | null } | null | undefined,
+  mod: ScopedModule,
+  ownerId: string | null | undefined
+): boolean {
+  if (!user) return false
+  if (user.role === 'admin') return true
+  if (getResourceScope(user, mod) === 'all') return true
+  return Boolean(ownerId) && ownerId === user.id
 }
 
 export function getModuleLabel(mod: PermissionModule): string {
@@ -285,7 +389,11 @@ export function getRequiredPermissionForPathname(pathname: string): PermissionRe
   return null
 }
 
-export function formatPermissionSummary(role: UserRole, permissions: ModulePermissions): string {
+export function formatPermissionSummary(
+  role: UserRole,
+  permissions: ModulePermissions,
+  scopes?: ModuleScopes | null
+): string {
   if (role === 'admin') return '全部权限（唯一管理员）'
   const writeCount = PERMISSION_MODULES.filter((m) => permissions[m.key] === 'write').length
   const readCount = PERMISSION_MODULES.filter((m) => permissions[m.key] === 'read').length
@@ -293,5 +401,14 @@ export function formatPermissionSummary(role: UserRole, permissions: ModulePermi
   const parts: string[] = []
   if (writeCount > 0) parts.push(`${writeCount} 项可管理`)
   if (readCount > 0) parts.push(`${readCount} 项只读`)
-  return parts.join(' · ')
+
+  const ownLabels: string[] = []
+  if (permissions.configs !== 'none' && scopes?.configs === 'own') {
+    ownLabels.push('配置')
+  }
+  if (permissions.shares !== 'none' && scopes?.shares === 'own') {
+    ownLabels.push('分享')
+  }
+  const base = parts.join(' · ')
+  return ownLabels.length > 0 ? `${base}（${ownLabels.join('/')}仅自己）` : base
 }

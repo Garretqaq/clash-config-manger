@@ -1,10 +1,18 @@
 "use client"
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { EmptyState, ErrorState, PageLoading } from "@/components/ui/states"
 import {
   DropdownMenu,
@@ -57,9 +65,11 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 
 export default function GeneratedConfigsPage() {
   const router = useRouter()
-  const { canWrite } = useAuth()
+  const { user, canWrite, isOwnOnly } = useAuth()
   const canWriteConfigs = canWrite("configs")
   const canWriteShares = canWrite("shares")
+  const configsOwnOnly = isOwnOnly("configs")
+  const [ownerFilter, setOwnerFilter] = useState<string>("all")
   const [configs, setConfigs] = useState<Config[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -264,6 +274,28 @@ export default function GeneratedConfigsPage() {
     }
   }
 
+  const ownerOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of configs) {
+      if (c.ownerId) {
+        map.set(c.ownerId, c.ownerName || "未知账号")
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+  }, [configs])
+
+  const visibleConfigs = useMemo(() => {
+    if (configsOwnOnly || ownerFilter === "all") return configs
+    if (ownerFilter === "mine") {
+      return configs.filter((c) => c.ownerId === user?.id)
+    }
+    return configs.filter((c) => c.ownerId === ownerFilter)
+  }, [configs, configsOwnOnly, ownerFilter, user?.id])
+
+  const headerDescription = configsOwnOnly
+    ? "仅显示并管理你创建的配置文件"
+    : "管理所有已生成的配置文件"
+
   if (loading) {
     return <PageLoading />
   }
@@ -271,7 +303,7 @@ export default function GeneratedConfigsPage() {
   if (loadError) {
     return (
       <>
-        <PageHeader title="配置管理" description="管理所有已生成的配置文件">
+        <PageHeader title="配置管理" description={headerDescription}>
           {canWriteConfigs && (
             <Button size="sm" onClick={() => router.push("/configs")}>
               <Plus />
@@ -286,7 +318,7 @@ export default function GeneratedConfigsPage() {
 
   return (
     <>
-      <PageHeader title="配置管理" description="管理所有已生成的配置文件">
+      <PageHeader title="配置管理" description={headerDescription}>
         {canWriteConfigs && (
           <Button size="sm" onClick={() => router.push("/configs")}>
             <Plus />
@@ -295,17 +327,41 @@ export default function GeneratedConfigsPage() {
         )}
       </PageHeader>
 
-      {configs.length === 0 ? (
+      {!configsOwnOnly && ownerOptions.length > 1 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Select value={ownerFilter} onValueChange={setOwnerFilter}>
+            <SelectTrigger className="w-40">
+              <SelectValue placeholder="归属账号" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部账号</SelectItem>
+              <SelectItem value="mine">仅自己创建</SelectItem>
+              {ownerOptions.map((opt) => (
+                <SelectItem key={opt.id} value={opt.id}>
+                  {opt.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+            {visibleConfigs.length} / {configs.length} 份
+          </span>
+        </div>
+      )}
+
+      {visibleConfigs.length === 0 ? (
         <EmptyState
           icon={FileCode2}
-          title="暂无已保存的配置"
+          title={configs.length === 0 ? "暂无已保存的配置" : "没有匹配该账号的配置"}
           description={
-            canWriteConfigs
-              ? "前往「配置生成」选择模板、拖入节点，即可生成第一份配置文件"
-              : "目前还没有已保存的配置文件"
+            configs.length > 0
+              ? "把归属账号筛选切回「全部账号」"
+              : canWriteConfigs
+                ? "前往「配置生成」选择模板、拖入节点，即可生成第一份配置文件"
+                : "目前还没有已保存的配置文件"
           }
           action={
-            canWriteConfigs ? (
+            configs.length === 0 && canWriteConfigs ? (
               <Button size="sm" onClick={() => router.push("/configs")}>
                 <Plus />
                 新建配置
@@ -315,7 +371,7 @@ export default function GeneratedConfigsPage() {
         />
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-          {configs.map((config) => (
+          {visibleConfigs.map((config) => (
             <div key={config.id} className="flex flex-col rounded-lg border bg-card shadow-soft">
               <div className="flex items-start justify-between gap-2 p-5 pb-2.5">
                 <div className="flex min-w-0 items-center gap-2">
@@ -327,9 +383,14 @@ export default function GeneratedConfigsPage() {
                 </span>
               </div>
 
-              <p className="px-5 pb-2.5 text-[12px] text-muted-foreground">
-                {Object.keys(config.nodeMapping || {}).length} 个分组
-              </p>
+              <div className="flex flex-wrap items-center gap-2 px-5 pb-2.5 text-[12px] text-muted-foreground">
+                <span>{Object.keys(config.nodeMapping || {}).length} 个分组</span>
+                {!configsOwnOnly && config.ownerName && (
+                  <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                    {config.ownerName}
+                  </Badge>
+                )}
+              </div>
 
               <pre className="mx-5 mb-4 max-h-24 flex-1 overflow-hidden rounded-md border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
                 {config.content.slice(0, 150)}

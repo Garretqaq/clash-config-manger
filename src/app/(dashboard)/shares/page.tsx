@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -47,8 +47,10 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 export default function SharesPage() {
-  const { canWrite } = useAuth()
+  const { user, canWrite, isOwnOnly } = useAuth()
   const canWriteShares = canWrite("shares")
+  const sharesOwnOnly = isOwnOnly("shares")
+  const [ownerFilter, setOwnerFilter] = useState<string>("all")
   const [shareLinks, setShareLinks] = useState<ShareLinkWithStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
@@ -116,9 +118,35 @@ export default function SharesPage() {
     }
   }, [fetchShareLinks])
 
+  const ownerOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const link of shareLinks) {
+      if (link.ownerId) {
+        map.set(link.ownerId, link.ownerName || "未知账号")
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+  }, [shareLinks])
+
+  const visibleShareLinks = useMemo(() => {
+    if (sharesOwnOnly || ownerFilter === "all") return shareLinks
+    if (ownerFilter === "mine") {
+      return shareLinks.filter((link) => link.ownerId === user?.id)
+    }
+    return shareLinks.filter((link) => link.ownerId === ownerFilter)
+  }, [shareLinks, sharesOwnOnly, ownerFilter, user?.id])
+
+  const visibleSelectedIds = useMemo(
+    () =>
+      visibleShareLinks
+        .filter((link) => selectedIds.has(link.shareId))
+        .map((link) => link.shareId),
+    [visibleShareLinks, selectedIds]
+  )
+
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
-      setSelectedIds(new Set(shareLinks.map((link) => link.shareId)))
+      setSelectedIds(new Set(visibleShareLinks.map((link) => link.shareId)))
     } else {
       setSelectedIds(new Set())
     }
@@ -168,11 +196,9 @@ export default function SharesPage() {
   }
 
   const handleBatchDelete = async () => {
-    if (selectedIds.size === 0 || batchDeleting) return
+    if (visibleSelectedIds.length === 0 || batchDeleting) return
 
-    const targetIds = shareLinks
-      .filter((link) => selectedIds.has(link.shareId))
-      .map((link) => link.shareId)
+    const targetIds = visibleSelectedIds
     if (targetIds.length === 0) return
 
     const confirmed = await showConfirm({
@@ -259,15 +285,20 @@ export default function SharesPage() {
   }
 
   const allSelected =
-    shareLinks.length > 0 && shareLinks.every((link) => selectedIds.has(link.shareId))
+    visibleShareLinks.length > 0 && visibleShareLinks.every((link) => selectedIds.has(link.shareId))
 
   return (
     <div>
-      <PageHeader title="分享管理" description="管理已分享的配置文件链接">
-        {canWriteShares && selectedIds.size > 0 && (
+      <PageHeader
+        title="分享管理"
+        description={
+          sharesOwnOnly ? "仅显示并管理你创建的分享链接" : "管理已分享的配置文件链接"
+        }
+      >
+        {canWriteShares && visibleSelectedIds.length > 0 && (
           <Button variant="destructive" size="sm" onClick={handleBatchDelete} disabled={batchDeleting}>
             {batchDeleting ? <Loader2 className="animate-spin" /> : <Trash2 />}
-            删除选中 {selectedIds.size}
+            删除选中 {visibleSelectedIds.length}
           </Button>
         )}
       </PageHeader>
@@ -292,20 +323,40 @@ export default function SharesPage() {
             <SelectItem value="expired">已过期</SelectItem>
           </SelectContent>
         </Select>
+        {!sharesOwnOnly && ownerOptions.length > 1 && (
+          <Select value={ownerFilter} onValueChange={setOwnerFilter}>
+            <SelectTrigger className="w-36">
+              <SelectValue placeholder="归属账号" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部账号</SelectItem>
+              <SelectItem value="mine">仅自己创建</SelectItem>
+              {ownerOptions.map((opt) => (
+                <SelectItem key={opt.id} value={opt.id}>
+                  {opt.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
-          {shareLinks.length} 条
+          {visibleShareLinks.length} 条
         </span>
       </div>
 
       {loading ? (
         <PageLoading />
-      ) : shareLinks.length === 0 ? (
+      ) : visibleShareLinks.length === 0 ? (
         <EmptyState
           icon={Share2Icon}
-          title={search || statusFilter !== "all" ? "没有匹配的分享链接" : "暂无分享链接"}
+          title={
+            search || statusFilter !== "all" || ownerFilter !== "all"
+              ? "没有匹配的分享链接"
+              : "暂无分享链接"
+          }
           description={
-            search || statusFilter !== "all"
-              ? "换个关键词，或把状态筛选切回「全部状态」"
+            search || statusFilter !== "all" || ownerFilter !== "all"
+              ? "换个关键词，或把筛选切回全部"
               : "在「配置管理」里对任一配置点击分享，即可生成带令牌的访问链接"
           }
         />
@@ -326,6 +377,9 @@ export default function SharesPage() {
                   )}
                   <th className="px-3 py-2 text-label">标题</th>
                   <th className="hidden px-3 py-2 text-label md:table-cell">配置名称</th>
+                  {!sharesOwnOnly && (
+                    <th className="hidden px-3 py-2 text-label md:table-cell">归属</th>
+                  )}
                   <th className="hidden px-3 py-2 text-label sm:table-cell">类型</th>
                   <th className="px-3 py-2 text-label">有效期</th>
                   <th className="hidden px-3 py-2 text-label text-right sm:table-cell">浏览</th>
@@ -335,7 +389,7 @@ export default function SharesPage() {
                 </tr>
               </thead>
               <tbody>
-                {shareLinks.map((link) => (
+                {visibleShareLinks.map((link) => (
                   <tr
                     key={link.shareId}
                     className="border-b transition-colors last:border-0 hover:bg-accent/40"
@@ -355,6 +409,11 @@ export default function SharesPage() {
                     <td className="hidden max-w-[220px] truncate px-3 py-2 text-[13px] text-muted-foreground md:table-cell">
                       {link.configName || "—"}
                     </td>
+                    {!sharesOwnOnly && (
+                      <td className="hidden max-w-[140px] truncate px-3 py-2 text-[12px] text-muted-foreground md:table-cell">
+                        {link.ownerName || "—"}
+                      </td>
+                    )}
                     <td className="hidden px-3 py-2 sm:table-cell">
                       <Badge variant={link.isDynamic ? "default" : "outline"}>
                         {link.isDynamic ? "动态" : "静态"}

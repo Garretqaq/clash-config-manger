@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { canAccessOwnedResource } from '@/lib/permissions'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { publicLimiter, getClientIp } from '@/lib/rate-limit'
 import { ClashGenerator } from '@/lib/clash-generator'
@@ -84,6 +85,10 @@ export async function PATCH(
 
     if (!shareLink) {
       return NextResponse.json({ error: '分享链接不存在' }, { status: 404 })
+    }
+
+    if (!canAccessOwnedResource(auth.user, 'shares', shareLink.ownerId)) {
+      return NextResponse.json({ error: '无权修改他人的分享链接' }, { status: 403 })
     }
 
     const updated = await prisma.shareLink.update({

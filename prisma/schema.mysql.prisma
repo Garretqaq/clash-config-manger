@@ -83,10 +83,13 @@ model Config {
   nodeMapping Json     // { groupId: [nodeIds] }
   ruleProviderIds String   @default("[]") @db.VarChar(4096) // JSON string[]，有序
   content     String   @db.LongText
+  ownerId     String?  @db.VarChar(64)
+  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([templateId])
+  @@index([ownerId])
 }
 
 model ShareLink {
@@ -101,11 +104,14 @@ model ShareLink {
   expiresAt     DateTime?
   views         Int       @default(0)
   isDynamic     Boolean   @default(false)  // 是否动态获取配置内容
+  ownerId       String?   @db.VarChar(64)
+  owner         User?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@index([expiresAt])
   @@index([configId])
+  @@index([ownerId])
 }
 
 model RuleProvider {
@@ -193,17 +199,20 @@ model ProxyChannel {
 }
 
 model User {
-  id           String    @id @default(cuid())
-  username     String    @unique @db.VarChar(64)
-  passwordHash String    @db.VarChar(255)
-  role         String    @default("user") @db.VarChar(16) // 'admin' | 'user'
-  enabled      Boolean   @default(true)
-  remark       String    @default("") @db.VarChar(512)
-  permissions  String    @default("{}") @db.VarChar(1024) // JSON: Record<PermissionModule, PermissionLevel>
-  tokenVersion Int       @default(0)
+  id           String      @id @default(cuid())
+  username     String      @unique @db.VarChar(64)
+  passwordHash String      @db.VarChar(255)
+  role         String      @default("user") @db.VarChar(16) // 'admin' | 'user'
+  enabled      Boolean     @default(true)
+  remark       String      @default("") @db.VarChar(512)
+  permissions  String      @default("{}") @db.VarChar(1024) // JSON: Record<PermissionModule, PermissionLevel>
+  scopes       String      @default("{}") @db.VarChar(256) // JSON: Record<ScopedModule, ResourceScope>
+  tokenVersion Int         @default(0)
   lastLoginAt  DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  configs      Config[]
+  shareLinks   ShareLink[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
 
   @@index([role])
   @@index([enabled])

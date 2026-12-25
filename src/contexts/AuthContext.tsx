@@ -2,13 +2,20 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
 import {
+  DEFAULT_ALL_SCOPES,
   EMPTY_PERMISSIONS,
   type ModulePermissions,
+  type ModuleScopes,
   type PermissionModule,
+  type ResourceScope,
+  type ScopedModule,
   type UserRole,
   getDefaultLandingPath,
   getEffectivePermissions,
+  getEffectiveScopes,
+  getResourceScope,
   hasPermission,
+  isOwnScopeOnly,
 } from "@/lib/permissions";
 
 export interface User {
@@ -18,6 +25,7 @@ export interface User {
   enabled: boolean;
   remark: string;
   permissions: ModulePermissions;
+  scopes: ModuleScopes;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -55,6 +63,8 @@ interface AuthContextType {
   defaultLandingPath: string;
   canRead: (mod: PermissionModule) => boolean;
   canWrite: (mod: PermissionModule) => boolean;
+  getScope: (mod: ScopedModule) => ResourceScope;
+  isOwnOnly: (mod: ScopedModule) => boolean;
   setCurrentUser: (user: User) => void;
   login: (username: string, password: string, captchaId?: string, captchaCode?: string) => Promise<User>;
   logout: () => Promise<void>;
@@ -87,6 +97,10 @@ function normalizeUserPayload(raw: unknown): User | null {
     role,
     (r.permissions as ModulePermissions | undefined) ?? EMPTY_PERMISSIONS
   );
+  const scopes = getEffectiveScopes(
+    role,
+    (r.scopes as ModuleScopes | undefined) ?? DEFAULT_ALL_SCOPES
+  );
   return {
     id: typeof r.id === "string" ? r.id : "",
     username: r.username,
@@ -94,6 +108,7 @@ function normalizeUserPayload(raw: unknown): User | null {
     enabled: typeof r.enabled === "boolean" ? r.enabled : true,
     remark: typeof r.remark === "string" ? r.remark : "",
     permissions,
+    scopes,
     lastLoginAt: typeof r.lastLoginAt === "string" ? r.lastLoginAt : null,
     createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
@@ -215,6 +230,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           enabled: true,
           remark: "",
           permissions: { ...EMPTY_PERMISSIONS },
+          scopes: { ...DEFAULT_ALL_SCOPES },
           lastLoginAt: null,
           createdAt: "",
           updatedAt: "",
@@ -297,6 +313,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const getScope = useCallback(
+    (mod: ScopedModule) => getResourceScope(user, mod),
+    [user]
+  );
+
+  const isOwnOnly = useCallback(
+    (mod: ScopedModule) => isOwnScopeOnly(user, mod),
+    [user]
+  );
+
   const defaultLandingPath = useMemo(() => getDefaultLandingPath(user), [user]);
 
   return (
@@ -309,6 +335,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         defaultLandingPath,
         canRead,
         canWrite,
+        getScope,
+        isOwnOnly,
         setCurrentUser,
         login,
         logout,

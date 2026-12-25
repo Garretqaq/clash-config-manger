@@ -83,10 +83,13 @@ model Config {
   nodeMapping     String // JSON 字符串
   ruleProviderIds String   @default("[]") // JSON string[]，有序
   content         String
+  ownerId         String?
+  owner           User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
   @@index([templateId])
+  @@index([ownerId])
 }
 
 model ShareLink {
@@ -101,11 +104,14 @@ model ShareLink {
   expiresAt     DateTime?
   views         Int       @default(0)
   isDynamic     Boolean   @default(false)
+  ownerId       String?
+  owner         User?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@index([expiresAt])
   @@index([configId])
+  @@index([ownerId])
 }
 
 model RuleProvider {
@@ -193,17 +199,20 @@ model ProxyChannel {
 }
 
 model User {
-  id           String    @id @default(cuid())
-  username     String    @unique
+  id           String      @id @default(cuid())
+  username     String      @unique
   passwordHash String
-  role         String    @default("user") // 'admin' | 'user'
-  enabled      Boolean   @default(true)
-  remark       String    @default("")
-  permissions  String    @default("{}") // JSON: Record<PermissionModule, PermissionLevel>
-  tokenVersion Int       @default(0)
+  role         String      @default("user") // 'admin' | 'user'
+  enabled      Boolean     @default(true)
+  remark       String      @default("")
+  permissions  String      @default("{}") // JSON: Record<PermissionModule, PermissionLevel>
+  scopes       String      @default("{}") // JSON: Record<ScopedModule, ResourceScope>
+  tokenVersion Int         @default(0)
   lastLoginAt  DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  configs      Config[]
+  shareLinks   ShareLink[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
 
   @@index([role])
   @@index([enabled])

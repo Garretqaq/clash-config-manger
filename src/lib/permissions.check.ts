@@ -1,18 +1,30 @@
 import assert from 'node:assert'
 import {
+  DEFAULT_ALL_SCOPES,
+  DEFAULT_OWN_SCOPES,
   EMPTY_PERMISSIONS,
   FULL_ADMIN_PERMISSIONS,
   MODULE_WRITE_DEPENDENCIES,
   PERMISSION_MODULES,
   PERMISSION_PRESETS,
+  SCOPED_MODULES,
   applyWriteDependencies,
+  canAccessOwnedResource,
+  formatPermissionSummary,
   getDefaultLandingPath,
   getEffectivePermissions,
+  getEffectiveScopes,
   getRequiredPermissionForPathname,
+  getResourceScope,
   hasPermission,
+  isOwnScopeOnly,
+  isScopedModule,
   normalizePermissionsInput,
+  normalizeScopesInput,
   parsePermissions,
+  parseScopes,
   serializePermissions,
+  serializeScopes,
 } from './permissions'
 
 // 1. 模块列表与默认权限常量
@@ -186,6 +198,86 @@ for (const mod of PERMISSION_MODULES) {
   })
   assert.strictEqual(getRequiredPermissionForPathname('/settings'), null)
   assert.strictEqual(getRequiredPermissionForPathname('/unknown'), null)
+}
+
+// 8. 数据范围（scopes）与归属访问判定
+{
+  assert.deepStrictEqual(SCOPED_MODULES, ['configs', 'shares'])
+  assert.strictEqual(isScopedModule('configs'), true)
+  assert.strictEqual(isScopedModule('shares'), true)
+  assert.strictEqual(isScopedModule('nodes'), false)
+
+  assert.deepStrictEqual(DEFAULT_ALL_SCOPES, { configs: 'all', shares: 'all' })
+  assert.deepStrictEqual(DEFAULT_OWN_SCOPES, { configs: 'own', shares: 'own' })
+
+  // 存量空 JSON / 非法 JSON 默认回落为 all（兼容已有账号）
+  assert.deepStrictEqual(parseScopes(''), DEFAULT_ALL_SCOPES)
+  assert.deepStrictEqual(parseScopes('{}'), DEFAULT_ALL_SCOPES)
+  assert.deepStrictEqual(parseScopes('{bad'), DEFAULT_ALL_SCOPES)
+  assert.deepStrictEqual(
+    parseScopes(serializeScopes({ configs: 'own', shares: 'all' })),
+    { configs: 'own', shares: 'all' }
+  )
+  assert.deepStrictEqual(
+    normalizeScopesInput({ configs: 'own', shares: 'invalid', nodes: 'own' }, 'all'),
+    { configs: 'own', shares: 'all' }
+  )
+  assert.deepStrictEqual(normalizeScopesInput(undefined, 'own'), DEFAULT_OWN_SCOPES)
+  assert.deepStrictEqual(
+    normalizeScopesInput({ configs: 'all' }, 'own'),
+    { configs: 'all', shares: 'own' }
+  )
+
+  // 管理员恒为 all
+  assert.deepStrictEqual(getEffectiveScopes('admin', DEFAULT_OWN_SCOPES), DEFAULT_ALL_SCOPES)
+  const admin = { id: 'admin1', role: 'admin' as const, scopes: DEFAULT_OWN_SCOPES }
+  assert.strictEqual(getResourceScope(admin, 'configs'), 'all')
+  assert.strictEqual(isOwnScopeOnly(admin, 'configs'), false)
+  assert.strictEqual(canAccessOwnedResource(admin, 'configs', 'other'), true)
+  assert.strictEqual(canAccessOwnedResource(admin, 'configs', null), true)
+
+  // 子账号 own 范围仅能访问自己的记录（null/undefined/他人均拒绝）
+  const ownUser = { id: 'u1', role: 'user' as const, scopes: { configs: 'own' as const, shares: 'all' as const } }
+  assert.strictEqual(isOwnScopeOnly(ownUser, 'configs'), true)
+  assert.strictEqual(isOwnScopeOnly(ownUser, 'shares'), false)
+  assert.strictEqual(canAccessOwnedResource(ownUser, 'configs', 'u1'), true)
+  assert.strictEqual(canAccessOwnedResource(ownUser, 'configs', 'u2'), false)
+  assert.strictEqual(canAccessOwnedResource(ownUser, 'configs', null), false)
+  assert.strictEqual(canAccessOwnedResource(ownUser, 'configs', undefined), false)
+  assert.strictEqual(canAccessOwnedResource(ownUser, 'shares', 'u2'), true)
+  assert.strictEqual(canAccessOwnedResource(null, 'configs', 'u1'), false)
+
+  // 预设同步包含 scopes
+  const presetById = Object.fromEntries(PERMISSION_PRESETS.map((p) => [p.id, p]))
+  assert.deepStrictEqual(presetById.full_business.scopes, DEFAULT_ALL_SCOPES)
+  assert.deepStrictEqual(presetById.configs_and_shares.scopes, DEFAULT_OWN_SCOPES)
+  assert.deepStrictEqual(presetById.readonly_all.scopes, DEFAULT_ALL_SCOPES)
+
+  // 权限概要展示 own 范围提示
+  assert.strictEqual(
+    formatPermissionSummary(
+      'user',
+      { ...EMPTY_PERMISSIONS, configs: 'write', shares: 'write' },
+      { configs: 'own', shares: 'own' }
+    ),
+    '2 项可管理（配置/分享仅自己）'
+  )
+  assert.strictEqual(
+    formatPermissionSummary(
+      'user',
+      { ...EMPTY_PERMISSIONS, configs: 'write', shares: 'write' },
+      { configs: 'own', shares: 'all' }
+    ),
+    '2 项可管理（配置仅自己）'
+  )
+  assert.strictEqual(
+    formatPermissionSummary(
+      'user',
+      { ...EMPTY_PERMISSIONS, configs: 'write', shares: 'write' },
+      DEFAULT_ALL_SCOPES
+    ),
+    '2 项可管理'
+  )
 }
 
 console.log('permissions.check.ts 全部通过')

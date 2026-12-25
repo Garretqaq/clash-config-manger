@@ -17,14 +17,19 @@ import { Switch } from "@/components/ui/switch"
 import { showToast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
 import {
+  DEFAULT_OWN_SCOPES,
   EMPTY_PERMISSIONS,
   type ModulePermissions,
+  type ModuleScopes,
   PERMISSION_MODULES,
   PERMISSION_PRESETS,
   type PermissionLevel,
   type PermissionModule,
+  type ResourceScope,
+  type ScopedModule,
   applyWriteDependencies,
   getModuleLabel,
+  isScopedModule,
 } from "@/lib/permissions"
 import type { User } from "@/contexts/AuthContext"
 import { generateRandomPassword } from "./password-utils"
@@ -42,6 +47,11 @@ const LEVEL_OPTIONS: { value: PermissionLevel; label: string }[] = [
   { value: "write", label: "可管理" },
 ]
 
+const SCOPE_OPTIONS: { value: ResourceScope; label: string }[] = [
+  { value: "own", label: "仅自己" },
+  { value: "all", label: "全部" },
+]
+
 export function UserFormDialog({
   open,
   editingUser,
@@ -55,6 +65,7 @@ export function UserFormDialog({
   const [remark, setRemark] = useState("")
   const [enabled, setEnabled] = useState(true)
   const [permissions, setPermissions] = useState<ModulePermissions>({ ...EMPTY_PERMISSIONS })
+  const [scopes, setScopes] = useState<ModuleScopes>({ ...DEFAULT_OWN_SCOPES })
   const [autoHint, setAutoHint] = useState("")
   const [error, setError] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -67,13 +78,15 @@ export function UserFormDialog({
       setRemark(editingUser.remark)
       setEnabled(editingUser.enabled)
       setPermissions({ ...editingUser.permissions })
+      setScopes({ ...editingUser.scopes })
     } else {
       setUsername("")
       setPassword("")
       setRemark("")
       setEnabled(true)
-      // 默认给出最安全的空白/最小权限，可点一键预设
+      // 默认给出安全的最小权限，配置/分享默认仅自己范围
       setPermissions({ ...EMPTY_PERMISSIONS, configs: "read", shares: "read" })
+      setScopes({ ...DEFAULT_OWN_SCOPES })
     }
     setShowPassword(false)
     setAutoHint("")
@@ -97,7 +110,12 @@ export function UserFormDialog({
     const preset = PERMISSION_PRESETS.find((item) => item.id === presetId)
     if (!preset) return
     setPermissions({ ...preset.permissions })
+    setScopes({ ...preset.scopes })
     setAutoHint(`已应用预设「${preset.label}」：${preset.description}`)
+  }
+
+  const handleScopeChange = (mod: ScopedModule, scope: ResourceScope) => {
+    setScopes((prev) => ({ ...prev, [mod]: scope }))
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -123,13 +141,14 @@ export function UserFormDialog({
         : "/api/users"
       const method = isEditing ? "PATCH" : "POST"
       const payload = isEditing
-        ? { remark: remark.trim(), enabled, permissions }
+        ? { remark: remark.trim(), enabled, permissions, scopes }
         : {
             username: username.trim(),
             password,
             remark: remark.trim(),
             enabled,
             permissions,
+            scopes,
           }
 
       const res = await fetch(url, {
@@ -182,12 +201,15 @@ export function UserFormDialog({
           {/* 基本信息 */}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="sub-username">用户名</Label>
+              <div className="flex h-5 items-center">
+                <Label htmlFor="sub-username">用户名</Label>
+              </div>
               <Input
                 id="sub-username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="例如：alice（3-64 位字母数字._-）"
+                autoComplete="off"
                 disabled={isEditing}
                 required={!isEditing}
               />
@@ -195,7 +217,7 @@ export function UserFormDialog({
 
             {!isEditing ? (
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex h-5 items-center justify-between">
                   <Label htmlFor="sub-password">初始密码</Label>
                   <button
                     type="button"
@@ -216,6 +238,7 @@ export function UserFormDialog({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="至少 6 个字符"
+                    autoComplete="new-password"
                     required
                     className="pr-9"
                   />
@@ -231,7 +254,9 @@ export function UserFormDialog({
               </div>
             ) : (
               <div className="space-y-1.5">
-                <Label>账号状态</Label>
+                <div className="flex h-5 items-center">
+                  <Label>账号状态</Label>
+                </div>
                 <div className="flex h-9 items-center justify-between rounded-md border bg-muted/30 px-3">
                   <span className="text-[13px] text-foreground">
                     {enabled ? "已启用（允许登录）" : "已禁用（立即踢出旧会话）"}
@@ -241,7 +266,7 @@ export function UserFormDialog({
               </div>
             )}
 
-            <div className={cn("space-y-1.5", !isEditing ? "sm:col-span-2" : "sm:col-span-2")}>
+            <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="sub-remark">备注（可选）</Label>
               <Input
                 id="sub-remark"
@@ -294,45 +319,86 @@ export function UserFormDialog({
             <div className="divide-y rounded-lg border">
               {PERMISSION_MODULES.map((mod) => {
                 const value = permissions[mod.key]
+                const scopedMod = isScopedModule(mod.key) ? mod.key : null
+                const showScope = scopedMod !== null && value !== "none"
                 return (
                   <div
                     key={mod.key}
-                    className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="space-y-2 px-3.5 py-2.5"
                   >
-                    <div className="min-w-0">
-                      <p className="text-[13px] font-medium text-foreground">{mod.label}</p>
-                      <p className="text-[11px] text-muted-foreground">{mod.description}</p>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-medium text-foreground">{mod.label}</p>
+                        <p className="text-[11px] text-muted-foreground">{mod.description}</p>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label={`${mod.label}权限`}
+                        className="inline-flex shrink-0 rounded-md border bg-muted/40 p-0.5"
+                      >
+                        {LEVEL_OPTIONS.map((opt) => {
+                          const active = value === opt.value
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => handlePermissionChange(mod.key, opt.value)}
+                              className={cn(
+                                "rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors",
+                                active
+                                  ? opt.value === "write"
+                                    ? "bg-primary text-primary-foreground shadow-sm"
+                                    : opt.value === "read"
+                                      ? "bg-card text-foreground shadow-sm ring-1 ring-border"
+                                      : "bg-card text-muted-foreground shadow-sm ring-1 ring-border"
+                                  : "text-muted-foreground hover:text-foreground"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
-                    <div
-                      role="radiogroup"
-                      aria-label={`${mod.label}权限`}
-                      className="inline-flex shrink-0 rounded-md border bg-muted/40 p-0.5"
-                    >
-                      {LEVEL_OPTIONS.map((opt) => {
-                        const active = value === opt.value
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => handlePermissionChange(mod.key, opt.value)}
-                            className={cn(
-                              "rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors",
-                              active
-                                ? opt.value === "write"
-                                  ? "bg-primary text-primary-foreground shadow-sm"
-                                  : opt.value === "read"
-                                    ? "bg-card text-foreground shadow-sm ring-1 ring-border"
-                                    : "bg-card text-muted-foreground shadow-sm ring-1 ring-border"
-                                : "text-muted-foreground hover:text-foreground"
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        )
-                      })}
-                    </div>
+
+                    {showScope && scopedMod && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/35 px-2.5 py-1.5">
+                        <span className="text-[11px] text-muted-foreground">
+                          数据范围：
+                          {scopes[scopedMod] === "own"
+                            ? "仅能查看与操作该账号自己创建的记录"
+                            : "可查看与操作所有账号的记录（含管理员）"}
+                        </span>
+                        <div
+                          role="radiogroup"
+                          aria-label={`${mod.label}数据范围`}
+                          className="inline-flex shrink-0 rounded-md border bg-background p-0.5"
+                        >
+                          {SCOPE_OPTIONS.map((opt) => {
+                            const active = scopes[scopedMod] === opt.value
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => handleScopeChange(scopedMod, opt.value)}
+                                className={cn(
+                                  "rounded-[4px] px-2 py-0.5 text-[11px] font-medium transition-colors",
+                                  active
+                                    ? "bg-primary/10 text-primary ring-1 ring-primary/25"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )
               })}
@@ -344,6 +410,9 @@ export function UserFormDialog({
               </p>
               <p>
                 · 「代理网关-只读」允许查看并复制通道连接地址与密码，便于子账号直接配置客户端。
+              </p>
+              <p>
+                · 在「配置管理」或「分享管理」中可按账号选择数据范围：「仅自己」适合每人独立维护自己的配置，共享节点/模板/规则集。
               </p>
               <p>
                 · 在「订阅管理」或「规则集管理」中选择拉取代理节点或网关通道时，需另行授予对应模块的「只读」。

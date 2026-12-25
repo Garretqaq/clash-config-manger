@@ -2,12 +2,17 @@ import { randomBytes, scryptSync } from "crypto";
 import { getAdminConfig, isInitialized } from "./config";
 import { prisma } from "./db";
 import {
+  DEFAULT_ALL_SCOPES,
   FULL_ADMIN_PERMISSIONS,
   type ModulePermissions,
+  type ModuleScopes,
   type UserRole,
   getEffectivePermissions,
+  getEffectiveScopes,
   parsePermissions,
+  parseScopes,
   serializePermissions,
+  serializeScopes,
 } from "./permissions";
 import { normalizeUsernameKey } from "./user-validation";
 
@@ -21,6 +26,7 @@ export interface AuthenticatedUser {
   enabled: boolean;
   remark: string;
   permissions: ModulePermissions;
+  scopes: ModuleScopes;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -35,6 +41,7 @@ export interface DbUserRecord {
   enabled: boolean;
   remark: string;
   permissions: string;
+  scopes: string;
   tokenVersion: number;
   lastLoginAt: Date | null;
   createdAt: Date;
@@ -51,6 +58,7 @@ export function serializeUser(
 ): AuthenticatedUser {
   const role = normalizeRole(dbUser.role);
   const parsedPermissions = parsePermissions(dbUser.permissions);
+  const parsedScopes = parseScopes(dbUser.scopes);
   return {
     id: dbUser.id,
     username: dbUser.username,
@@ -58,6 +66,7 @@ export function serializeUser(
     enabled: dbUser.enabled,
     remark: dbUser.remark,
     permissions: getEffectivePermissions(role, parsedPermissions),
+    scopes: getEffectiveScopes(role, parsedScopes),
     lastLoginAt: dbUser.lastLoginAt ? dbUser.lastLoginAt.toISOString() : null,
     createdAt: dbUser.createdAt.toISOString(),
     updatedAt: dbUser.updatedAt.toISOString(),
@@ -82,8 +91,21 @@ export function resetUserBootstrapCache(): void {
   bootstrapPromise = null;
 }
 
+async function backfillOrphanOwnership(adminId: string): Promise<void> {
+  await Promise.all([
+    prisma.config.updateMany({
+      where: { ownerId: null },
+      data: { ownerId: adminId },
+    }),
+    prisma.shareLink.updateMany({
+      where: { ownerId: null },
+      data: { ownerId: adminId },
+    }),
+  ]);
+}
+
 /**
- * 确保数据库中存在唯一的初始管理员记录。
+ * 确保数据库中存在唯一的初始管理员记录，并幂等补齐存量无主配置/分享归属。
  * 存量部署升级后若 User 表尚未包含 admin，自动从 data/config.json 无缝导入，避免升级锁死。
  */
 export async function ensureInitialAdminUser(): Promise<void> {
@@ -108,6 +130,7 @@ export async function ensureInitialAdminUser(): Promise<void> {
     });
 
     if (existingAdmin) {
+      await backfillOrphanOwnership(existingAdmin.id);
       bootstrapDoneForUrl = currentUrl;
       return;
     }
@@ -122,20 +145,23 @@ export async function ensureInitialAdminUser(): Promise<void> {
 
     const existingSameName = await findUserByUsernameInsensitive(username);
     if (existingSameName) {
-      await prisma.user.update({
+      const updated = await prisma.user.update({
         where: { id: existingSameName.id },
         data: {
           role: "admin",
           enabled: true,
           permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
+          scopes: serializeScopes(DEFAULT_ALL_SCOPES),
         },
+        select: { id: true },
       });
+      await backfillOrphanOwnership(updated.id);
       bootstrapDoneForUrl = currentUrl;
       return;
     }
 
     try {
-      await prisma.user.create({
+      const created = await prisma.user.create({
         data: {
           username,
           passwordHash: hashIfPlaintext(password),
@@ -143,14 +169,24 @@ export async function ensureInitialAdminUser(): Promise<void> {
           enabled: true,
           remark: "初始管理员",
           permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
+          scopes: serializeScopes(DEFAULT_ALL_SCOPES),
           tokenVersion: 0,
         },
+        select: { id: true },
       });
+      await backfillOrphanOwnership(created.id);
       bootstrapDoneForUrl = currentUrl;
     } catch (error: unknown) {
       const code = (error as { code?: string })?.code;
       if (code === "P2002") {
         // 多进程并发首次启动时，另一个进程已完成写入
+        const concurrentAdmin = await prisma.user.findFirst({
+          where: { role: "admin" },
+          select: { id: true },
+        });
+        if (concurrentAdmin) {
+          await backfillOrphanOwnership(concurrentAdmin.id);
+        }
         bootstrapDoneForUrl = currentUrl;
         return;
       }
@@ -190,6 +226,7 @@ export async function findUserByUsernameInsensitive(
       enabled: true,
       remark: true,
       permissions: true,
+      scopes: true,
       tokenVersion: true,
       lastLoginAt: true,
       createdAt: true,
@@ -211,6 +248,7 @@ export async function listAllUsers(): Promise<AuthenticatedUser[]> {
       enabled: true,
       remark: true,
       permissions: true,
+      scopes: true,
       lastLoginAt: true,
       createdAt: true,
       updatedAt: true,

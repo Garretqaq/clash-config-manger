@@ -130,6 +130,8 @@ export interface Config {
   nodeMapping: Record<string, NodeMappingItem[]>  // 支持混合节点ID和分组引用
   ruleProviderIds: string[]  // 引用规则集库的 ID（有序）
   content: string
+  ownerId?: string | null
+  ownerName?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -243,6 +245,8 @@ export interface ShareLink {
   expiresAt?: string | null
   views: number
   isDynamic: boolean
+  ownerId?: string | null
+  ownerName?: string | null
   createdAt: string
 }
 

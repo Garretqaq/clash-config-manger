@@ -3,7 +3,10 @@ import { hashPassword, requireAuth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import {
   normalizePermissionsInput,
+  normalizeScopesInput,
+  parseScopes,
   serializePermissions,
+  serializeScopes,
 } from "@/lib/permissions";
 import { normalizeRole, serializeUser } from "@/lib/users";
 import { validatePassword, validateRemark } from "@/lib/user-validation";
@@ -46,6 +49,7 @@ export async function PATCH(
         enabled: true,
         remark: true,
         permissions: true,
+        scopes: true,
         tokenVersion: true,
       },
     });
@@ -65,6 +69,7 @@ export async function PATCH(
       remark?: string;
       enabled?: boolean;
       permissions?: string;
+      scopes?: string;
       passwordHash?: string;
       tokenVersion?: { increment: number };
     } = {};
@@ -102,6 +107,22 @@ export async function PATCH(
       );
     }
 
+    if (record.scopes !== undefined) {
+      if (
+        !record.scopes ||
+        typeof record.scopes !== "object" ||
+        Array.isArray(record.scopes)
+      ) {
+        return NextResponse.json({ error: "数据范围配置格式无效" }, { status: 400 });
+      }
+      const existingScopes = parseScopes(target.scopes);
+      const merged = normalizeScopesInput(
+        { ...existingScopes, ...(record.scopes as Record<string, unknown>) },
+        "all"
+      );
+      data.scopes = serializeScopes(merged);
+    }
+
     if (record.password !== undefined) {
       const passwordResult = validatePassword(record.password, "新密码");
       if (!passwordResult.valid) {
@@ -129,6 +150,7 @@ export async function PATCH(
         enabled: true,
         remark: true,
         permissions: true,
+        scopes: true,
         lastLoginAt: true,
         createdAt: true,
         updatedAt: true,

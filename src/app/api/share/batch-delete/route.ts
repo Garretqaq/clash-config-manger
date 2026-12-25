@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
+import { isOwnScopeOnly } from '@/lib/permissions'
 import { createLimiter, getClientIp } from '@/lib/rate-limit'
 
 export const runtime = "nodejs";
@@ -61,8 +62,22 @@ export async function POST(request: NextRequest) {
 
     const uniqueShareIds = Array.from(new Set(shareIds.map((id) => id.trim())))
 
+    if (isOwnScopeOnly(auth.user, 'shares')) {
+      const foreignCount = await prisma.shareLink.count({
+        where: {
+          shareId: { in: uniqueShareIds },
+          OR: [{ ownerId: null }, { ownerId: { not: auth.user.id } }],
+        },
+      })
+      if (foreignCount > 0) {
+        return NextResponse.json({ error: '无权删除他人的分享链接' }, { status: 403 })
+      }
+    }
+
     const result = await prisma.shareLink.deleteMany({
-      where: { shareId: { in: uniqueShareIds } },
+      where: isOwnScopeOnly(auth.user, 'shares')
+        ? { shareId: { in: uniqueShareIds }, ownerId: auth.user.id }
+        : { shareId: { in: uniqueShareIds } },
     })
 
     return NextResponse.json({

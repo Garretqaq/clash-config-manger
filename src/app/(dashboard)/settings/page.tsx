@@ -11,6 +11,7 @@ import {
   PERMISSION_MODULES,
   type PermissionLevel,
   formatPermissionSummary,
+  isScopedModule,
 } from "@/lib/permissions"
 import { AccountManagementSection } from "@/components/settings/AccountManagementSection"
 import { PasswordChangeSection } from "@/components/settings/PasswordChangeSection"
@@ -73,7 +74,7 @@ export default function SettingsPage() {
                   </div>
                   <p className="mt-0.5 text-[12px] text-muted-foreground">
                     {user.remark ? `${user.remark} · ` : ""}
-                    {formatPermissionSummary(user.role, user.permissions)}
+                    {formatPermissionSummary(user.role, user.permissions, user.scopes)}
                   </p>
                 </div>
               </div>
@@ -95,6 +96,12 @@ export default function SettingsPage() {
               {PERMISSION_MODULES.map((mod) => {
                 const level = user.permissions[mod.key] ?? "none"
                 const meta = LEVEL_BADGE_MAP[level]
+                const scopeSuffix =
+                  level !== "none" && isScopedModule(mod.key)
+                    ? user.scopes[mod.key] === "own"
+                      ? " · 仅自己"
+                      : " · 全部"
+                    : ""
                 return (
                   <div
                     key={mod.key}
@@ -113,7 +120,10 @@ export default function SettingsPage() {
                       )}
                       <p className="text-[12px] text-muted-foreground">{mod.description}</p>
                     </div>
-                    <Badge variant={meta.variant}>{meta.label}</Badge>
+                    <Badge variant={meta.variant}>
+                      {meta.label}
+                      {scopeSuffix}
+                    </Badge>
                   </div>
                 )
               })}
