@@ -15,11 +15,13 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { ResizablePanel } from "@/components/ui/resizable-panel"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -1096,10 +1098,13 @@ export default function EditConfigPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>保存为规则片段</DialogTitle>
+            <DialogDescription>
+              将保存当前 {rules.length} 条规则，并记录当前引用的 {ruleProviders.length} 个规则集。
+            </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5 py-1">
+          <div className="space-y-3 py-1">
             <div className="space-y-1.5">
-              <label className="text-[13px] font-medium" htmlFor="snippet-name">片段名称</label>
+              <Label htmlFor="snippet-name">片段名称</Label>
               <Input
                 id="snippet-name"
                 placeholder="例如：国内直连 + 兜底代理"
@@ -1109,7 +1114,7 @@ export default function EditConfigPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-[13px] font-medium" htmlFor="snippet-desc">描述（可选）</label>
+              <Label htmlFor="snippet-desc">描述（可选）</Label>
               <Input
                 id="snippet-desc"
                 value={snippetDesc}
@@ -1117,9 +1122,6 @@ export default function EditConfigPage() {
                 onChange={(e) => setSnippetDesc(e.target.value)}
               />
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              将保存当前 {rules.length} 条规则，并记录当前引用的 {ruleProviders.length} 个规则集。
-            </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsSnippetOpen(false)} disabled={isSnippetSaving}>

@@ -9,7 +9,11 @@ import {
   AlertCircle,
   AlertTriangle,
 } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
 import { showToast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
 
@@ -162,46 +166,39 @@ export function EditorModeToggle({
   hasError?: boolean
 }) {
   return (
-    <div
-      role="group"
+    <Tabs
+      value={mode}
+      onValueChange={(value) => {
+        if (value === "visual" || value === "yaml") {
+          onChange(value)
+        }
+      }}
       aria-label="切换编辑模式"
-      className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md border bg-muted/60 p-0.5"
+      className="shrink-0"
     >
-      <button
-        type="button"
-        onClick={() => onChange("visual")}
-        aria-pressed={mode === "visual"}
-        className={cn(
-          "inline-flex h-[22px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
-          mode === "visual"
-            ? "bg-card text-foreground shadow-sm"
-            : "text-muted-foreground hover:text-foreground"
-        )}
-      >
-        <SlidersHorizontal className="h-3 w-3" />
-        可视化
-      </button>
-      <button
-        type="button"
-        onClick={() => onChange("yaml")}
-        aria-pressed={mode === "yaml"}
-        className={cn(
-          "relative inline-flex h-[22px] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
-          mode === "yaml"
-            ? "bg-card text-foreground shadow-sm"
-            : "text-muted-foreground hover:text-foreground"
-        )}
-      >
-        <Code2 className="h-3 w-3" />
-        YAML
-        {hasError && (
-          <span
-            aria-label="YAML 有误"
-            className="h-1.5 w-1.5 rounded-full bg-destructive"
-          />
-        )}
-      </button>
-    </div>
+      <TabsList className="h-7 gap-0.5 p-0.5">
+        <TabsTrigger
+          value="visual"
+          className="h-[22px] gap-1 rounded-[4px] px-2 py-0 text-[11px]"
+        >
+          <SlidersHorizontal className="h-3 w-3" />
+          可视化
+        </TabsTrigger>
+        <TabsTrigger
+          value="yaml"
+          className="relative h-[22px] gap-1 rounded-[4px] px-2 py-0 text-[11px]"
+        >
+          <Code2 className="h-3 w-3" />
+          YAML
+          {hasError && (
+            <span
+              aria-label="YAML 有误"
+              className="h-1.5 w-1.5 rounded-full bg-destructive"
+            />
+          )}
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
   )
 }
 
@@ -304,9 +301,9 @@ export function SectionYamlEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
           {hint && <span className="truncate">{hint}</span>}
-          <span className="shrink-0 font-mono tabular-nums">
+          <Badge variant="mono" className="shrink-0 tabular-nums">
             {lineCount} 行
-          </span>
+          </Badge>
         </div>
         <div className="flex items-center gap-1.5">
           {onFormat && (
@@ -338,7 +335,7 @@ export function SectionYamlEditor({
         </div>
       </div>
 
-      <textarea
+      <Textarea
         ref={textareaRef}
         rows={rows}
         value={value}
@@ -349,33 +346,35 @@ export function SectionYamlEditor({
         autoCapitalize="off"
         autoCorrect="off"
         className={cn(
-          "w-full resize-y whitespace-pre overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-ring/25",
+          "w-full resize-y whitespace-pre overflow-x-auto bg-muted/30 p-3 font-mono text-[12px] leading-relaxed shadow-none",
           maxHeightClass,
-          error && "border-destructive focus:border-destructive focus:ring-destructive/20"
+          error && "border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20"
         )}
       />
 
       {error && (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive-soft px-3 py-2 text-[12px] leading-relaxed text-destructive">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 break-words">{error}</span>
-        </div>
+        <Alert variant="destructive">
+          <AlertCircle />
+          <AlertDescription className="break-words">{error}</AlertDescription>
+        </Alert>
       )}
 
       {!error && warnings.length > 0 && (
-        <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-300">
-          {warnings.slice(0, 3).map((warning) => (
-            <div key={warning} className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 break-words">{warning}</span>
-            </div>
-          ))}
-          {warnings.length > 3 && (
-            <p className="pl-5 text-[11px] opacity-80">
-              还有 {warnings.length - 3} 条提示未展开
-            </p>
-          )}
-        </div>
+        <Alert variant="warning">
+          <AlertTriangle />
+          <AlertDescription className="space-y-1">
+            {warnings.slice(0, 3).map((warning) => (
+              <p key={warning} className="break-words">
+                {warning}
+              </p>
+            ))}
+            {warnings.length > 3 && (
+              <p className="text-[11px] text-muted-foreground">
+                还有 {warnings.length - 3} 条提示未展开
+              </p>
+            )}
+          </AlertDescription>
+        </Alert>
       )}
     </div>
   )
