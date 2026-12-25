@@ -53,6 +53,11 @@ if [ -f /app/data/config.json ]; then
     fi
 
     ./node_modules/.bin/prisma generate
+    # 清理 v1.0.14 已下线的废弃表，避免非空时阻塞 prisma db push，同时保留对其余表的防误删保护
+    if [ "$DB_TYPE" = "mysql" ] || [ -f "${DATABASE_URL#file:}" ]; then
+      printf '%s\n' 'DROP TABLE IF EXISTS `ShareLinkAccess`;' \
+        | ./node_modules/.bin/prisma db execute --stdin --schema=/app/prisma/schema.prisma
+    fi
     ./node_modules/.bin/prisma db push
   fi
 fi

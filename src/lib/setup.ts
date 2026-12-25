@@ -418,6 +418,40 @@ export async function prepareMysqlInitialization(database: {
 }
 
 /**
+ * 定点幂等清理已下线的废弃表，避免非空时阻塞 prisma db push（兼容 SQLite 与 MySQL）
+ */
+function dropRetiredTables(
+  prismaBin: string,
+  databaseUrl: string,
+  execEnv: NodeJS.ProcessEnv
+): Promise<void> {
+  if (databaseUrl.startsWith("file:")) {
+    const sqliteFile = databaseUrl.slice("file:".length).split("?")[0];
+    if (!sqliteFile || !fs.existsSync(sqliteFile)) {
+      return Promise.resolve();
+    }
+  }
+
+  const schemaPath = path.join(process.cwd(), "prisma", "schema.prisma");
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      prismaBin,
+      ["db", "execute", "--stdin", "--schema", schemaPath],
+      {
+        cwd: process.cwd(),
+        timeout: 60000,
+        env: execEnv,
+      },
+      (error) => {
+        if (error) reject(error);
+        else resolve();
+      }
+    );
+    child.stdin?.end("DROP TABLE IF EXISTS `ShareLinkAccess`;\n");
+  });
+}
+
+/**
  * 执行 Prisma 客户端生成与表结构推送（使用 execFile，不传 --accept-data-loss）
  */
 export async function runPrismaSchemaSync(databaseUrl: string): Promise<void> {
@@ -429,6 +463,8 @@ export async function runPrismaSchemaSync(databaseUrl: string): Promise<void> {
     timeout: 60000,
     env: execEnv,
   });
+
+  await dropRetiredTables(prismaBin, databaseUrl, execEnv);
 
   await execFileAsync(prismaBin, ["db", "push"], {
     cwd: process.cwd(),
