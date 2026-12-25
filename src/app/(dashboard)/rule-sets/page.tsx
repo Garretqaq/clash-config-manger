@@ -43,6 +43,7 @@ import { EmptyState, ErrorState, PageLoading } from "@/components/ui/states"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
 import { copyToClipboard } from "@/lib/utils"
+import { useAuth } from "@/contexts/AuthContext"
 import {
   EMPTY_FETCH_PROXY,
   FetchProxyFields,
@@ -168,6 +169,8 @@ const EMPTY_SNIPPET_FORM: SnippetForm = {
 }
 
 export default function RuleSetsPage() {
+  const { canWrite } = useAuth()
+  const canWriteRuleSets = canWrite("rule-sets")
   const [providers, setProviders] = useState<RuleProviderRecord[]>([])
   const [hosted, setHosted] = useState<HostedRuleSetRecord[]>([])
   const [snippets, setSnippets] = useState<RuleSnippetRecord[]>([])
@@ -936,10 +939,12 @@ export default function RuleSetsPage() {
               <span className="text-[11px] text-muted-foreground">
                 已开启中转 {relayStats.relayCount} · 已缓存 {relayStats.cachedCount}
               </span>
-              <Button size="sm" className="ml-auto" onClick={openCreateProvider}>
-                <Plus className="h-3.5 w-3.5" />
-                新建规则集
-              </Button>
+              {canWriteRuleSets && (
+                <Button size="sm" className="ml-auto" onClick={openCreateProvider}>
+                  <Plus className="h-3.5 w-3.5" />
+                  新建规则集
+                </Button>
+              )}
             </CardHeader>
             <CardContent className="space-y-2.5 pt-3">
               {/* 筛选栏 */}
@@ -987,7 +992,7 @@ export default function RuleSetsPage() {
               )}
 
               {/* 常驻批量操作栏 */}
-              {providers.length > 0 && (
+              {canWriteRuleSets && providers.length > 0 && (
                 <div
                   className={`flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 transition-colors ${
                     selectedIds.size > 0
@@ -1114,14 +1119,16 @@ export default function RuleSetsPage() {
                           isSelected ? "border-primary/40 bg-primary/[0.03]" : ""
                         }`}
                       >
-                        <Checkbox
-                          aria-label={`选择规则集 ${record.name}`}
-                          className="border-muted-foreground/45"
-                          checked={isSelected}
-                          onCheckedChange={(checked) =>
-                            toggleSelectOne(record.id, checked === true)
-                          }
-                        />
+                        {canWriteRuleSets && (
+                          <Checkbox
+                            aria-label={`选择规则集 ${record.name}`}
+                            className="border-muted-foreground/45"
+                            checked={isSelected}
+                            onCheckedChange={(checked) =>
+                              toggleSelectOne(record.id, checked === true)
+                            }
+                          />
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-[12px] font-medium text-foreground">
@@ -1161,18 +1168,20 @@ export default function RuleSetsPage() {
                         <div className="flex items-center gap-0.5">
                           {isRelay && (
                             <>
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label="立即刷新缓存"
-                                title="立即刷新缓存"
-                                disabled={isRefreshing}
-                                onClick={() => refreshSingleProvider(record)}
-                              >
-                                <RefreshCw
-                                  className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
-                                />
-                              </Button>
+                              {canWriteRuleSets && (
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label="立即刷新缓存"
+                                  title="立即刷新缓存"
+                                  disabled={isRefreshing}
+                                  onClick={() => refreshSingleProvider(record)}
+                                >
+                                  <RefreshCw
+                                    className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                                  />
+                                </Button>
+                              )}
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
@@ -1189,23 +1198,27 @@ export default function RuleSetsPage() {
                               </Button>
                             </>
                           )}
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="编辑"
-                            onClick={() => openEditProvider(record)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="删除"
-                            className="hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => deleteProvider(record)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
+                          {canWriteRuleSets && (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="编辑"
+                                onClick={() => openEditProvider(record)}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="删除"
+                                className="hover:bg-destructive/10 hover:text-destructive"
+                                onClick={() => deleteProvider(record)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
                         </div>
                       </div>
                     )
@@ -1221,10 +1234,12 @@ export default function RuleSetsPage() {
             <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
               <CardTitle className="text-[13px]">托管规则集</CardTitle>
               <Badge variant="mono">{hosted.length}</Badge>
-              <Button size="sm" className="ml-auto" onClick={openCreateHosted}>
-                <Plus className="h-3.5 w-3.5" />
-                新建托管规则集
-              </Button>
+              {canWriteRuleSets && (
+                <Button size="sm" className="ml-auto" onClick={openCreateHosted}>
+                  <Plus className="h-3.5 w-3.5" />
+                  新建托管规则集
+                </Button>
+              )}
             </CardHeader>
             <CardContent className="space-y-3 pt-3">
               <p className="text-[12px] leading-relaxed text-muted-foreground">
@@ -1255,18 +1270,22 @@ export default function RuleSetsPage() {
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </Button>
-                          <Button variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => openEditHosted(record)}>
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="删除"
-                            className="hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => deleteHosted(record)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
+                          {canWriteRuleSets && (
+                            <>
+                              <Button variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => openEditHosted(record)}>
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="删除"
+                                className="hover:bg-destructive/10 hover:text-destructive"
+                                onClick={() => deleteHosted(record)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
                         </div>
                       </div>
                       <p className="mt-1 break-all font-mono text-[10px] text-muted-foreground">
@@ -1285,10 +1304,12 @@ export default function RuleSetsPage() {
             <CardHeader className="flex-row items-center gap-2 space-y-0 border-b pb-3">
               <CardTitle className="text-[13px]">规则片段</CardTitle>
               <Badge variant="mono">{snippets.length}</Badge>
-              <Button size="sm" className="ml-auto" onClick={openCreateSnippet}>
-                <Plus className="h-3.5 w-3.5" />
-                新建规则片段
-              </Button>
+              {canWriteRuleSets && (
+                <Button size="sm" className="ml-auto" onClick={openCreateSnippet}>
+                  <Plus className="h-3.5 w-3.5" />
+                  新建规则片段
+                </Button>
+              )}
             </CardHeader>
             <CardContent className="space-y-3 pt-3">
               <p className="text-[12px] leading-relaxed text-muted-foreground">
@@ -1308,20 +1329,22 @@ export default function RuleSetsPage() {
                             {providerNameById.get(id) ?? "已删除的规则集"}
                           </Badge>
                         ))}
-                        <div className="ml-auto flex items-center gap-1">
-                          <Button variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => openEditSnippet(record)}>
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="删除"
-                            className="hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => deleteSnippet(record)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
+                        {canWriteRuleSets && (
+                          <div className="ml-auto flex items-center gap-1">
+                            <Button variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => openEditSnippet(record)}>
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label="删除"
+                              className="hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => deleteSnippet(record)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        )}
                       </div>
                       {record.description && (
                         <p className="mt-0.5 text-[11px] text-muted-foreground">{record.description}</p>

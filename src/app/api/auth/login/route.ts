@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  authenticateCredentials,
   generateToken,
   setAuthCookie,
   getLoginMaxAttempts,
-  validateAdminCredentials,
   isInitialized,
 } from "@/lib/auth";
 import { verifyCaptcha, generateCaptcha } from "@/lib/captcha";
@@ -151,8 +151,17 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Verify credentials using config
-    if (!validateAdminCredentials(normalizedUsername, password)) {
+    // Verify credentials against User table (auto-migrating legacy config admin if needed)
+    const authResult = await authenticateCredentials(normalizedUsername, password);
+    if (!authResult.ok) {
+      if (authResult.reason === "disabled") {
+        resetLoginAttempts(clientIp);
+        return NextResponse.json(
+          { error: "该账号已被禁用，请联系管理员" },
+          { status: 403 }
+        );
+      }
+
       incrementLoginAttempts(clientIp);
 
       const remainingAttempts = Math.max(
@@ -184,13 +193,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Generate token and set cookie
-    const token = await generateToken(normalizedUsername);
+    const token = await generateToken({
+      id: authResult.user.id,
+      username: authResult.user.username,
+      role: authResult.user.role,
+      tokenVersion: authResult.tokenVersion,
+    });
     resetLoginAttempts(clientIp);
 
     const response = NextResponse.json({
       success: true,
       message: "登录成功",
-      user: { username: normalizedUsername },
+      user: authResult.user,
     });
 
     setAuthCookie(response, token, request);

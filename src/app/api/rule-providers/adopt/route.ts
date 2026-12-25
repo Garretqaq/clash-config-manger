@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 // POST /api/rule-providers/adopt - 把一段 YAML 里的内联 rule-providers 收养进规则集库
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

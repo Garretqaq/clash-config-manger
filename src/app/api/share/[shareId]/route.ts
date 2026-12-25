@@ -47,7 +47,7 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ shareId: string }> }
 ) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'shares', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

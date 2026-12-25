@@ -22,7 +22,7 @@ const ACTIONS = new Set<RuntimeRouteAction>([
 ])
 
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'read' })
   if ('response' in auth) return auth.response
 
   await ensureProxyRuntimeStarted()
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'write' })
   if ('response' in auth) return auth.response
 
   let action: RuntimeRouteAction | null = null

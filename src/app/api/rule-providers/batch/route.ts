@@ -45,7 +45,7 @@ async function parseJsonBody(
 
 // POST /api/rule-providers/batch - 批量更新或批量删除规则集
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

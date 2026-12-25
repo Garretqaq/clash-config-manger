@@ -9,7 +9,7 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'read' })
   if ('response' in auth) return auth.response
 
   const settings = await getGatewaySettings()
@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'write' })
   if ('response' in auth) return auth.response
 
   let raw: unknown

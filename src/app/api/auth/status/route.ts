@@ -15,10 +15,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(
         {
           isAuthenticated: true,
-          user: {
-            username: user.username,
-            loginTime: user.loginTime,
-          },
+          user,
         },
         {
           headers: {

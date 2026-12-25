@@ -29,6 +29,8 @@ interface NodePoolProps {
   selectedNodes?: Set<string>
   lastSelectedId?: string | null
   onSelectionChange?: (selected: Set<string>, lastSelected: string | null) => void
+  draggable?: boolean
+  showGatewayLink?: boolean
 }
 
 export function NodePool({
@@ -48,6 +50,8 @@ export function NodePool({
   selectedNodes = new Set(),
   lastSelectedId = null,
   onSelectionChange,
+  draggable = true,
+  showGatewayLink = true,
 }: NodePoolProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: "node-pool",
@@ -255,6 +259,8 @@ export function NodePool({
                   key={node.id}
                   node={node}
                   onDelete={selectionMode ? undefined : onDeleteNode}
+                  draggable={draggable}
+                  showGatewayLink={showGatewayLink}
                   onEdit={selectionMode ? undefined : onEditNode}
                   testResult={testResults[node.id]}
                   isTesting={testingNodes.has(node.id)}

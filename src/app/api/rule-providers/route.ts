@@ -293,7 +293,7 @@ function serializeProvider(
 
 // GET /api/rule-providers - 规则集库列表
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'read' })
   if ('response' in auth) return auth.response
 
   try {
@@ -336,7 +336,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/rule-providers - 新建规则集
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {
@@ -401,7 +401,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/rule-providers - 更新规则集或轮换中转令牌（改名/中转地址变化时联动重生成配置）
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {
@@ -557,7 +557,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/rule-providers?id=&force=1 - 删除规则集（被引用时默认拒绝）
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

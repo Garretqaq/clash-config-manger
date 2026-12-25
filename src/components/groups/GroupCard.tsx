@@ -34,6 +34,8 @@ interface GroupCardProps {
   selectedNodes?: Set<string>
   lastSelectedId?: string | null
   onSelectionChange?: (selected: Set<string>, lastSelected: string | null) => void
+  draggable?: boolean
+  showGatewayLink?: boolean
 }
 
 export function GroupCard({
@@ -57,6 +59,8 @@ export function GroupCard({
   selectedNodes = new Set(),
   lastSelectedId = null,
   onSelectionChange,
+  draggable = true,
+  showGatewayLink = true,
 }: GroupCardProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: `group-${group.id}`,
@@ -227,14 +231,16 @@ export function GroupCard({
             </>
           ) : (
             <>
-              <Link
-                href={`/proxy-gateway?groupId=${encodeURIComponent(group.id)}`}
-                title="暴露为代理"
-                className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent"
-              >
-                <Waypoints className="h-3.5 w-3.5" />
-                代理
-              </Link>
+              {showGatewayLink && (
+                <Link
+                  href={`/proxy-gateway?groupId=${encodeURIComponent(group.id)}`}
+                  title="暴露为代理"
+                  className="flex h-7 items-center gap-1 rounded-md border border-input px-2 text-[12px] font-medium text-foreground transition-colors hover:border-foreground/20 hover:bg-accent"
+                >
+                  <Waypoints className="h-3.5 w-3.5" />
+                  代理
+                </Link>
+              )}
               {onSyncGroup && group.subscriptionId && (
                 <button
                   type="button"
@@ -294,6 +300,8 @@ export function GroupCard({
                 key={node.id}
                 node={node}
                 onDelete={selectionMode ? undefined : onDeleteNode}
+                draggable={draggable}
+                showGatewayLink={showGatewayLink}
                 onEdit={selectionMode ? undefined : onEditNode}
                 testResult={testResults[node.id]}
                 isTesting={testingNodes.has(node.id)}

@@ -42,6 +42,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useAuth } from "@/contexts/AuthContext"
 import { showToast } from "@/components/ui/toast"
 import {
   extractNodeTestResult,
@@ -867,6 +868,8 @@ export function ProxyChannelDialog({
   onSaved,
 }: ProxyChannelDialogProps) {
   const [form, setForm] = useState<ChannelForm>(EMPTY_FORM)
+  const { canRead } = useAuth()
+  const canReadNodes = canRead("nodes")
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [saving, setSaving] = useState(false)
@@ -921,7 +924,7 @@ export function ProxyChannelDialog({
   }, [])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || !canReadNodes) return
     let cancelled = false
     Promise.all([
       fetch("/api/nodes").then((res) => (res.ok ? res.json() : [])),
@@ -948,7 +951,7 @@ export function ProxyChannelDialog({
     return () => {
       cancelled = true
     }
-  }, [open, channel, prefillGroupIds])
+  }, [open, channel, prefillGroupIds, canReadNodes])
 
   // 融合持久化测速结果、Mihomo 运行态结果和本次弹窗实时测速结果
   const mergedTestResults = useMemo<Record<string, NodeTestResultInfo>>(() => {
@@ -1437,6 +1440,12 @@ export function ProxyChannelDialog({
 
           <section className="space-y-3 rounded-lg border border-border/70 bg-muted/15 p-3.5">
             <h3 className="text-label">选路策略与出口节点</h3>
+
+            {!canReadNodes && (
+              <div className="rounded-md border border-[hsl(var(--warning))]/40 bg-warning-soft px-3 py-2 text-[12px] leading-relaxed">
+                当前账号缺少「节点管理」只读权限，无法加载节点池与分组列表（仍可勾选本机直连，或联系管理员在系统设置中补充只读权限）。
+              </div>
+            )}
 
             <div className="grid gap-2.5 sm:grid-cols-[170px_1fr_92px]">
               <div className="space-y-1.5">

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { useAuth } from "@/contexts/AuthContext"
 import {
   Select,
   SelectContent,
@@ -142,65 +143,82 @@ export function FetchProxyFields({
   description = "仅服务端拉取该订阅时生效",
   helperText = "机场按来源 ASN 封禁机房 IP 时，用节点或代理网关通道换个出口；固定代理可手填地址",
 }: FetchProxyFieldsProps) {
+  const { canRead } = useAuth()
+  const canReadNodes = canRead("nodes")
+  const canReadGateway = canRead("proxy-gateway")
   const [nodes, setNodes] = useState<ProxyNodeOption[]>([])
   const [channels, setChannels] = useState<ProxyChannelOption[]>([])
   const [nodeQuery, setNodeQuery] = useState("")
-  const [loading, setLoading] = useState(true)
+  const [nodesLoaded, setNodesLoaded] = useState(false)
 
   useEffect(() => {
+    if (!canReadNodes && !canReadGateway) {
+      return
+    }
     let cancelled = false
-    fetch("/api/nodes")
-      .then(async (res) => {
-        if (!res.ok) throw new Error("获取节点失败")
-        const data = await res.json()
-        if (cancelled || !Array.isArray(data)) return
-        setNodes(
-          (data as ProxyNodeOption[]).filter((node) => !UNSUPPORTED_NODE_TYPES.has(node.type))
-        )
-      })
-      .catch((error) => {
-        if (!cancelled) console.error("获取可作为代理的节点失败:", error)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
+    if (canReadNodes) {
+      fetch("/api/nodes")
+        .then(async (res) => {
+          if (!res.ok) throw new Error("获取节点失败")
+          const data = await res.json()
+          if (cancelled || !Array.isArray(data)) return
+          setNodes(
+            (data as ProxyNodeOption[]).filter((node) => !UNSUPPORTED_NODE_TYPES.has(node.type))
+          )
+        })
+        .catch((error) => {
+          if (!cancelled) console.error("获取可作为代理的节点失败:", error)
+        })
+        .finally(() => {
+          if (!cancelled) setNodesLoaded(true)
+        })
+    }
 
-    fetch("/api/proxy-gateway/channels")
-      .then(async (res) => {
-        if (!res.ok) throw new Error("获取代理通道失败")
-        const data = await res.json()
-        if (cancelled || !data || !Array.isArray(data.channels)) return
-        setChannels(
-          (data.channels as ProxyChannelOption[]).filter((channel) => channel.enabled)
-        )
-      })
-      .catch((error) => {
-        if (!cancelled) console.error("获取代理网关通道失败:", error)
-      })
+    if (canReadGateway) {
+      fetch("/api/proxy-gateway/channels")
+        .then(async (res) => {
+          if (!res.ok) throw new Error("获取代理通道失败")
+          const data = await res.json()
+          if (cancelled || !data || !Array.isArray(data.channels)) return
+          setChannels(
+            (data.channels as ProxyChannelOption[]).filter((channel) => channel.enabled)
+          )
+        })
+        .catch((error) => {
+          if (!cancelled) console.error("获取代理网关通道失败:", error)
+        })
+    }
 
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [canReadNodes, canReadGateway])
+
+  const loading = canReadNodes && !nodesLoaded
+  const visibleNodes = useMemo(() => (canReadNodes ? nodes : []), [canReadNodes, nodes])
+  const visibleChannels = useMemo(
+    () => (canReadGateway ? channels : []),
+    [canReadGateway, channels]
+  )
 
   const selected = useMemo(
-    () => nodes.find((node) => node.id === value.nodeId),
-    [nodes, value.nodeId]
+    () => visibleNodes.find((node) => node.id === value.nodeId),
+    [visibleNodes, value.nodeId]
   )
   const filteredNodes = useMemo(() => {
     const q = nodeQuery.trim().toLowerCase()
-    if (!q) return nodes
-    return nodes.filter((node) => {
+    if (!q) return visibleNodes
+    return visibleNodes.filter((node) => {
       if (node.id === value.nodeId) return true
       const hay = `${node.name} ${node.type} ${node.server}:${node.port}`.toLowerCase()
       return hay.includes(q)
     })
-  }, [nodes, nodeQuery, value.nodeId])
+  }, [visibleNodes, nodeQuery, value.nodeId])
   const selectedNodeType = selected?.type ?? value.nodeType ?? ""
   const usesInternalMihomo = Boolean(selectedNodeType && !DIRECT_NODE_TYPES.has(selectedNodeType))
   const selectedChannel = useMemo(
-    () => channels.find((channel) => channel.id === value.channelId),
-    [channels, value.channelId]
+    () => visibleChannels.find((channel) => channel.id === value.channelId),
+    [visibleChannels, value.channelId]
   )
 
   return (
@@ -238,15 +256,23 @@ export function FetchProxyFields({
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="direct">直连（默认）</SelectItem>
-          <SelectItem value="node">使用节点管理中的节点</SelectItem>
-          <SelectItem value="channel">使用代理网关通道</SelectItem>
+          <SelectItem value="node" disabled={!canReadNodes}>
+            使用节点管理中的节点{!canReadNodes ? "（需节点管理只读权限）" : ""}
+          </SelectItem>
+          <SelectItem value="channel" disabled={!canReadGateway}>
+            使用代理网关通道{!canReadGateway ? "（需代理网关只读权限）" : ""}
+          </SelectItem>
           <SelectItem value="manual">手动填写代理地址</SelectItem>
         </SelectContent>
       </Select>
 
       {value.mode === "node" && (
         <div className="space-y-1.5">
-          {nodes.length === 0 ? (
+          {!canReadNodes ? (
+            <p className="text-[11px] text-muted-foreground">
+              当前账号无「节点管理」只读权限，无法拉取节点列表。请联系管理员授权或改用直连/手动代理。
+            </p>
+          ) : visibleNodes.length === 0 ? (
             <p className="text-[11px] text-muted-foreground">
               {loading
                 ? "正在读取节点…"
@@ -257,7 +283,7 @@ export function FetchProxyFields({
               <Label htmlFor={`${idPrefix}-proxy-node`} className="text-[12px]">
                 代理节点
               </Label>
-              {nodes.length > 8 && (
+              {visibleNodes.length > 8 && (
                 <Input
                   className="h-8 text-[12px]"
                   placeholder="搜索节点名、协议或地址…"
@@ -268,7 +294,7 @@ export function FetchProxyFields({
               <Select
                 value={value.nodeId}
                 onValueChange={(nodeId) => {
-                  const node = nodes.find((item) => item.id === nodeId)
+                  const node = visibleNodes.find((item) => item.id === nodeId)
                   onChange({
                     ...EMPTY_FETCH_PROXY,
                     mode: "node",
@@ -307,7 +333,11 @@ export function FetchProxyFields({
 
       {value.mode === "channel" && (
         <div className="space-y-1.5">
-          {channels.length === 0 ? (
+          {!canReadGateway ? (
+            <p className="text-[11px] text-muted-foreground">
+              当前账号无「代理网关」只读权限，无法拉取代理通道列表。请联系管理员授权或改用直连/手动代理。
+            </p>
+          ) : visibleChannels.length === 0 ? (
             <p className="text-[11px] text-muted-foreground">
               暂无已启用的代理通道，请先在「代理网关」中创建并启用一个通道
             </p>
@@ -319,7 +349,7 @@ export function FetchProxyFields({
               <Select
                 value={value.channelId}
                 onValueChange={(channelId) => {
-                  const channel = channels.find((item) => item.id === channelId)
+                  const channel = visibleChannels.find((item) => item.id === channelId)
                   onChange({
                     ...EMPTY_FETCH_PROXY,
                     mode: "channel",
@@ -332,7 +362,7 @@ export function FetchProxyFields({
                   <SelectValue placeholder="选择通道" />
                 </SelectTrigger>
                 <SelectContent>
-                  {channels.map((channel) => (
+                  {visibleChannels.map((channel) => (
                     <SelectItem key={channel.id} value={channel.id}>
                       {channel.name}
                       {channel.accessMode === "standalone" && channel.listenPort

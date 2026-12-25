@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation"
 import { isInitialized } from "@/lib/config"
 import { getCurrentUserFromCookies } from "@/lib/auth"
+import { getDefaultLandingPath } from "@/lib/permissions"
 
 export const dynamic = "force-dynamic"
 
@@ -14,5 +15,5 @@ export default async function Home() {
     redirect("/login")
   }
 
-  redirect("/nodes")
+  redirect(getDefaultLandingPath(user))
 }

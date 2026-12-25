@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog"
 import { showToast } from "@/components/ui/toast"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
+import { useAuth } from "@/contexts/AuthContext"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
@@ -95,6 +96,8 @@ function formatIntervalLabel(seconds: number | undefined): string {
 }
 
 export default function SubscriptionsPage() {
+  const { canWrite } = useAuth()
+  const canWriteSubscriptions = canWrite("subscriptions")
   const [subscriptions, setSubscriptions] = useState<SubscriptionWithGroups[]>([])
   const [loading, setLoading] = useState(true)
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set())
@@ -543,22 +546,30 @@ export default function SubscriptionsPage() {
   return (
     <>
       <PageHeader title="订阅管理" description="管理 Clash 订阅链接、代理集拉取模式与节点过滤">
-        <Button size="sm" onClick={() => setIsAddOpen(true)}>
-          <Plus />
-          添加订阅
-        </Button>
+        {canWriteSubscriptions && (
+          <Button size="sm" onClick={() => setIsAddOpen(true)}>
+            <Plus />
+            添加订阅
+          </Button>
+        )}
       </PageHeader>
 
       {subscriptions.length === 0 ? (
         <EmptyState
           icon={Rss}
           title="暂无订阅"
-          description="添加一个订阅链接，或在 YAML 标签页里直接粘贴 Clash 配置内容"
+          description={
+            canWriteSubscriptions
+              ? "添加一个订阅链接，或在 YAML 标签页里直接粘贴 Clash 配置内容"
+              : "当前还没有已添加的订阅"
+          }
           action={
-            <Button size="sm" onClick={() => setIsAddOpen(true)}>
-              <Plus />
-              添加订阅
-            </Button>
+            canWriteSubscriptions ? (
+              <Button size="sm" onClick={() => setIsAddOpen(true)}>
+                <Plus />
+                添加订阅
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -622,24 +633,28 @@ export default function SubscriptionsPage() {
                         )}
                       </Button>
                     )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleSync(sub.id)}
-                      disabled={isSyncing}
-                    >
-                      {isSyncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-                      {hasUrl ? "同步" : "重新解析"}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      title="编辑订阅与代理集设置"
-                      aria-label={`编辑订阅 ${sub.name}`}
-                      onClick={() => openEditDialog(sub)}
-                    >
-                      <Pencil />
-                    </Button>
+                    {canWriteSubscriptions && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleSync(sub.id)}
+                          disabled={isSyncing}
+                        >
+                          {isSyncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                          {hasUrl ? "同步" : "重新解析"}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="编辑订阅与代理集设置"
+                          aria-label={`编辑订阅 ${sub.name}`}
+                          onClick={() => openEditDialog(sub)}
+                        >
+                          <Pencil />
+                        </Button>
+                      </>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -649,16 +664,18 @@ export default function SubscriptionsPage() {
                     >
                       {isExpanded ? <ChevronDown /> : <ChevronRight />}
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`删除订阅 ${sub.name}`}
-                      title="删除订阅"
-                      className="hover:bg-destructive/10 hover:text-destructive"
-                      onClick={() => handleDelete(sub.id, sub.name)}
-                    >
-                      <Trash2 />
-                    </Button>
+                    {canWriteSubscriptions && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`删除订阅 ${sub.name}`}
+                        title="删除订阅"
+                        className="hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => handleDelete(sub.id, sub.name)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    )}
                   </div>
                 </div>
 

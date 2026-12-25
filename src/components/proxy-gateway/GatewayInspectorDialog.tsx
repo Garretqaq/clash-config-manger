@@ -67,6 +67,7 @@ interface GatewayInspectorDialogProps {
   settings: ProxyGatewaySettings
   channels: ProxyChannel[]
   busy: boolean
+  canWrite?: boolean
   onRuntimeAction: (action: string) => Promise<boolean> | void
   onCheckUpdate: () => void
   onRefreshRuntime: () => Promise<void>
@@ -153,6 +154,7 @@ export function GatewayInspectorDialog({
   settings,
   channels,
   busy,
+  canWrite = true,
   onRuntimeAction,
   onCheckUpdate,
   onRefreshRuntime,
@@ -988,17 +990,19 @@ export function GatewayInspectorDialog({
                       <RefreshCw className={cn("h-3 w-3", loadingConns && "animate-spin")} />
                       刷新
                     </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2 text-[11px] text-destructive hover:text-destructive"
-                      disabled={closingAll || scopedConnections.length === 0}
-                      onClick={() => void handleCloseAllConnections()}
-                    >
-                      <Unplug className="h-3 w-3" />
-                      {selectedChannel ? "断开该通道" : "断开全部"}
-                    </Button>
+                    {canWrite && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px] text-destructive hover:text-destructive"
+                        disabled={closingAll || scopedConnections.length === 0}
+                        onClick={() => void handleCloseAllConnections()}
+                      >
+                        <Unplug className="h-3 w-3" />
+                        {selectedChannel ? "断开该通道" : "断开全部"}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -1025,7 +1029,7 @@ export function GatewayInspectorDialog({
                           <th className="px-2 py-2 font-medium">协议</th>
                           <th className="px-2 py-2 font-medium">上行 / 下行</th>
                           <th className="px-2 py-2 font-medium">时长</th>
-                          <th className="px-3 py-2 text-right font-medium">操作</th>
+                          {canWrite && <th className="px-3 py-2 text-right font-medium">操作</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/60">
@@ -1054,18 +1058,20 @@ export function GatewayInspectorDialog({
                             <td className="whitespace-nowrap px-2 py-2 font-mono tabular-nums text-muted-foreground">
                               {formatDuration(conn.start, nowMs)}
                             </td>
-                            <td className="px-3 py-2 text-right">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
-                                disabled={closingId === conn.id}
-                                onClick={() => void handleCloseConnection(conn.id)}
-                              >
-                                断开
-                              </Button>
-                            </td>
+                            {canWrite && (
+                              <td className="px-3 py-2 text-right">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                                  disabled={closingId === conn.id}
+                                  onClick={() => void handleCloseConnection(conn.id)}
+                                >
+                                  断开
+                                </Button>
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -1143,7 +1149,7 @@ export function GatewayInspectorDialog({
                           <th className="px-2 py-2 font-medium">连接</th>
                           <th className="px-2 py-2 font-medium">累计流量</th>
                           <th className="px-2 py-2 font-medium">实时速率</th>
-                          <th className="px-3 py-2 text-right font-medium">操作</th>
+                          {canWrite && <th className="px-3 py-2 text-right font-medium">操作</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/60">
@@ -1199,18 +1205,20 @@ export function GatewayInspectorDialog({
                                   ↓ {formatSpeed(st?.downloadSpeed ?? 0)}
                                 </span>
                               </td>
-                              <td className="px-3 py-2 text-right">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 px-2 text-[11px]"
-                                  onClick={() => onSelectChannelEdit(ch)}
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                  编辑
-                                </Button>
-                              </td>
+                              {canWrite && (
+                                <td className="px-3 py-2 text-right">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[11px]"
+                                    onClick={() => onSelectChannelEdit(ch)}
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    编辑
+                                  </Button>
+                                </td>
+                              )}
                             </tr>
                           )
                         })}
@@ -1231,13 +1239,15 @@ export function GatewayInspectorDialog({
                     <span className="font-mono text-[14px] font-semibold text-foreground">
                       {runtime?.installed ? runtime.version ?? "未知" : "未安装"}
                     </span>
-                    <button
-                      type="button"
-                      className="text-[10.5px] text-primary hover:underline"
-                      onClick={onCheckUpdate}
-                    >
-                      检查更新
-                    </button>
+                    {canWrite && (
+                      <button
+                        type="button"
+                        className="text-[10.5px] text-primary hover:underline"
+                        onClick={onCheckUpdate}
+                      >
+                        检查更新
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-md border bg-muted/25 px-3 py-2.5">
@@ -1318,30 +1328,34 @@ export function GatewayInspectorDialog({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void onRuntimeAction("reload")}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重载配置
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void onRuntimeAction("restart")}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  重启内核
-                </Button>
-                <Button type="button" size="sm" variant="outline" onClick={onCheckUpdate}>
-                  <Download className="h-3.5 w-3.5" />
-                  检查更新
-                </Button>
+                {canWrite && (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onRuntimeAction("reload")}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重载配置
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onRuntimeAction("restart")}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      重启内核
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={onCheckUpdate}>
+                      <Download className="h-3.5 w-3.5" />
+                      检查更新
+                    </Button>
+                  </>
+                )}
                 <Button
                   type="button"
                   size="sm"

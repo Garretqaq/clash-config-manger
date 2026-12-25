@@ -9,8 +9,10 @@ import {
   isValidMysqlDatabaseName,
 } from "@/lib/setup";
 import { isInitialized, type DatabaseType } from "@/lib/config";
-import { generateToken, setAuthCookie } from "@/lib/auth";
-import { resetPrismaClient } from "@/lib/db";
+import { generateToken, hashPassword, setAuthCookie } from "@/lib/auth";
+import { prisma, resetPrismaClient } from "@/lib/db";
+import { resetUserBootstrapCache } from "@/lib/users";
+import { FULL_ADMIN_PERMISSIONS, serializePermissions } from "@/lib/permissions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -203,6 +205,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 预先计算一次密码哈希，保证配置文件与 User 表写入一致
+    const passwordHash = hashPassword(rawPassword);
+
     // 全部数据库步骤成功后持久化配置（密码使用 scrypt 哈希）
     try {
       finalizeSetupConfig({
@@ -210,7 +215,7 @@ export async function POST(request: NextRequest) {
         database: storedDbConfig,
         admin: {
           username: normalizedUsername,
-          password: rawPassword,
+          password: passwordHash,
         },
       });
     } catch (configError) {
@@ -228,9 +233,44 @@ export async function POST(request: NextRequest) {
     // 更新运行期 DATABASE_URL 并重置 PrismaClient，使新库连接无需重启即可生效
     process.env.DATABASE_URL = prepResult.databaseUrl;
     await resetPrismaClient();
+    resetUserBootstrapCache();
+
+    // 在 User 表中写入首次注册的唯一管理员记录
+    const now = new Date();
+    const adminUser = await prisma.user.upsert({
+      where: { username: normalizedUsername },
+      update: {
+        passwordHash,
+        role: "admin",
+        enabled: true,
+        permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
+        lastLoginAt: now,
+      },
+      create: {
+        username: normalizedUsername,
+        passwordHash,
+        role: "admin",
+        enabled: true,
+        remark: "初始管理员",
+        permissions: serializePermissions(FULL_ADMIN_PERMISSIONS),
+        tokenVersion: 0,
+        lastLoginAt: now,
+      },
+      select: {
+        id: true,
+        username: true,
+        role: true,
+        tokenVersion: true,
+      },
+    });
 
     // 初始化成功，自动登录管理员账号
-    const token = await generateToken(normalizedUsername);
+    const token = await generateToken({
+      id: adminUser.id,
+      username: adminUser.username,
+      role: "admin",
+      tokenVersion: adminUser.tokenVersion,
+    });
     const response = NextResponse.json({
       success: true,
       message: "初始化完成",

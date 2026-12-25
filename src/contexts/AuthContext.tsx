@@ -1,9 +1,26 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
+import {
+  EMPTY_PERMISSIONS,
+  type ModulePermissions,
+  type PermissionModule,
+  type UserRole,
+  getDefaultLandingPath,
+  getEffectivePermissions,
+  hasPermission,
+} from "@/lib/permissions";
 
-interface User {
+export interface User {
+  id: string;
   username: string;
+  role: UserRole;
+  enabled: boolean;
+  remark: string;
+  permissions: ModulePermissions;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
   loginTime?: number;
 }
 
@@ -34,10 +51,15 @@ interface AuthContextType {
   isAuthenticated: boolean;
   user: User | null;
   isLoading: boolean;
-  login: (username: string, password: string, captchaId?: string, captchaCode?: string) => Promise<void>;
+  isAdmin: boolean;
+  defaultLandingPath: string;
+  canRead: (mod: PermissionModule) => boolean;
+  canWrite: (mod: PermissionModule) => boolean;
+  setCurrentUser: (user: User) => void;
+  login: (username: string, password: string, captchaId?: string, captchaCode?: string) => Promise<User>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
-  refreshAuth: () => Promise<boolean>;
+  refreshAuth: () => Promise<User | null>;
 }
 
 const AUTH_STORAGE_EVENT_KEY = "clash-auth-sync-event";
@@ -54,6 +76,29 @@ async function safeParseJson(response: Response): Promise<Record<string, unknown
   } catch {
     return null;
   }
+}
+
+function normalizeUserPayload(raw: unknown): User | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.username !== "string" || !r.username) return null;
+  const role: UserRole = r.role === "admin" ? "admin" : "user";
+  const permissions = getEffectivePermissions(
+    role,
+    (r.permissions as ModulePermissions | undefined) ?? EMPTY_PERMISSIONS
+  );
+  return {
+    id: typeof r.id === "string" ? r.id : "",
+    username: r.username,
+    role,
+    enabled: typeof r.enabled === "boolean" ? r.enabled : true,
+    remark: typeof r.remark === "string" ? r.remark : "",
+    permissions,
+    lastLoginAt: typeof r.lastLoginAt === "string" ? r.lastLoginAt : null,
+    createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+    loginTime: typeof r.loginTime === "number" ? r.loginTime : undefined,
+  };
 }
 
 function broadcastAuthSync(type: "login" | "logout") {
@@ -97,30 +142,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const refreshAuth = useCallback(async (): Promise<boolean> => {
+  const refreshAuth = useCallback(async (): Promise<User | null> => {
     try {
       const response = await fetch("/api/auth/status", { cache: "no-store" });
       if (!response.ok) {
         setIsAuthenticated(false);
         setUser(null);
-        return false;
+        return null;
       }
 
       const data = await safeParseJson(response);
-      if (data?.isAuthenticated === true && data.user && typeof data.user === "object") {
+      const parsedUser =
+        data?.isAuthenticated === true ? normalizeUserPayload(data.user) : null;
+      if (parsedUser) {
         setIsAuthenticated(true);
-        setUser(data.user as User);
-        return true;
+        setUser(parsedUser);
+        return parsedUser;
       }
 
       setIsAuthenticated(false);
       setUser(null);
-      return false;
+      return null;
     } catch (error) {
       console.error("Failed to check auth status:", error);
       setIsAuthenticated(false);
       setUser(null);
-      return false;
+      return null;
     } finally {
       setIsLoading(false);
     }
@@ -130,8 +177,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await refreshAuth();
   }, [refreshAuth]);
 
+  const setCurrentUser = useCallback((nextUser: User) => {
+    setIsAuthenticated(true);
+    setUser(nextUser);
+  }, []);
+
   const login = useCallback(
-    async (username: string, password: string, captchaId?: string, captchaCode?: string) => {
+    async (
+      username: string,
+      password: string,
+      captchaId?: string,
+      captchaCode?: string
+    ): Promise<User> => {
       const response = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -155,14 +212,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      const nextUser: User =
-        data?.user && typeof data.user === "object"
-          ? (data.user as User)
-          : { username };
+      const nextUser =
+        normalizeUserPayload(data?.user) ??
+        ({
+          id: "",
+          username,
+          role: "user",
+          enabled: true,
+          remark: "",
+          permissions: { ...EMPTY_PERMISSIONS },
+          lastLoginAt: null,
+          createdAt: "",
+          updatedAt: "",
+        } satisfies User);
       setIsAuthenticated(true);
       setUser(nextUser);
       setIsLoading(false);
       broadcastAuthSync("login");
+      return nextUser;
     },
     []
   );
@@ -224,9 +291,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshAuth]);
 
+  const isAdmin = user?.role === "admin";
+
+  const canRead = useCallback(
+    (mod: PermissionModule) => hasPermission(user, mod, "read"),
+    [user]
+  );
+
+  const canWrite = useCallback(
+    (mod: PermissionModule) => hasPermission(user, mod, "write"),
+    [user]
+  );
+
+  const defaultLandingPath = useMemo(() => getDefaultLandingPath(user), [user]);
+
   return (
     <AuthContext.Provider
-      value={{ isAuthenticated, user, isLoading, login, logout, checkAuth, refreshAuth }}
+      value={{
+        isAuthenticated,
+        user,
+        isLoading,
+        isAdmin,
+        defaultLandingPath,
+        canRead,
+        canWrite,
+        setCurrentUser,
+        login,
+        logout,
+        checkAuth,
+        refreshAuth,
+      }}
     >
       {children}
     </AuthContext.Provider>

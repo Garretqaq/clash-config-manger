@@ -35,7 +35,7 @@ function toNodeRow(proxy: ClashProxyConfig): {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ('response' in auth) return auth.response
 
   let body: Record<string, unknown>

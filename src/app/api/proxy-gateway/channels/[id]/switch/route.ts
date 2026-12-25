@@ -6,7 +6,7 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'write' })
   if ('response' in auth) return auth.response
 
   let nodeId = ''

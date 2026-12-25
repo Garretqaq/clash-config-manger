@@ -39,6 +39,7 @@ import {
 } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
+import { useAuth } from "@/contexts/AuthContext"
 import { ShareDialog } from "@/components/share/ShareDialog"
 import type { Config } from "@/lib/types"
 import { formatDate, copyToClipboard, sanitizeFilename } from "@/lib/utils"
@@ -56,6 +57,9 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 
 export default function GeneratedConfigsPage() {
   const router = useRouter()
+  const { canWrite } = useAuth()
+  const canWriteConfigs = canWrite("configs")
+  const canWriteShares = canWrite("shares")
   const [configs, setConfigs] = useState<Config[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -268,10 +272,12 @@ export default function GeneratedConfigsPage() {
     return (
       <>
         <PageHeader title="配置管理" description="管理所有已生成的配置文件">
-          <Button size="sm" onClick={() => router.push("/configs")}>
-            <Plus />
-            新建配置
-          </Button>
+          {canWriteConfigs && (
+            <Button size="sm" onClick={() => router.push("/configs")}>
+              <Plus />
+              新建配置
+            </Button>
+          )}
         </PageHeader>
         <ErrorState title="加载失败" description={loadError} onRetry={handleRetry} />
       </>
@@ -281,22 +287,30 @@ export default function GeneratedConfigsPage() {
   return (
     <>
       <PageHeader title="配置管理" description="管理所有已生成的配置文件">
-        <Button size="sm" onClick={() => router.push("/configs")}>
-          <Plus />
-          新建配置
-        </Button>
+        {canWriteConfigs && (
+          <Button size="sm" onClick={() => router.push("/configs")}>
+            <Plus />
+            新建配置
+          </Button>
+        )}
       </PageHeader>
 
       {configs.length === 0 ? (
         <EmptyState
           icon={FileCode2}
           title="暂无已保存的配置"
-          description="前往「配置生成」选择模板、拖入节点，即可生成第一份配置文件"
+          description={
+            canWriteConfigs
+              ? "前往「配置生成」选择模板、拖入节点，即可生成第一份配置文件"
+              : "目前还没有已保存的配置文件"
+          }
           action={
-            <Button size="sm" onClick={() => router.push("/configs")}>
-              <Plus />
-              新建配置
-            </Button>
+            canWriteConfigs ? (
+              <Button size="sm" onClick={() => router.push("/configs")}>
+                <Plus />
+                新建配置
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -334,14 +348,16 @@ export default function GeneratedConfigsPage() {
                   <Eye />
                   预览
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => router.push(`/configs/edit/${encodeURIComponent(config.id)}`)}
-                >
-                  <Pencil />
-                  编辑
-                </Button>
+                {canWriteConfigs && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => router.push(`/configs/edit/${encodeURIComponent(config.id)}`)}
+                  >
+                    <Pencil />
+                    编辑
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -350,14 +366,16 @@ export default function GeneratedConfigsPage() {
                   <Download />
                   导出
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShareConfig({ id: config.id, name: config.name, content: config.content })}
-                >
-                  <Share2 />
-                  分享
-                </Button>
+                {canWriteShares && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShareConfig({ id: config.id, name: config.name, content: config.content })}
+                  >
+                    <Share2 />
+                    分享
+                  </Button>
+                )}
 
                 <div className="ml-auto flex items-center gap-0.5">
                   <Button
@@ -374,41 +392,43 @@ export default function GeneratedConfigsPage() {
                     )}
                   </Button>
 
-                  <DropdownMenu modal={false}>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon-sm" aria-label={`${config.name} 的更多操作`}>
-                        <MoreHorizontal />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-40">
-                      <DropdownMenuItem
-                        disabled={isRenaming}
-                        onSelect={() => {
-                          setRenameConfig(config)
-                          setRenameValue(config.name)
-                        }}
-                      >
-                        <PenLine className="h-3.5 w-3.5" />
-                        重命名
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={duplicatingId === config.id}
-                        onSelect={() => handleDuplicate(config.id)}
-                      >
-                        <CopyPlus className="h-3.5 w-3.5" />
-                        复制为新配置
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        disabled={deletingId === config.id}
-                        className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-                        onSelect={() => handleDelete(config.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        删除配置
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  {canWriteConfigs && (
+                    <DropdownMenu modal={false}>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon-sm" aria-label={`${config.name} 的更多操作`}>
+                          <MoreHorizontal />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-40">
+                        <DropdownMenuItem
+                          disabled={isRenaming}
+                          onSelect={() => {
+                            setRenameConfig(config)
+                            setRenameValue(config.name)
+                          }}
+                        >
+                          <PenLine className="h-3.5 w-3.5" />
+                          重命名
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={duplicatingId === config.id}
+                          onSelect={() => handleDuplicate(config.id)}
+                        >
+                          <CopyPlus className="h-3.5 w-3.5" />
+                          复制为新配置
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          disabled={deletingId === config.id}
+                          className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                          onSelect={() => handleDelete(config.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除配置
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                 </div>
               </div>
             </div>

@@ -192,7 +192,7 @@ function validateNodePayload(body: Record<string, unknown>):
 
 // GET /api/nodes - 获取所有节点
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'read' })
   if ("response" in auth) return auth.response
 
   try {
@@ -231,7 +231,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/nodes - 创建节点
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -292,7 +292,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/nodes - 更新节点（支持单个节点完整更新和批量分组更新）
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -436,7 +436,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/nodes - 批量删除节点（兼容 URL query ?ids=a,b 与 JSON body { ids: string[] }）
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

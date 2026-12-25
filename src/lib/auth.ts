@@ -8,15 +8,41 @@ import {
   getAdminConfig,
   isInitialized,
 } from "./config";
+import { prisma } from "./db";
+import {
+  type PermissionModule,
+  type UserRole,
+  getModuleLabel,
+  hasPermission,
+} from "./permissions";
+import {
+  type AuthenticatedUser,
+  ensureInitialAdminUser,
+  findUserByUsernameInsensitive,
+  normalizeRole,
+  serializeUser,
+} from "./users";
 
 export { isInitialized };
+export type { AuthenticatedUser };
 
 // JWT Payload 接口
 export interface JWTPayload {
+  sub?: string;
   username: string;
+  role?: UserRole;
+  tokenVersion?: number;
   loginTime: number;
   [key: string]: unknown; // 添加索引签名以兼容 jose 库
 }
+
+export type AuthRequirement =
+  | { adminOnly: true }
+  | { module: PermissionModule; level: "read" | "write" };
+
+export type CredentialAuthResult =
+  | { ok: true; user: AuthenticatedUser; tokenVersion: number }
+  | { ok: false; reason: "invalid" | "disabled" };
 
 // Cookie 名称
 const COOKIE_NAME = "clash-auth-token";
@@ -72,12 +98,28 @@ export function hashPassword(password: string): string {
   return `${SCRYPT_PREFIX}${saltHex}$${hashHex}`;
 }
 
+/**
+ * 校验明文密码与存储密码（兼容 scrypt$ 哈希与存量明文）
+ */
+export function verifyPassword(plainPassword: string, storedPassword: string): boolean {
+  if (!storedPassword) return false;
+  if (storedPassword.startsWith(SCRYPT_PREFIX)) {
+    const parts = storedPassword.split("$");
+    if (parts.length !== 3 || !parts[1] || !parts[2]) {
+      return false;
+    }
+    const derivedHex = scryptSync(plainPassword, parts[1], SCRYPT_KEYLEN).toString("hex");
+    return timingSafeEqualText(derivedHex, parts[2].toLowerCase());
+  }
+  return timingSafeEqualText(plainPassword, storedPassword);
+}
+
 // 获取登录最大尝试次数
 export function getLoginMaxAttempts(): number {
   return getSessionConfig().maxLoginAttempts;
 }
 
-// 验证管理员凭证（兼容 scrypt$ 哈希与存量明文 data/config.json）
+// 验证管理员凭证（兼容旧调用方）
 export function validateAdminCredentials(username: string, password: string): boolean {
   if (!isInitialized()) {
     return false;
@@ -89,25 +131,79 @@ export function validateAdminCredentials(username: string, password: string): bo
   }
 
   const usernameMatch = timingSafeEqualText(username, admin.username);
-  let passwordMatch = false;
-
-  if (admin.password.startsWith(SCRYPT_PREFIX)) {
-    const parts = admin.password.split("$");
-    if (parts.length === 3 && parts[1] && parts[2]) {
-      const derivedHex = scryptSync(password, parts[1], SCRYPT_KEYLEN).toString("hex");
-      passwordMatch = timingSafeEqualText(derivedHex, parts[2].toLowerCase());
-    }
-  } else {
-    passwordMatch = timingSafeEqualText(password, admin.password);
-  }
-
+  const passwordMatch = verifyPassword(password, admin.password);
   return usernameMatch && passwordMatch;
 }
 
+// 校验数据库用户凭证（先验密再判禁用态，避免泄露账号存在与启用状态）
+export async function authenticateCredentials(
+  username: string,
+  password: string
+): Promise<CredentialAuthResult> {
+  if (!isInitialized()) {
+    return { ok: false, reason: "invalid" };
+  }
+
+  await ensureInitialAdminUser();
+
+  const dbUser = await findUserByUsernameInsensitive(username);
+  if (!dbUser) {
+    return { ok: false, reason: "invalid" };
+  }
+
+  const passwordValid = verifyPassword(password, dbUser.passwordHash);
+  if (!passwordValid) {
+    return { ok: false, reason: "invalid" };
+  }
+
+  if (!dbUser.enabled) {
+    return { ok: false, reason: "disabled" };
+  }
+
+  const now = new Date();
+  const updateData: { lastLoginAt: Date; passwordHash?: string } = {
+    lastLoginAt: now,
+  };
+  if (!dbUser.passwordHash.startsWith(SCRYPT_PREFIX)) {
+    updateData.passwordHash = hashPassword(password);
+  }
+
+  const updated = await prisma.user.update({
+    where: { id: dbUser.id },
+    data: updateData,
+    select: {
+      id: true,
+      username: true,
+      role: true,
+      enabled: true,
+      remark: true,
+      permissions: true,
+      tokenVersion: true,
+      lastLoginAt: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  });
+
+  return {
+    ok: true,
+    user: serializeUser(updated, now.getTime()),
+    tokenVersion: updated.tokenVersion,
+  };
+}
+
 // 生成 JWT token
-export async function generateToken(username: string): Promise<string> {
+export async function generateToken(user: {
+  id: string;
+  username: string;
+  role: UserRole;
+  tokenVersion: number;
+}): Promise<string> {
   const payload: JWTPayload = {
-    username,
+    sub: user.id,
+    username: user.username,
+    role: user.role,
+    tokenVersion: user.tokenVersion,
     loginTime: Date.now(),
   };
 
@@ -141,6 +237,55 @@ export async function verifyToken(token: string): Promise<JWTPayload | null> {
     console.error("Token verification failed:", error);
     return null;
   }
+}
+
+async function resolveAuthenticatedUser(payload: JWTPayload): Promise<AuthenticatedUser | null> {
+  await ensureInitialAdminUser();
+
+  const selectFields = {
+    id: true,
+    username: true,
+    role: true,
+    enabled: true,
+    remark: true,
+    permissions: true,
+    tokenVersion: true,
+    lastLoginAt: true,
+    createdAt: true,
+    updatedAt: true,
+  } as const;
+
+  if (typeof payload.sub === "string" && payload.sub.length > 0) {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: selectFields,
+    });
+    if (!dbUser || !dbUser.enabled) {
+      return null;
+    }
+    const tokenVersion =
+      typeof payload.tokenVersion === "number" ? payload.tokenVersion : 0;
+    if (dbUser.tokenVersion !== tokenVersion) {
+      return null;
+    }
+    return serializeUser(dbUser, payload.loginTime);
+  }
+
+  // 兼容升级前无 sub 的旧管理员 Cookie（仅在未改密且为启用管理员时放行）
+  const legacyAdmin = await prisma.user.findUnique({
+    where: { username: payload.username },
+    select: selectFields,
+  });
+  if (
+    !legacyAdmin ||
+    normalizeRole(legacyAdmin.role) !== "admin" ||
+    !legacyAdmin.enabled ||
+    legacyAdmin.tokenVersion !== 0
+  ) {
+    return null;
+  }
+
+  return serializeUser(legacyAdmin, payload.loginTime);
 }
 
 // 设置认证 cookie（用于 API Route）
@@ -186,32 +331,53 @@ export function getTokenFromRequest(request: NextRequest): string | undefined {
   return request.cookies.get(COOKIE_NAME)?.value;
 }
 
-// 获取当前用户信息（用于 API Route）
-export async function getCurrentUser(request: NextRequest): Promise<JWTPayload | null> {
+// 获取当前用户信息（用于 API Route，实时校验 DB 状态、权限与 tokenVersion）
+export async function getCurrentUser(
+  request: NextRequest
+): Promise<AuthenticatedUser | null> {
   const token = getTokenFromRequest(request);
-
   if (!token) {
     return null;
   }
 
-  return await verifyToken(token);
+  const payload = await verifyToken(token);
+  if (!payload) {
+    return null;
+  }
+
+  try {
+    return await resolveAuthenticatedUser(payload);
+  } catch (error) {
+    console.error("Failed to resolve authenticated user:", error);
+    return null;
+  }
 }
 
 // 获取当前用户信息（用于服务端组件）
-export async function getCurrentUserFromCookies(): Promise<JWTPayload | null> {
+export async function getCurrentUserFromCookies(): Promise<AuthenticatedUser | null> {
   const token = await getTokenFromCookies();
-
   if (!token) {
     return null;
   }
 
-  return await verifyToken(token);
+  const payload = await verifyToken(token);
+  if (!payload) {
+    return null;
+  }
+
+  try {
+    return await resolveAuthenticatedUser(payload);
+  } catch (error) {
+    console.error("Failed to resolve authenticated user from cookies:", error);
+    return null;
+  }
 }
 
-// API Route 统一鉴权守卫
+// API Route 统一鉴权守卫（支持管理员校验与模块级读/写校验）
 export async function requireAuth(
-  request: NextRequest
-): Promise<{ user: JWTPayload } | { response: NextResponse }> {
+  request: NextRequest,
+  requirement?: AuthRequirement
+): Promise<{ user: AuthenticatedUser } | { response: NextResponse }> {
   try {
     if (!isInitialized()) {
       return {
@@ -239,6 +405,30 @@ export async function requireAuth(
         { status: 401 }
       ),
     };
+  }
+
+  if (requirement) {
+    if ("adminOnly" in requirement && requirement.adminOnly) {
+      if (user.role !== "admin") {
+        return {
+          response: NextResponse.json(
+            { error: "仅管理员可执行此操作" },
+            { status: 403 }
+          ),
+        };
+      }
+    } else if ("module" in requirement) {
+      if (!hasPermission(user, requirement.module, requirement.level)) {
+        const label = getModuleLabel(requirement.module);
+        const actionText = requirement.level === "write" ? "管理" : "查看";
+        return {
+          response: NextResponse.json(
+            { error: `没有「${label}」的${actionText}权限` },
+            { status: 403 }
+          ),
+        };
+      }
+    }
   }
 
   return { user };

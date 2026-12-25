@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation"
 import { AppSidebar } from "@/components/layout/AppSidebar"
+import { DashboardRouteGuard } from "@/components/layout/DashboardRouteGuard"
 import { isInitialized } from "@/lib/config"
 import { getCurrentUserFromCookies } from "@/lib/auth"
 
@@ -24,7 +25,9 @@ export default async function DashboardLayout({
       <AppSidebar />
       {/* 内边距与页头对齐：桌面 32px，窄屏 16px；内容宽度交给各页的 .page-container */}
       <main className="min-w-0 px-4 py-6 md:ml-60 md:px-8 md:py-8 xl:px-10">
-        <div className="w-full">{children}</div>
+        <div className="w-full">
+          <DashboardRouteGuard>{children}</DashboardRouteGuard>
+        </div>
       </main>
     </div>
   )

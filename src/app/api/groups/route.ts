@@ -58,7 +58,7 @@ async function parseJsonBody(
 
 // GET /api/groups - 获取所有分组
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'read' })
   if ("response" in auth) return auth.response
 
   try {
@@ -88,7 +88,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/groups - 创建分组
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -130,7 +130,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/groups - 更新分组
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -175,7 +175,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/groups - 删除分组
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

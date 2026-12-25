@@ -33,7 +33,7 @@ async function parseJsonBody(
 
 // GET /api/templates - 获取所有模板
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'templates', level: 'read' })
   if ("response" in auth) return auth.response
 
   try {
@@ -52,7 +52,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/templates - 创建模板
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'templates', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -106,7 +106,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/templates - 更新模板
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'templates', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -192,7 +192,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/templates - 删除模板
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'templates', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

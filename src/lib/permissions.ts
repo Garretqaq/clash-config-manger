@@ -1,0 +1,297 @@
+export type PermissionModule =
+  | 'nodes'
+  | 'subscriptions'
+  | 'configs'
+  | 'shares'
+  | 'templates'
+  | 'rule-sets'
+  | 'proxy-gateway'
+
+export type PermissionLevel = 'none' | 'read' | 'write'
+
+export type UserRole = 'admin' | 'user'
+
+export type ModulePermissions = Record<PermissionModule, PermissionLevel>
+
+export interface PermissionModuleMeta {
+  key: PermissionModule
+  label: string
+  description: string
+  href: string
+}
+
+export interface PermissionPreset {
+  id: string
+  label: string
+  description: string
+  permissions: ModulePermissions
+}
+
+export interface PermissionRequirement {
+  module: PermissionModule
+  level: 'read' | 'write'
+}
+
+export const PERMISSION_MODULES: readonly PermissionModuleMeta[] = [
+  {
+    key: 'nodes',
+    label: '节点管理',
+    description: '查看与维护代理节点、分组及连通性测试',
+    href: '/nodes',
+  },
+  {
+    key: 'subscriptions',
+    label: '订阅管理',
+    description: '查看与维护机场订阅、拉取代理及同步任务',
+    href: '/subscriptions',
+  },
+  {
+    key: 'configs',
+    label: '配置管理',
+    description: '查看、下载与生成/编辑 Clash 配置',
+    href: '/generated-configs',
+  },
+  {
+    key: 'shares',
+    label: '分享管理',
+    description: '查看、创建、编辑与删除配置分享链接',
+    href: '/shares',
+  },
+  {
+    key: 'templates',
+    label: '模板管理',
+    description: '查看与维护配置生成使用的 YAML 模板',
+    href: '/templates',
+  },
+  {
+    key: 'rule-sets',
+    label: '规则集管理',
+    description: '查看与维护规则集库、托管规则集与规则片段',
+    href: '/rule-sets',
+  },
+  {
+    key: 'proxy-gateway',
+    label: '代理网关',
+    description: '查看通道凭据与监控，管理网关启停及代理通道',
+    href: '/proxy-gateway',
+  },
+] as const
+
+const MODULE_KEY_SET = new Set<string>(PERMISSION_MODULES.map((m) => m.key))
+
+export const EMPTY_PERMISSIONS: ModulePermissions = {
+  nodes: 'none',
+  subscriptions: 'none',
+  configs: 'none',
+  shares: 'none',
+  templates: 'none',
+  'rule-sets': 'none',
+  'proxy-gateway': 'none',
+}
+
+export const FULL_ADMIN_PERMISSIONS: ModulePermissions = {
+  nodes: 'write',
+  subscriptions: 'write',
+  configs: 'write',
+  shares: 'write',
+  templates: 'write',
+  'rule-sets': 'write',
+  'proxy-gateway': 'write',
+}
+
+/**
+ * 写权限依赖的上游只读模块。
+ * 注意：不自动为 subscriptions / rule-sets 补齐 proxy-gateway:read，
+ * 避免意外暴露代理通道凭据，改由表单提示由管理员决定。
+ */
+export const MODULE_WRITE_DEPENDENCIES: Partial<Record<PermissionModule, readonly PermissionModule[]>> = {
+  configs: ['nodes', 'subscriptions', 'templates', 'rule-sets'],
+  'proxy-gateway': ['nodes'],
+}
+
+export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
+  {
+    id: 'full_business',
+    label: '全业务可管理',
+    description: '全部 7 个业务模块均可管理，不含系统设置与账号管理',
+    permissions: { ...FULL_ADMIN_PERMISSIONS },
+  },
+  {
+    id: 'configs_and_shares',
+    label: '配置与分享',
+    description: '可编辑配置与管理分享，依赖的节点/订阅/模板/规则集为只读',
+    permissions: {
+      nodes: 'read',
+      subscriptions: 'read',
+      configs: 'write',
+      shares: 'write',
+      templates: 'read',
+      'rule-sets': 'read',
+      'proxy-gateway': 'none',
+    },
+  },
+  {
+    id: 'proxy_gateway_read',
+    label: '仅用代理网关',
+    description: '仅可查看代理网关运行状态与复制通道连接凭据',
+    permissions: {
+      ...EMPTY_PERMISSIONS,
+      'proxy-gateway': 'read',
+    },
+  },
+  {
+    id: 'readonly_all',
+    label: '全站只读',
+    description: '可查看全部业务模块，不能修改或触发探测/同步/启停',
+    permissions: {
+      nodes: 'read',
+      subscriptions: 'read',
+      configs: 'read',
+      shares: 'read',
+      templates: 'read',
+      'rule-sets': 'read',
+      'proxy-gateway': 'read',
+    },
+  },
+]
+
+function isValidLevel(value: unknown): value is PermissionLevel {
+  return value === 'none' || value === 'read' || value === 'write'
+}
+
+export function getModuleLabel(mod: PermissionModule): string {
+  return PERMISSION_MODULES.find((item) => item.key === mod)?.label ?? mod
+}
+
+export function normalizePermissionsInput(raw: unknown): ModulePermissions {
+  const result: ModulePermissions = { ...EMPTY_PERMISSIONS }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result
+  }
+
+  const record = raw as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!MODULE_KEY_SET.has(key)) continue
+    const value = record[key]
+    if (isValidLevel(value)) {
+      result[key as PermissionModule] = value
+    }
+  }
+  return result
+}
+
+export function parsePermissions(raw: string | null | undefined): ModulePermissions {
+  if (!raw || typeof raw !== 'string') {
+    return { ...EMPTY_PERMISSIONS }
+  }
+  try {
+    return normalizePermissionsInput(JSON.parse(raw))
+  } catch {
+    return { ...EMPTY_PERMISSIONS }
+  }
+}
+
+export function serializePermissions(permissions: ModulePermissions): string {
+  return JSON.stringify(normalizePermissionsInput(permissions))
+}
+
+export function getEffectivePermissions(
+  role: UserRole,
+  permissions: ModulePermissions | null | undefined
+): ModulePermissions {
+  if (role === 'admin') {
+    return { ...FULL_ADMIN_PERMISSIONS }
+  }
+  return normalizePermissionsInput(permissions)
+}
+
+export function hasPermission(
+  user: { role: UserRole; permissions: ModulePermissions } | null | undefined,
+  mod: PermissionModule,
+  required: 'read' | 'write'
+): boolean {
+  if (!user) return false
+  if (user.role === 'admin') return true
+  const level = user.permissions?.[mod] ?? 'none'
+  if (required === 'read') {
+    return level === 'read' || level === 'write'
+  }
+  return level === 'write'
+}
+
+export function applyWriteDependencies(
+  current: ModulePermissions,
+  mod: PermissionModule,
+  nextLevel: PermissionLevel
+): { permissions: ModulePermissions; autoUpgraded: PermissionModule[] } {
+  const permissions: ModulePermissions = {
+    ...normalizePermissionsInput(current),
+    [mod]: nextLevel,
+  }
+  const autoUpgraded: PermissionModule[] = []
+
+  if (nextLevel === 'write') {
+    const deps = MODULE_WRITE_DEPENDENCIES[mod] ?? []
+    for (const dep of deps) {
+      if (permissions[dep] === 'none') {
+        permissions[dep] = 'read'
+        autoUpgraded.push(dep)
+      }
+    }
+  }
+
+  return { permissions, autoUpgraded }
+}
+
+export function getDefaultLandingPath(
+  user: { role: UserRole; permissions: ModulePermissions } | null | undefined
+): string {
+  if (!user) return '/settings'
+  if (user.role === 'admin') return '/nodes'
+  for (const mod of PERMISSION_MODULES) {
+    if (hasPermission(user, mod.key, 'read')) {
+      return mod.href
+    }
+  }
+  return '/settings'
+}
+
+export function getRequiredPermissionForPathname(pathname: string): PermissionRequirement | null {
+  const normalized = pathname.split('?')[0].split('#')[0]
+  if (normalized === '/nodes' || normalized.startsWith('/nodes/')) {
+    return { module: 'nodes', level: 'read' }
+  }
+  if (normalized === '/subscriptions' || normalized.startsWith('/subscriptions/')) {
+    return { module: 'subscriptions', level: 'read' }
+  }
+  if (normalized === '/generated-configs' || normalized.startsWith('/generated-configs/')) {
+    return { module: 'configs', level: 'read' }
+  }
+  if (normalized === '/configs' || normalized.startsWith('/configs/')) {
+    return { module: 'configs', level: 'write' }
+  }
+  if (normalized === '/shares' || normalized.startsWith('/shares/')) {
+    return { module: 'shares', level: 'read' }
+  }
+  if (normalized === '/templates' || normalized.startsWith('/templates/')) {
+    return { module: 'templates', level: 'read' }
+  }
+  if (normalized === '/rule-sets' || normalized.startsWith('/rule-sets/')) {
+    return { module: 'rule-sets', level: 'read' }
+  }
+  if (normalized === '/proxy-gateway' || normalized.startsWith('/proxy-gateway/')) {
+    return { module: 'proxy-gateway', level: 'read' }
+  }
+  return null
+}
+
+export function formatPermissionSummary(role: UserRole, permissions: ModulePermissions): string {
+  if (role === 'admin') return '全部权限（唯一管理员）'
+  const writeCount = PERMISSION_MODULES.filter((m) => permissions[m.key] === 'write').length
+  const readCount = PERMISSION_MODULES.filter((m) => permissions[m.key] === 'read').length
+  if (writeCount === 0 && readCount === 0) return '仅系统设置（无业务权限）'
+  const parts: string[] = []
+  if (writeCount > 0) parts.push(`${writeCount} 项可管理`)
+  if (readCount > 0) parts.push(`${readCount} 项只读`)
+  return parts.join(' · ')
+}

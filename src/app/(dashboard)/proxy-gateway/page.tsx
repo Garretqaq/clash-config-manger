@@ -66,6 +66,7 @@ import { Separator } from "@/components/ui/separator"
 import { EmptyState, PageLoading } from "@/components/ui/states"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { showConfirm } from "@/components/ui/confirm-dialog"
+import { useAuth } from "@/contexts/AuthContext"
 import { showToast } from "@/components/ui/toast"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ProxyChannelCard, formatBytes, formatSpeed } from "@/components/proxy-gateway/ProxyChannelCard"
@@ -126,6 +127,9 @@ interface ChannelDialogState {
 
 function ProxyGatewayContent() {
   const searchParams = useSearchParams()
+  const { canWrite } = useAuth()
+  const canWriteGateway = canWrite("proxy-gateway")
+  const canWriteNodes = canWrite("nodes")
   const [channels, setChannels] = useState<ProxyChannel[]>([])
   const [settings, setSettings] = useState<ProxyGatewaySettings>(DEFAULT_SETTINGS)
   const [draft, setDraft] = useState<GatewayDraft>(() => toDraft(DEFAULT_SETTINGS))
@@ -200,7 +204,7 @@ function ProxyGatewayContent() {
   }, [loadRuntime])
 
   useEffect(() => {
-    if (appliedQueryRef.current || loading) return
+    if (appliedQueryRef.current || loading || !canWriteGateway) return
     const nodeId = searchParams.get("nodeId")?.trim()
     const groupId = searchParams.get("groupId")?.trim()
     if (!nodeId && !groupId) return
@@ -211,7 +215,7 @@ function ProxyGatewayContent() {
       prefillNodeIds: nodeId ? [nodeId] : undefined,
       prefillGroupIds: groupId ? [groupId] : undefined,
     })
-  }, [loading, searchParams])
+  }, [loading, searchParams, canWriteGateway])
 
   const parseDraft = (): Omit<ProxyGatewaySettings, "enabled"> | null => {
     const listenAddress = draft.listenAddress.trim()
@@ -456,50 +460,58 @@ function ProxyGatewayContent() {
     <div className="page-container">
       <PageHeader
         title="代理网关"
-        description="用内置 Mihomo 内核把节点池变成标准的 HTTP / SOCKS5 代理出口：共享网关按账号分流，也可为通道开独立端口。"
+        description={
+          canWriteGateway
+            ? "用内置 Mihomo 内核把节点池变成标准的 HTTP / SOCKS5 代理出口：共享网关按账号分流，也可为通道开独立端口。"
+            : "只读模式：可查看运行状态、实时监控与复制各通道连接凭据。"
+        }
         className="mb-0"
       >
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" disabled={busy}>
-              <Server className="h-3.5 w-3.5" />
-              内核管理
-              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => void runRuntimeAction("reload")}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              重载配置
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void runRuntimeAction("restart")}>
-              <RotateCcw className="h-3.5 w-3.5" />
-              重启内核
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!runtime?.running}
-              onSelect={() => void runRuntimeAction("stop")}
-            >
-              <Square className="h-3.5 w-3.5" />
-              停止内核
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => void handleCheckKernelUpdate()}>
-              <Download className="h-3.5 w-3.5" />
-              {runtime?.installed ? "检查内核更新" : "下载 Mihomo 内核"}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setActiveTab("logs")}>
-              <Terminal className="h-3.5 w-3.5" />
-              查看内核日志
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {canWriteGateway && (
+          <>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" disabled={busy}>
+                  <Server className="h-3.5 w-3.5" />
+                  内核管理
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void runRuntimeAction("reload")}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重载配置
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void runRuntimeAction("restart")}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  重启内核
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!runtime?.running}
+                  onSelect={() => void runRuntimeAction("stop")}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  停止内核
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void handleCheckKernelUpdate()}>
+                  <Download className="h-3.5 w-3.5" />
+                  {runtime?.installed ? "检查内核更新" : "下载 Mihomo 内核"}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setActiveTab("logs")}>
+                  <Terminal className="h-3.5 w-3.5" />
+                  查看内核日志
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-        <Button size="sm" onClick={() => setDialog({ open: true, channel: null })}>
-          <Plus className="h-3.5 w-3.5" />
-          新建通道
-        </Button>
+            <Button size="sm" onClick={() => setDialog({ open: true, channel: null })}>
+              <Plus className="h-3.5 w-3.5" />
+              新建通道
+            </Button>
+          </>
+        )}
       </PageHeader>
 
       {/* 运行态概览条（点击卡片查看详细分析与图表） */}
@@ -554,7 +566,8 @@ function ProxyGatewayContent() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {!runtime?.installed ? (
+              {canWriteGateway && (
+                !runtime?.installed ? (
                 <Button
                   size="sm"
                   className="h-7 px-2.5 text-[11px]"
@@ -632,6 +645,7 @@ function ProxyGatewayContent() {
                 >
                   关闭共享网关
                 </Button>
+              )
               )}
               <Button
                 size="sm"
@@ -906,10 +920,12 @@ function ProxyGatewayContent() {
               title="还没有代理通道"
               description="创建第一个通道，把节点池暴露成 HTTP/SOCKS5 代理。"
               action={
-                <Button size="sm" onClick={() => setDialog({ open: true, channel: null })}>
-                  <Plus className="h-3.5 w-3.5" />
-                  新建通道
-                </Button>
+                canWriteGateway ? (
+                  <Button size="sm" onClick={() => setDialog({ open: true, channel: null })}>
+                    <Plus className="h-3.5 w-3.5" />
+                    新建通道
+                  </Button>
+                ) : undefined
               }
             />
           ) : filteredChannels.length === 0 ? (
@@ -939,6 +955,8 @@ function ProxyGatewayContent() {
                   channel={channel}
                   status={statusByChannel.get(channel.id)}
                   gateway={settings}
+                  canWrite={canWriteGateway}
+                  canExportNode={canWriteNodes}
                   onEdit={(item) => setDialog({ open: true, channel: item })}
                   onAddToNodes={(item) => setExportNodeChannel(item)}
                   onDelete={handleDelete}
@@ -976,6 +994,7 @@ function ProxyGatewayContent() {
                     <Label className="text-[12px]">监听地址</Label>
                     <Input
                       className="h-8 font-mono text-[12px]"
+                      disabled={!canWriteGateway}
                       value={draft.listenAddress}
                       onChange={(e) =>
                         setDraft((prev) => ({ ...prev, listenAddress: e.target.value }))
@@ -986,6 +1005,7 @@ function ProxyGatewayContent() {
                     <Label className="text-[12px]">端口</Label>
                     <Input
                       className="h-8 font-mono text-[12px]"
+                      disabled={!canWriteGateway}
                       value={draft.listenPort}
                       onChange={(e) =>
                         setDraft((prev) => ({ ...prev, listenPort: e.target.value }))
@@ -995,6 +1015,7 @@ function ProxyGatewayContent() {
                   <div className="space-y-1.5">
                     <Label className="text-[12px]">协议</Label>
                     <Select
+                      disabled={!canWriteGateway}
                       value={draft.protocol}
                       onValueChange={(value) =>
                         setDraft((prev) => ({ ...prev, protocol: value as ProxyChannelProtocol }))
@@ -1047,6 +1068,7 @@ function ProxyGatewayContent() {
 
               <Separator />
 
+              {canWriteGateway && (
               <CardFooter className="flex-wrap items-center gap-2 p-5 pt-4">
                 {!runtime?.installed ? (
                   <>
@@ -1198,6 +1220,7 @@ function ProxyGatewayContent() {
                   </>
                 )}
               </CardFooter>
+              )}
             </Card>
 
             <Card>
@@ -1380,6 +1403,7 @@ function ProxyGatewayContent() {
         settings={settings}
         channels={channels}
         busy={busy}
+        canWrite={canWriteGateway}
         onRuntimeAction={runRuntimeAction}
         onCheckUpdate={handleCheckKernelUpdate}
         onRefreshRuntime={loadRuntime}

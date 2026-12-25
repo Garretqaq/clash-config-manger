@@ -15,7 +15,7 @@ const ALLOWED_EXPIRES_IN = new Set(['1h', '1d', '7d', '30d', 'never'])
 
 // GET /api/share - List all share links with search and filter
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'shares', level: 'read' })
   if ('response' in auth) return auth.response
 
   try {
@@ -86,7 +86,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/share - Create a new share link (requires auth)
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'shares', level: 'write' })
   if ('response' in auth) return auth.response
 
   const ip = getClientIp(request)
@@ -270,7 +270,7 @@ export async function POST(request: NextRequest) {
 
 // DELETE /api/share - Delete a share link
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'shares', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

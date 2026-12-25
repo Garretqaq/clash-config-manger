@@ -11,6 +11,7 @@ import {
 } from "@dnd-kit/core"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { ErrorState, PageLoading } from "@/components/ui/states"
+import { useAuth } from "@/contexts/AuthContext"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -133,6 +134,20 @@ export default function EditConfigPage() {
   const router = useRouter()
   const params = useParams()
   const configId = typeof params?.id === "string" ? params.id : Array.isArray(params?.id) ? params.id[0] : ""
+  const { canRead, canWrite } = useAuth()
+  const canReadNodes = canRead("nodes")
+  const canReadTemplates = canRead("templates")
+  const canReadSubscriptions = canRead("subscriptions")
+  const canReadRuleSets = canRead("rule-sets")
+  const canWriteRuleSets = canWrite("rule-sets")
+  const missingReadDeps = useMemo(() => {
+    const list: string[] = []
+    if (!canReadNodes) list.push("节点管理")
+    if (!canReadTemplates) list.push("模板管理")
+    if (!canReadSubscriptions) list.push("订阅管理")
+    if (!canReadRuleSets) list.push("规则集管理")
+    return list
+  }, [canReadNodes, canReadTemplates, canReadSubscriptions, canReadRuleSets])
 
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
@@ -181,15 +196,18 @@ export default function EditConfigPage() {
 
     const loadAll = async () => {
       try {
+        const fetchIf = (allowed: boolean, url: string) =>
+          allowed ? fetch(url, { signal: controller.signal }) : Promise.resolve(null)
+
         const [configRes, nodesRes, templatesRes, groupsRes, subsRes, libraryRes, snippetsRes] =
           await Promise.all([
             fetch(`/api/configs?id=${encodeURIComponent(configId)}`, { signal: controller.signal }),
-            fetch("/api/nodes", { signal: controller.signal }),
-            fetch("/api/templates", { signal: controller.signal }),
-            fetch("/api/groups", { signal: controller.signal }),
-            fetch("/api/subscriptions", { signal: controller.signal }),
-            fetch("/api/rule-providers", { signal: controller.signal }),
-            fetch("/api/rule-snippets", { signal: controller.signal }),
+            fetchIf(canReadNodes, "/api/nodes"),
+            fetchIf(canReadTemplates, "/api/templates"),
+            fetchIf(canReadNodes, "/api/groups"),
+            fetchIf(canReadSubscriptions, "/api/subscriptions"),
+            fetchIf(canReadRuleSets, "/api/rule-providers"),
+            fetchIf(canReadRuleSets, "/api/rule-snippets"),
           ])
 
         if (configRes.status === 404) {
@@ -201,25 +219,10 @@ export default function EditConfigPage() {
           setLoadError({ message: msg })
           return
         }
-        if (
-          !nodesRes.ok ||
-          !templatesRes.ok ||
-          !groupsRes.ok ||
-          !subsRes.ok ||
-          !libraryRes.ok ||
-          !snippetsRes.ok
-        ) {
-          const failedRes = !nodesRes.ok
-            ? nodesRes
-            : !templatesRes.ok
-              ? templatesRes
-              : !groupsRes.ok
-                ? groupsRes
-                : !subsRes.ok
-                  ? subsRes
-                  : !libraryRes.ok
-                    ? libraryRes
-                    : snippetsRes
+        const failedRes = [nodesRes, templatesRes, groupsRes, subsRes, libraryRes, snippetsRes].find(
+          (res) => res !== null && !res.ok
+        )
+        if (failedRes) {
           const msg = await readErrorMessage(failedRes, `加载基础数据失败 (${failedRes.status})`)
           setLoadError({ message: msg })
           return
@@ -228,12 +231,12 @@ export default function EditConfigPage() {
         const [config, allNodes, templatesData, groupsData, subsData, libraryData, snippetsData] =
           (await Promise.all([
             configRes.json(),
-            nodesRes.json(),
-            templatesRes.json(),
-            groupsRes.json(),
-            subsRes.json(),
-            libraryRes.json(),
-            snippetsRes.json(),
+            nodesRes ? nodesRes.json() : [],
+            templatesRes ? templatesRes.json() : [],
+            groupsRes ? groupsRes.json() : [],
+            subsRes ? subsRes.json() : [],
+            libraryRes ? libraryRes.json() : [],
+            snippetsRes ? snippetsRes.json() : [],
           ])) as [
             Config & { ruleProviders?: RuleProviderItem[] },
             ProxyNode[],
@@ -361,7 +364,7 @@ export default function EditConfigPage() {
             (provider) =>
               typeof provider.id === "string" && provider.id.length > 0 && !knownLibraryIds.has(provider.id)
           )
-        if (needsLibraryRefresh) {
+        if (needsLibraryRefresh && canReadRuleSets) {
           fetch("/api/rule-providers", { signal: controller.signal })
             .then((res) => (res.ok ? res.json() : null))
             .then((data: unknown) => {
@@ -415,7 +418,7 @@ export default function EditConfigPage() {
     return () => {
       controller.abort()
     }
-  }, [configId, reloadTick])
+  }, [configId, reloadTick, canReadNodes, canReadTemplates, canReadSubscriptions, canReadRuleSets])
 
   const handleRetry = () => {
     setLoadError(null)
@@ -967,6 +970,15 @@ export default function EditConfigPage() {
         </div>
       </PageHeader>
 
+      {missingReadDeps.length > 0 && (
+        <div className="mb-4 flex items-start gap-2 rounded-md border border-[hsl(var(--warning))]/40 bg-warning-soft px-3.5 py-2.5 text-[12px] leading-relaxed">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            当前账号缺少以下依赖模块的「只读」权限：{missingReadDeps.join("、")}。对应选择器已降级为空，如需完整编辑配置，请联系管理员在系统设置中补齐只读权限。
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-col gap-5 lg:flex-row">
         {/* 左侧：节点与代理集（支持拖回，可调整宽度） */}
         <ResizablePanel
@@ -1030,7 +1042,7 @@ export default function EditConfigPage() {
             ruleProviderNames={ruleProviderNames}
             snippets={snippets}
             onApplySnippet={handleApplySnippet}
-            onSaveSnippet={() => setIsSnippetOpen(true)}
+            onSaveSnippet={canWriteRuleSets ? () => setIsSnippetOpen(true) : undefined}
             onYamlErrorChange={handleRulesYamlError}
           />
 

@@ -77,7 +77,7 @@ function serializeRuleSet(
 
 // GET /api/hosted-rule-sets - 列表
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'read' })
   if ("response" in auth) return auth.response
 
   try {
@@ -92,7 +92,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/hosted-rule-sets - 新建
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -146,7 +146,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/hosted-rule-sets - 更新
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -212,7 +212,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/hosted-rule-sets?id= - 删除
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

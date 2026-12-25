@@ -267,7 +267,7 @@ function takeFromQueue<T>(
 
 // GET /api/subscriptions - 获取所有订阅
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'subscriptions', level: 'read' })
   if ('response' in auth) return auth.response
 
   try {
@@ -324,7 +324,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/subscriptions - 创建订阅
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'subscriptions', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {
@@ -474,7 +474,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/subscriptions - 同步订阅、轮换中转令牌或更新信息
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'subscriptions', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {
@@ -1013,7 +1013,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/subscriptions - 删除订阅
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'subscriptions', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

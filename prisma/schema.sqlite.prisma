@@ -191,3 +191,20 @@ model ProxyChannel {
   @@index([sortOrder])
   @@index([accessMode])
 }
+
+model User {
+  id           String    @id @default(cuid())
+  username     String    @unique
+  passwordHash String
+  role         String    @default("user") // 'admin' | 'user'
+  enabled      Boolean   @default(true)
+  remark       String    @default("")
+  permissions  String    @default("{}") // JSON: Record<PermissionModule, PermissionLevel>
+  tokenVersion Int       @default(0)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([role])
+  @@index([enabled])
+}

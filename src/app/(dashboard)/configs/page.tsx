@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/dialog"
 import { Save, Loader2, AlertCircle, AlertTriangle } from "lucide-react"
 import { ErrorState, PageLoading } from "@/components/ui/states"
+import { useAuth } from "@/contexts/AuthContext"
 import { cn } from "@/lib/utils"
 import { ClashGenerator } from "@/lib/clash-generator"
 import { parseRules, serializeRules, validateRules, type RuleItem } from "@/lib/clash-rules"
@@ -139,6 +140,20 @@ function buildTemplateState(template: Template) {
 
 export default function ConfigsPage() {
   const router = useRouter()
+  const { canRead, canWrite } = useAuth()
+  const canReadNodes = canRead("nodes")
+  const canReadTemplates = canRead("templates")
+  const canReadSubscriptions = canRead("subscriptions")
+  const canReadRuleSets = canRead("rule-sets")
+  const canWriteRuleSets = canWrite("rule-sets")
+  const missingReadDeps = useMemo(() => {
+    const list: string[] = []
+    if (!canReadNodes) list.push("节点管理")
+    if (!canReadTemplates) list.push("模板管理")
+    if (!canReadSubscriptions) list.push("订阅管理")
+    if (!canReadRuleSets) list.push("规则集管理")
+    return list
+  }, [canReadNodes, canReadTemplates, canReadSubscriptions, canReadRuleSets])
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
@@ -189,8 +204,8 @@ export default function ConfigsPage() {
     let providers = base.parsedProviders
     let libraryData: RuleProviderRecord[] | null = null
 
-    // 模板里的内联 rule-providers 收养进规则集库，配置只保存引用
-    if (base.parsedProviders.length > 0) {
+    // 模板里的内联 rule-providers 收养进规则集库，配置只保存引用（仅拥有规则集可管理权限时执行）
+    if (base.parsedProviders.length > 0 && canWriteRuleSets) {
       try {
         const res = await fetch("/api/rule-providers/adopt", {
           method: "POST",
@@ -233,7 +248,7 @@ export default function ConfigsPage() {
         base.parsedGeneral
       )
     )
-  }, [])
+  }, [canWriteRuleSets])
 
   const handleSectionYamlError = useCallback((section: string, error: string | null) => {
     setYamlErrors((prev) => {
@@ -330,35 +345,23 @@ export default function ConfigsPage() {
 
     const loadAll = async () => {
       try {
+        const fetchIf = (allowed: boolean, url: string) =>
+          allowed ? fetch(url, { signal: controller.signal }) : Promise.resolve(null)
+
         const [nodesRes, templatesRes, groupsRes, subsRes, libraryRes, snippetsRes] =
           await Promise.all([
-            fetch("/api/nodes", { signal: controller.signal }),
-            fetch("/api/templates", { signal: controller.signal }),
-            fetch("/api/groups", { signal: controller.signal }),
-            fetch("/api/subscriptions", { signal: controller.signal }),
-            fetch("/api/rule-providers", { signal: controller.signal }),
-            fetch("/api/rule-snippets", { signal: controller.signal }),
+            fetchIf(canReadNodes, "/api/nodes"),
+            fetchIf(canReadTemplates, "/api/templates"),
+            fetchIf(canReadNodes, "/api/groups"),
+            fetchIf(canReadSubscriptions, "/api/subscriptions"),
+            fetchIf(canReadRuleSets, "/api/rule-providers"),
+            fetchIf(canReadRuleSets, "/api/rule-snippets"),
           ])
 
-        if (
-          !nodesRes.ok ||
-          !templatesRes.ok ||
-          !groupsRes.ok ||
-          !subsRes.ok ||
-          !libraryRes.ok ||
-          !snippetsRes.ok
-        ) {
-          const failedRes = !nodesRes.ok
-            ? nodesRes
-            : !templatesRes.ok
-              ? templatesRes
-              : !groupsRes.ok
-                ? groupsRes
-                : !subsRes.ok
-                  ? subsRes
-                  : !libraryRes.ok
-                    ? libraryRes
-                    : snippetsRes
+        const failedRes = [nodesRes, templatesRes, groupsRes, subsRes, libraryRes, snippetsRes].find(
+          (res) => res !== null && !res.ok
+        )
+        if (failedRes) {
           const msg = await readErrorMessage(failedRes, `加载数据失败 (${failedRes.status})`)
           setLoadError(msg)
           return
@@ -366,12 +369,12 @@ export default function ConfigsPage() {
 
         const [nodesData, templatesData, groupsData, subsData, libraryData, snippetsData] =
           (await Promise.all([
-            nodesRes.json(),
-            templatesRes.json(),
-            groupsRes.json(),
-            subsRes.json(),
-            libraryRes.json(),
-            snippetsRes.json(),
+            nodesRes ? nodesRes.json() : [],
+            templatesRes ? templatesRes.json() : [],
+            groupsRes ? groupsRes.json() : [],
+            subsRes ? subsRes.json() : [],
+            libraryRes ? libraryRes.json() : [],
+            snippetsRes ? snippetsRes.json() : [],
           ])) as [
             ProxyNode[],
             Template[],
@@ -416,7 +419,14 @@ export default function ConfigsPage() {
     return () => {
       controller.abort()
     }
-  }, [applyTemplate, reloadTick])
+  }, [
+    applyTemplate,
+    reloadTick,
+    canReadNodes,
+    canReadTemplates,
+    canReadSubscriptions,
+    canReadRuleSets,
+  ])
 
   const handleRetry = () => {
     setLoadError(null)
@@ -877,6 +887,15 @@ export default function ConfigsPage() {
         </div>
       </PageHeader>
 
+      {missingReadDeps.length > 0 && (
+        <div className="mb-4 flex items-start gap-2 rounded-md border border-[hsl(var(--warning))]/40 bg-warning-soft px-3.5 py-2.5 text-[12px] leading-relaxed">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            当前账号缺少以下依赖模块的「只读」权限：{missingReadDeps.join("、")}。对应选择器已降级为空，如需完整编辑配置，请联系管理员在系统设置中补齐只读权限。
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-col gap-5 lg:flex-row">
         {/* 左侧：节点与代理集（支持拖回，可调整宽度） */}
         <ResizablePanel
@@ -969,7 +988,7 @@ export default function ConfigsPage() {
                 ruleProviderNames={ruleProviderNames}
                 snippets={snippets}
                 onApplySnippet={handleApplySnippet}
-                onSaveSnippet={() => setIsSnippetOpen(true)}
+                onSaveSnippet={canWriteRuleSets ? () => setIsSnippetOpen(true) : undefined}
                 resetEpoch={resetEpoch}
                 onYamlErrorChange={handleRulesYamlError}
               />

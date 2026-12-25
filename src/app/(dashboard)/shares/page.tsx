@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { EmptyState, PageLoading } from "@/components/ui/states"
+import { useAuth } from "@/contexts/AuthContext"
 import type { ShareLink } from "@/lib/types"
 import { formatDate, copyToClipboard } from "@/lib/utils"
 
@@ -46,6 +47,8 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 export default function SharesPage() {
+  const { canWrite } = useAuth()
+  const canWriteShares = canWrite("shares")
   const [shareLinks, setShareLinks] = useState<ShareLinkWithStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
@@ -261,7 +264,7 @@ export default function SharesPage() {
   return (
     <div>
       <PageHeader title="分享管理" description="管理已分享的配置文件链接">
-        {selectedIds.size > 0 && (
+        {canWriteShares && selectedIds.size > 0 && (
           <Button variant="destructive" size="sm" onClick={handleBatchDelete} disabled={batchDeleting}>
             {batchDeleting ? <Loader2 className="animate-spin" /> : <Trash2 />}
             删除选中 {selectedIds.size}
@@ -312,13 +315,15 @@ export default function SharesPage() {
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b bg-muted/40">
-                  <th className="w-10 px-3 py-2">
-                    <Checkbox
-                      aria-label="全选"
-                      checked={allSelected}
-                      onCheckedChange={(checked) => handleSelectAll(checked === true)}
-                    />
-                  </th>
+                  {canWriteShares && (
+                    <th className="w-10 px-3 py-2">
+                      <Checkbox
+                        aria-label="全选"
+                        checked={allSelected}
+                        onCheckedChange={(checked) => handleSelectAll(checked === true)}
+                      />
+                    </th>
+                  )}
                   <th className="px-3 py-2 text-label">标题</th>
                   <th className="hidden px-3 py-2 text-label md:table-cell">配置名称</th>
                   <th className="hidden px-3 py-2 text-label sm:table-cell">类型</th>
@@ -335,13 +340,15 @@ export default function SharesPage() {
                     key={link.shareId}
                     className="border-b transition-colors last:border-0 hover:bg-accent/40"
                   >
-                    <td className="px-3 py-2">
-                      <Checkbox
-                        aria-label={`选择 ${link.title || link.configName || link.shareId}`}
-                        checked={selectedIds.has(link.shareId)}
-                        onCheckedChange={(checked) => handleSelectOne(link.shareId, checked === true)}
-                      />
-                    </td>
+                    {canWriteShares && (
+                      <td className="px-3 py-2">
+                        <Checkbox
+                          aria-label={`选择 ${link.title || link.configName || link.shareId}`}
+                          checked={selectedIds.has(link.shareId)}
+                          onCheckedChange={(checked) => handleSelectOne(link.shareId, checked === true)}
+                        />
+                      </td>
+                    )}
                     <td className="max-w-[220px] truncate px-3 py-2 text-[13px] font-medium text-foreground">
                       {link.title || <span className="text-muted-foreground">—</span>}
                     </td>
@@ -378,25 +385,29 @@ export default function SharesPage() {
                         >
                           <Copy />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          onClick={() => handleOpenEdit(link)}
-                          title="编辑标题"
-                          aria-label="编辑标题"
-                        >
-                          <Pencil />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          onClick={() => handleDelete(link.shareId)}
-                          title="删除"
-                          aria-label="删除"
-                          className="hover:bg-destructive/10 hover:text-destructive"
-                        >
-                          <Trash2 />
-                        </Button>
+                        {canWriteShares && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => handleOpenEdit(link)}
+                              title="编辑标题"
+                              aria-label="编辑标题"
+                            >
+                              <Pencil />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => handleDelete(link.shareId)}
+                              title="删除"
+                              aria-label="删除"
+                              className="hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>

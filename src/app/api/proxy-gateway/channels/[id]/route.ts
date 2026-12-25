@@ -15,7 +15,7 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'write' })
   if ('response' in auth) return auth.response
 
   const existing = await prisma.proxyChannel.findUnique({ where: { id: params.id } })
@@ -105,7 +105,7 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'write' })
   if ('response' in auth) return auth.response
 
   const existing = await prisma.proxyChannel.findUnique({ where: { id: params.id } })
@@ -162,7 +162,7 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
 }
 
 export async function DELETE(request: NextRequest, { params }: { params: { id: string } }) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'proxy-gateway', level: 'write' })
   if ('response' in auth) return auth.response
 
   const existing = await prisma.proxyChannel.findUnique({ where: { id: params.id } })

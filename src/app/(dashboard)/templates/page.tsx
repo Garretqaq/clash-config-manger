@@ -16,9 +16,10 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog"
-import { Plus, FileCode2, Trash2, Edit, Star } from "lucide-react"
+import { Plus, FileCode2, Trash2, Edit, Eye, Star } from "lucide-react"
 import { showToast } from "@/components/ui/toast"
 import { showConfirm } from "@/components/ui/confirm-dialog"
+import { useAuth } from "@/contexts/AuthContext"
 import type { Template } from "@/lib/types"
 
 const DEFAULT_TEMPLATE = `mixed-port: 7890
@@ -154,6 +155,8 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 export default function TemplatesPage() {
+  const { canWrite } = useAuth()
+  const canWriteTemplates = canWrite("templates")
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(true)
   const [isEditorOpen, setIsEditorOpen] = useState(false)
@@ -321,10 +324,12 @@ export default function TemplatesPage() {
   return (
     <>
       <PageHeader title="模板管理" description="管理 Clash 配置模板，包含规则和分组设置">
-        <Button size="sm" onClick={() => openEditor()}>
-          <Plus />
-          新建模板
-        </Button>
+        {canWriteTemplates && (
+          <Button size="sm" onClick={() => openEditor()}>
+            <Plus />
+            新建模板
+          </Button>
+        )}
       </PageHeader>
 
       {templates.length === 0 ? (
@@ -333,10 +338,12 @@ export default function TemplatesPage() {
           title="暂无模板"
           description="模板决定生成的配置文件里包含哪些规则、分组与 DNS 设置"
           action={
-            <Button size="sm" onClick={() => openEditor()}>
-              <Plus />
-              新建模板
-            </Button>
+            canWriteTemplates ? (
+              <Button size="sm" onClick={() => openEditor()}>
+                <Plus />
+                新建模板
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -391,22 +398,24 @@ export default function TemplatesPage() {
                       openEditor(template)
                     }}
                   >
-                    <Edit />
-                    编辑
+                    {canWriteTemplates ? <Edit /> : <Eye />}
+                    {canWriteTemplates ? "编辑" : "查看"}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`删除模板 ${template.name}`}
-                    title="删除模板"
-                    className="hover:bg-destructive/10 hover:text-destructive"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleDelete(template.id)
-                    }}
-                  >
-                    <Trash2 />
-                  </Button>
+                  {canWriteTemplates && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`删除模板 ${template.name}`}
+                      title="删除模板"
+                      className="hover:bg-destructive/10 hover:text-destructive"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleDelete(template.id)
+                      }}
+                    >
+                      <Trash2 />
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -418,7 +427,9 @@ export default function TemplatesPage() {
       <Dialog open={isEditorOpen} onOpenChange={handleEditorOpenChange}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <DialogTitle>{editingTemplate ? "编辑模板" : "新建模板"}</DialogTitle>
+            <DialogTitle>
+              {!canWriteTemplates ? "查看模板" : editingTemplate ? "编辑模板" : "新建模板"}
+            </DialogTitle>
             <DialogDescription>
               模板内容为完整 Clash YAML，节点与分组在「配置生成」页注入
             </DialogDescription>
@@ -431,6 +442,7 @@ export default function TemplatesPage() {
                   id="template-name"
                   placeholder="例如: 基础模板"
                   value={formData.name}
+                  readOnly={!canWriteTemplates}
                   onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
                 />
               </div>
@@ -440,6 +452,7 @@ export default function TemplatesPage() {
                   id="template-desc"
                   placeholder="模板描述"
                   value={formData.description}
+                  readOnly={!canWriteTemplates}
                   onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
                 />
               </div>
@@ -452,29 +465,34 @@ export default function TemplatesPage() {
                 className="h-[45vh] min-h-[200px] w-full resize-none whitespace-pre rounded-md border bg-muted/30 p-3 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-ring/25 sm:h-[380px]"
                 placeholder="输入 YAML 配置…"
                 value={formData.content}
+                readOnly={!canWriteTemplates}
                 onChange={(e) => setFormData((prev) => ({ ...prev, content: e.target.value }))}
                 spellCheck={false}
               />
             </div>
 
-            <label htmlFor="isDefault" className="flex cursor-pointer items-center gap-2">
-              <Checkbox
-                id="isDefault"
-                checked={formData.isDefault}
-                onCheckedChange={(checked) =>
-                  setFormData((prev) => ({ ...prev, isDefault: checked === true }))
-                }
-              />
-              <span className="text-[13px] text-foreground">设为默认模板</span>
-            </label>
+            {canWriteTemplates && (
+              <label htmlFor="isDefault" className="flex cursor-pointer items-center gap-2">
+                <Checkbox
+                  id="isDefault"
+                  checked={formData.isDefault}
+                  onCheckedChange={(checked) =>
+                    setFormData((prev) => ({ ...prev, isDefault: checked === true }))
+                  }
+                />
+                <span className="text-[13px] text-foreground">设为默认模板</span>
+              </label>
+            )}
           </div>
           <DialogFooter className="sticky bottom-0 -mx-5 -mb-5 mt-1 rounded-b-lg border-t bg-card px-5 py-3">
             <Button variant="outline" onClick={() => handleEditorOpenChange(false)}>
-              取消
+              {canWriteTemplates ? "取消" : "关闭"}
             </Button>
-            <Button onClick={handleSave} disabled={isSaving}>
-              {isSaving ? "保存中…" : editingTemplate ? "保存更改" : "创建模板"}
-            </Button>
+            {canWriteTemplates && (
+              <Button onClick={handleSave} disabled={isSaving}>
+                {isSaving ? "保存中…" : editingTemplate ? "保存更改" : "创建模板"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

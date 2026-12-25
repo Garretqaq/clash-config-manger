@@ -36,6 +36,8 @@ interface NodeCardProps {
   selectable?: boolean
   selected?: boolean
   onSelect?: (id: string, shiftKey: boolean) => void
+  draggable?: boolean
+  showGatewayLink?: boolean
 }
 
 /* 协议用统一的中性徽标区分，不靠 14 种颜色 —— 颜色只留给连通状态 */
@@ -68,10 +70,13 @@ export const NodeCard = memo(function NodeCard({
   selectable = false,
   selected = false,
   onSelect,
+  draggable = true,
+  showGatewayLink = true,
 }: NodeCardProps) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: node.id,
     data: { node },
+    disabled: !draggable,
   })
   const shiftKeyRef = useRef(false)
 
@@ -194,7 +199,7 @@ export const NodeCard = memo(function NodeCard({
             onSelect(node.id, isShift)
           }}
         />
-      ) : (
+      ) : draggable ? (
         <button
           type="button"
           aria-label={`拖拽节点 ${node.name}`}
@@ -204,7 +209,7 @@ export const NodeCard = memo(function NodeCard({
         >
           <GripVertical className="h-3.5 w-3.5" />
         </button>
-      )}
+      ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
         <p className="truncate text-[13px] font-medium text-foreground">{node.name}</p>
@@ -222,15 +227,17 @@ export const NodeCard = memo(function NodeCard({
 
       {/* 操作区：默认低对比，悬停或聚焦时提亮，避免每行都是三个实心图标 */}
       <div className="flex shrink-0 items-center opacity-60 transition-opacity group-hover/node:opacity-100 group-focus-within/node:opacity-100">
-        <Link
-          href={`/proxy-gateway?nodeId=${encodeURIComponent(node.id)}`}
-          aria-label={`将节点 ${node.name} 暴露为代理`}
-          title="暴露为代理"
-          onClick={(e) => e.stopPropagation()}
-          className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary"
-        >
-          <Waypoints className="h-3.5 w-3.5" />
-        </Link>
+        {showGatewayLink && (
+          <Link
+            href={`/proxy-gateway?nodeId=${encodeURIComponent(node.id)}`}
+            aria-label={`将节点 ${node.name} 暴露为代理`}
+            title="暴露为代理"
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-primary"
+          >
+            <Waypoints className="h-3.5 w-3.5" />
+          </Link>
+        )}
 
         {onTest && (
           <button

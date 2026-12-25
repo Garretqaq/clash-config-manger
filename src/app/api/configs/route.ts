@@ -101,7 +101,7 @@ function toProvidersMap(
 
 // GET /api/configs - 获取所有配置或单个配置
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'configs', level: 'read' })
   if ("response" in auth) return auth.response
 
   try {
@@ -173,7 +173,7 @@ async function generateDuplicateName(
 
 // POST /api/configs - 生成配置，或复制已有配置（body 携带 duplicateFromId）
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'configs', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -311,7 +311,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/configs - 更新配置
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'configs', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -478,7 +478,7 @@ export async function PUT(request: NextRequest) {
 
 // PATCH /api/configs - 轻量重命名配置（不重建 YAML，并同步动态分享名称）
 export async function PATCH(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'configs', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -533,7 +533,7 @@ export async function PATCH(request: NextRequest) {
 
 // DELETE /api/configs - 删除配置
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'configs', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

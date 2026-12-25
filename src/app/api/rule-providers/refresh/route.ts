@@ -28,7 +28,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 // POST /api/rule-providers/refresh - 批量或单条强制刷新本地中转规则集缓存
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

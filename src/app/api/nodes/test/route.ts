@@ -118,7 +118,7 @@ function createResultPersister(enabled: boolean) {
 
 // POST /api/nodes/test - 测试节点连通性与延迟（支持流式 NDJSON 与普通 JSON）
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'nodes', level: 'write' })
   if ('response' in auth) return auth.response
 
   try {

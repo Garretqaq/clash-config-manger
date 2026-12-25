@@ -123,7 +123,7 @@ async function providerNamesFor(ids: string[]): Promise<string[]> {
 
 // GET /api/rule-snippets - 规则片段列表
 export async function GET(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'read' })
   if ("response" in auth) return auth.response
 
   try {
@@ -143,7 +143,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/rule-snippets - 新建规则片段
 export async function POST(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -192,7 +192,7 @@ export async function POST(request: NextRequest) {
 
 // PUT /api/rule-snippets - 更新规则片段
 export async function PUT(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {
@@ -266,7 +266,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE /api/rule-snippets?id= - 删除规则片段
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAuth(request)
+  const auth = await requireAuth(request, { module: 'rule-sets', level: 'write' })
   if ("response" in auth) return auth.response
 
   try {

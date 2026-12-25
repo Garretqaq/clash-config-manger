@@ -103,6 +103,8 @@ interface ProxyChannelCardProps {
   channel: ProxyChannel
   status?: ProxyChannelRuntimeStatus
   gateway: ProxyGatewaySettings
+  canWrite?: boolean
+  canExportNode?: boolean
   onEdit: (channel: ProxyChannel) => void
   onAddToNodes: (channel: ProxyChannel) => void
   onDelete: (channel: ProxyChannel) => void
@@ -399,6 +401,8 @@ export function ProxyChannelCard({
   channel,
   status,
   gateway,
+  canWrite = true,
+  canExportNode = true,
   onEdit,
   onAddToNodes,
   onDelete,
@@ -937,23 +941,27 @@ export function ProxyChannelCard({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex items-center">
-                  <Switch
-                    size="sm"
-                    checked={effectiveEnabled}
-                    disabled={busy !== null}
-                    onCheckedChange={(checked) => void handleToggleEnabled(checked)}
-                    aria-label={effectiveEnabled ? "停用通道" : "启用通道"}
-                  />
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                {effectiveEnabled ? "点击停用通道" : "点击启用通道"}
-              </TooltipContent>
-            </Tooltip>
-            <span className="mx-1 h-3.5 w-px bg-border/70" aria-hidden="true" />
+            {canWrite && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex items-center">
+                      <Switch
+                        size="sm"
+                        checked={effectiveEnabled}
+                        disabled={busy !== null}
+                        onCheckedChange={(checked) => void handleToggleEnabled(checked)}
+                        aria-label={effectiveEnabled ? "停用通道" : "启用通道"}
+                      />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {effectiveEnabled ? "点击停用通道" : "点击启用通道"}
+                  </TooltipContent>
+                </Tooltip>
+                <span className="mx-1 h-3.5 w-px bg-border/70" aria-hidden="true" />
+              </>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -978,34 +986,38 @@ export function ProxyChannelCard({
                     : "复制代理地址"}
               </TooltipContent>
             </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="h-6 w-6"
-                  aria-label="添加到节点管理"
-                  onClick={() => onAddToNodes(channel)}
-                >
-                  <Network className="h-3.5 w-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>添加到节点管理</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="h-6 w-6"
-                  aria-label="编辑通道"
-                  onClick={() => onEdit(channel)}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>编辑通道</TooltipContent>
-            </Tooltip>
+            {canExportNode && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-6 w-6"
+                    aria-label="添加到节点管理"
+                    onClick={() => onAddToNodes(channel)}
+                  >
+                    <Network className="h-3.5 w-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>添加到节点管理</TooltipContent>
+              </Tooltip>
+            )}
+            {canWrite && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-6 w-6"
+                    aria-label="编辑通道"
+                    onClick={() => onEdit(channel)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>编辑通道</TooltipContent>
+              </Tooltip>
+            )}
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon-sm" className="h-6 w-6" aria-label="更多操作">
@@ -1013,21 +1025,27 @@ export function ProxyChannelCard({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  disabled={busy !== null}
-                  onSelect={() => void handleToggleEnabled(!effectiveEnabled)}
-                >
-                  <Power className="h-3.5 w-3.5" />
-                  {effectiveEnabled ? "停用通道" : "启用通道"}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onEdit(channel)}>
-                  <Pencil className="h-3.5 w-3.5" />
-                  编辑通道
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onAddToNodes(channel)}>
-                  <Network className="h-3.5 w-3.5" />
-                  添加到节点管理
-                </DropdownMenuItem>
+                {canWrite && (
+                  <>
+                    <DropdownMenuItem
+                      disabled={busy !== null}
+                      onSelect={() => void handleToggleEnabled(!effectiveEnabled)}
+                    >
+                      <Power className="h-3.5 w-3.5" />
+                      {effectiveEnabled ? "停用通道" : "启用通道"}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onEdit(channel)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                      编辑通道
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {canExportNode && (
+                  <DropdownMenuItem onSelect={() => onAddToNodes(channel)}>
+                    <Network className="h-3.5 w-3.5" />
+                    添加到节点管理
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={() => void handleCopyAddress()}>
                   <Copy className="h-3.5 w-3.5" />
                   {channel.hasPassword ? "复制代理地址（含密码）" : "复制代理地址"}
@@ -1038,21 +1056,25 @@ export function ProxyChannelCard({
                     复制代理密码
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem
-                  disabled={busy !== null || !channelStatus?.running}
-                  onSelect={() => void handleDisconnect()}
-                >
-                  <Unplug className="h-3.5 w-3.5" />
-                  断开全部连接
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-                  onSelect={() => onDelete(channel)}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  删除通道
-                </DropdownMenuItem>
+                {canWrite && (
+                  <>
+                    <DropdownMenuItem
+                      disabled={busy !== null || !channelStatus?.running}
+                      onSelect={() => void handleDisconnect()}
+                    >
+                      <Unplug className="h-3.5 w-3.5" />
+                      断开全部连接
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                      onSelect={() => onDelete(channel)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除通道
+                    </DropdownMenuItem>
+                  </>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -1235,7 +1257,7 @@ export function ProxyChannelCard({
                   activeNodeStatus.testError
                 )}
             </div>
-            {channel.strategy === "manual" && mergedNodes.length > 0 ? (
+            {canWrite && channel.strategy === "manual" && mergedNodes.length > 0 ? (
               <Select
                 value={channelStatus?.activeNodeId || undefined}
                 disabled={busy !== null}
@@ -1337,12 +1359,13 @@ export function ProxyChannelCard({
         />
       </CardContent>
 
-      <CardFooter
-        className={cn(
-          "mt-auto flex flex-wrap items-center gap-1 border-t border-border/70 bg-muted/20 px-3 py-2 transition-opacity",
-          !effectiveEnabled && "opacity-75"
-        )}
-      >
+      {canWrite && (
+        <CardFooter
+          className={cn(
+            "mt-auto flex flex-wrap items-center gap-1 border-t border-border/70 bg-muted/20 px-3 py-2 transition-opacity",
+            !effectiveEnabled && "opacity-75"
+          )}
+        >
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -1423,6 +1446,7 @@ export function ProxyChannelCard({
           <TooltipContent>断开该通道全部连接</TooltipContent>
         </Tooltip>
       </CardFooter>
+      )}
     </Card>
   )
 }

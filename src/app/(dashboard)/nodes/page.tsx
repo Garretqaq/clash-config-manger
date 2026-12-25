@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
+import { useAuth } from "@/contexts/AuthContext"
 import { showToast } from "@/components/ui/toast"
 import { PageLoading } from "@/components/ui/states"
 import {
@@ -80,6 +81,10 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 export default function NodesPage() {
+  const { canWrite } = useAuth()
+  const canWriteNodes = canWrite("nodes")
+  const canWriteSubscriptions = canWrite("subscriptions")
+  const canWriteGateway = canWrite("proxy-gateway")
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [activeNode, setActiveNode] = useState<ProxyNode | null>(null)
@@ -958,8 +963,15 @@ export default function NodesPage() {
     <DndContext onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
         <PageHeader
           title="节点管理"
-          description={selectionMode ? "选择节点进行批量操作" : "管理代理节点，拖拽节点到分组中"}
+          description={
+            !canWriteNodes
+              ? "只读模式：查看代理节点与分组状态"
+              : selectionMode
+                ? "选择节点进行批量操作"
+                : "管理代理节点，拖拽节点到分组中"
+          }
         >
+          {canWriteNodes && (
           <div className="flex flex-wrap items-center gap-2">
             {selectionMode ? (
               <>
@@ -1085,6 +1097,7 @@ export default function NodesPage() {
               </>
             )}
           </div>
+          )}
         </PageHeader>
 
         <div className="space-y-3">
@@ -1158,7 +1171,7 @@ export default function NodesPage() {
                     {sortByLatency ? "延迟优先" : "默认顺序"}
                   </button>
 
-                  {failedNodeIds.length > 0 && !isTestingAny && (
+                  {canWriteNodes && failedNodeIds.length > 0 && !isTestingAny && (
                     <>
                       <button
                         type="button"
@@ -1187,17 +1200,19 @@ export default function NodesPage() {
             nodes={visiblePoolNodes}
             totalCount={poolNodes.length}
             resetKey={statusFilter}
-            onDeleteNode={handleDeleteNode}
-            onBatchDelete={handleBatchDeleteNodes}
-            onBatchTest={handleTestNodes}
-            onEditNode={handleOpenEditNode}
-            onTestNodes={handleTestNodes}
+            draggable={canWriteNodes}
+            showGatewayLink={canWriteGateway}
+            onDeleteNode={canWriteNodes ? handleDeleteNode : undefined}
+            onBatchDelete={canWriteNodes ? handleBatchDeleteNodes : undefined}
+            onBatchTest={canWriteNodes ? handleTestNodes : undefined}
+            onEditNode={canWriteNodes ? handleOpenEditNode : undefined}
+            onTestNodes={canWriteNodes ? handleTestNodes : undefined}
             testResults={testResults}
             testingNodes={testingNodes}
-            selectionMode={selectionMode}
+            selectionMode={canWriteNodes && selectionMode}
             selectedNodes={selectedNodes}
             lastSelectedId={lastSelectedId}
-            onSelectionChange={handleSelectionChange}
+            onSelectionChange={canWriteNodes ? handleSelectionChange : undefined}
           />
 
           <div className="grid items-start gap-3 lg:grid-cols-2 2xl:grid-cols-3">
@@ -1211,20 +1226,22 @@ export default function NodesPage() {
                   nodes={visibleGroupNodes}
                   totalCount={rawGroupNodes.length}
                   resetKey={statusFilter}
-                  onDeleteGroup={handleDeleteGroup}
-                  onSyncGroup={handleSyncGroup}
+                  draggable={canWriteNodes}
+                  showGatewayLink={canWriteGateway}
+                  onDeleteGroup={canWriteNodes ? handleDeleteGroup : undefined}
+                  onSyncGroup={canWriteSubscriptions ? handleSyncGroup : undefined}
                   isSyncingGroup={syncingGroupId === group.id}
-                  onDeleteNode={handleDeleteNode}
-                  onBatchDelete={handleBatchDeleteNodes}
-                  onBatchTest={handleTestNodes}
-                  onEditNode={handleOpenEditNode}
-                  onTestNodes={handleTestNodes}
+                  onDeleteNode={canWriteNodes ? handleDeleteNode : undefined}
+                  onBatchDelete={canWriteNodes ? handleBatchDeleteNodes : undefined}
+                  onBatchTest={canWriteNodes ? handleTestNodes : undefined}
+                  onEditNode={canWriteNodes ? handleOpenEditNode : undefined}
+                  onTestNodes={canWriteNodes ? handleTestNodes : undefined}
                   testResults={testResults}
                   testingNodes={testingNodes}
-                  selectionMode={selectionMode}
+                  selectionMode={canWriteNodes && selectionMode}
                   selectedNodes={selectedNodes}
                   lastSelectedId={lastSelectedId}
-                  onSelectionChange={handleSelectionChange}
+                  onSelectionChange={canWriteNodes ? handleSelectionChange : undefined}
                 />
               )
             })}

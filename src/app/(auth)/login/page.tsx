@@ -3,31 +3,32 @@
 import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth, LoginError } from "@/contexts/AuthContext";
+import { getDefaultLandingPath } from "@/lib/permissions";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Lock, User, RefreshCw, ArrowRight, ShieldCheck, LayoutDashboard } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 
-function getSafeCallbackUrl(rawUrl: string | null): string {
-  if (!rawUrl) return "/nodes";
+function getSafeCallbackUrl(rawUrl: string | null): string | null {
+  if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
   // 只允许以单个 / 开头，禁止 //、/\ 及控制字符
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
-    return "/nodes";
+    return null;
   }
   if (/[\x00-\x1f\\]/.test(trimmed)) {
-    return "/nodes";
+    return null;
   }
   if (typeof window !== "undefined") {
     try {
       const resolved = new URL(trimmed, window.location.origin);
       if (resolved.origin !== window.location.origin || resolved.pathname === "/login") {
-        return "/nodes";
+        return null;
       }
       return `${resolved.pathname}${resolved.search}${resolved.hash}`;
     } catch {
-      return "/nodes";
+      return null;
     }
   }
   return trimmed;
@@ -42,7 +43,7 @@ function isValidBase64(value: unknown): value is string {
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isAuthenticated, isLoading, login, refreshAuth } = useAuth();
+  const { isAuthenticated, isLoading, defaultLandingPath, login, refreshAuth } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [captchaCode, setCaptchaCode] = useState("");
@@ -64,7 +65,7 @@ function LoginForm() {
 
     const verifyPageState = async () => {
       try {
-        const [statusRes, authed] = await Promise.all([
+        const [statusRes, authedUser] = await Promise.all([
           fetch("/api/setup/status", { cache: "no-store" }),
           refreshAuth(),
         ]);
@@ -99,8 +100,8 @@ function LoginForm() {
         }
 
         setIsInitializedState(true);
-        if (authed) {
-          router.replace(callbackUrl);
+        if (authedUser) {
+          router.replace(callbackUrl ?? getDefaultLandingPath(authedUser));
           return;
         }
       } catch (err) {
@@ -124,9 +125,9 @@ function LoginForm() {
   // 登录页打开期间若其他标签页完成登录，立即跳转到目标页
   useEffect(() => {
     if (!checkingInit && isInitializedState && !isLoading && isAuthenticated) {
-      router.replace(callbackUrl);
+      router.replace(callbackUrl ?? defaultLandingPath);
     }
-  }, [checkingInit, isInitializedState, isLoading, isAuthenticated, router, callbackUrl]);
+  }, [checkingInit, isInitializedState, isLoading, isAuthenticated, router, callbackUrl, defaultLandingPath]);
 
   const fetchCaptcha = useCallback(async () => {
     const reqId = ++captchaReqIdRef.current;
@@ -164,13 +165,13 @@ function LoginForm() {
     setIsSubmitting(true);
 
     try {
-      await login(
+      const loggedInUser = await login(
         username,
         password,
         requireCaptcha ? captchaId : undefined,
         requireCaptcha ? captchaCode : undefined
       );
-      router.replace(callbackUrl);
+      router.replace(callbackUrl ?? getDefaultLandingPath(loggedInUser));
     } catch (err) {
       if (err instanceof LoginError) {
         if (err.requireCaptcha) {
