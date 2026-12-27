@@ -1,6 +1,9 @@
 import { prisma } from './db'
 import { isInitialized } from './config'
-import { isSubscriptionDueForAutoSync } from './subscription-schedule-utils'
+import {
+  isSubscriptionDueForAutoSync,
+  runWithConcurrency,
+} from './subscription-schedule-utils'
 import { syncSubscriptionById } from './subscription-sync-runner'
 
 const STARTUP_DELAY_MS = 25_000
@@ -69,26 +72,16 @@ export async function runDueSubscriptionSyncs(): Promise<void> {
 
     console.log(`[定时同步] 发现 ${dueList.length} 个到期订阅，开始同步`)
 
-    let nextIndex = 0
-    const worker = async () => {
-      while (true) {
-        const idx = nextIndex
-        nextIndex += 1
-        if (idx >= dueList.length) break
-        const sub = dueList[idx]
-        try {
-          const result = await syncSubscriptionById(sub.id, { trigger: 'scheduled' })
-          if (!result.ok) {
-            console.warn(`[定时同步] ${sub.name} 失败: ${result.error}`)
-          }
-        } catch (err) {
-          console.error(`[定时同步] ${sub.name} 执行异常:`, err)
+    await runWithConcurrency(dueList, SCHEDULER_CONCURRENCY, async (sub) => {
+      try {
+        const result = await syncSubscriptionById(sub.id, { trigger: 'scheduled' })
+        if (!result.ok) {
+          console.warn(`[定时同步] ${sub.name} 失败: ${result.error}`)
         }
+      } catch (err) {
+        console.error(`[定时同步] ${sub.name} 执行异常:`, err)
       }
-    }
-
-    const workerCount = Math.min(SCHEDULER_CONCURRENCY, dueList.length)
-    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    })
   } catch (error) {
     console.error('[定时同步] 扫描到期订阅失败:', error)
   } finally {

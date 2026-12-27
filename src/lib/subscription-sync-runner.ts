@@ -1,6 +1,7 @@
 import { prisma } from './db'
 import { ClashParser } from './clash-parser'
 import { applyProxyFiltersAndPrefix } from './clash-proxy-providers'
+import { safeParseJsonObject } from './config-build'
 import { parseFetchProxy, resolveFetchProxy } from './subscription-fetch-proxy'
 import { regenerateConfigsReferencingTargets } from './subscription-sync'
 import { detachNodesFromChannels } from './proxy-runtime/store'
@@ -8,6 +9,7 @@ import { reconcileProxyRuntime } from './proxy-runtime/manager'
 import {
   computeNextSyncAt,
   formatSyncErrorMessage,
+  runWithConcurrency,
 } from './subscription-schedule-utils'
 
 export interface SyncStats {
@@ -62,19 +64,6 @@ function getSyncLocks(): Map<string, Promise<SyncSubscriptionResult>> {
     holder[SYNC_LOCKS_KEY] = new Map()
   }
   return holder[SYNC_LOCKS_KEY]!
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function safeParseJsonObject(raw: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(raw)
-    return isPlainObject(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
 }
 
 /**
@@ -198,6 +187,17 @@ async function executeSubscriptionSync(
     return { ok: false, id: subId, status: 404, error: '订阅不存在' }
   }
 
+  const failWithRecord = async (errorMsg: string): Promise<SyncSubscriptionResult> => {
+    const nextSyncAt = await recordSyncFailure(subscription, errorMsg)
+    return {
+      ok: false,
+      id: subId,
+      status: 400,
+      error: errorMsg,
+      nextSyncAt: nextSyncAt ? nextSyncAt.toISOString() : null,
+    }
+  }
+
   // 在事务外拉取并解析配置：优先从 URL 拉最新，纯粘贴订阅才回退到存储的 yamlContent
   let config
   try {
@@ -208,30 +208,14 @@ async function executeSubscriptionSync(
     } else if (subscription.yamlContent) {
       config = ClashParser.parseContent(subscription.yamlContent)
     } else {
-      const errorMsg = '订阅没有可用的配置内容'
-      const nextSyncAt = await recordSyncFailure(subscription, errorMsg)
-      return {
-        ok: false,
-        id: subId,
-        status: 400,
-        error: errorMsg,
-        nextSyncAt: nextSyncAt ? nextSyncAt.toISOString() : null,
-      }
+      return await failWithRecord('订阅没有可用的配置内容')
     }
   } catch (err) {
     console.warn(
       `${logPrefix} ${subscription.name}: 拉取上游失败:`,
       err instanceof Error ? err.message : String(err)
     )
-    const safeMessage = formatSyncErrorMessage(err)
-    const nextSyncAt = await recordSyncFailure(subscription, safeMessage)
-    return {
-      ok: false,
-      id: subId,
-      status: 400,
-      error: safeMessage,
-      nextSyncAt: nextSyncAt ? nextSyncAt.toISOString() : null,
-    }
+    return await failWithRecord(formatSyncErrorMessage(err))
   }
 
   const proxies = ClashParser.extractProxies(config)
@@ -244,15 +228,7 @@ async function executeSubscriptionSync(
 
   // 0 节点保护：避免上游错误页面或空响应误删现网全部节点
   if (validatedProxies.length === 0) {
-    const errorMsg = '同步中止：未解析出任何有效节点，已保留原有节点'
-    const nextSyncAt = await recordSyncFailure(subscription, errorMsg)
-    return {
-      ok: false,
-      id: subId,
-      status: 400,
-      error: errorMsg,
-      nextSyncAt: nextSyncAt ? nextSyncAt.toISOString() : null,
-    }
+    return await failWithRecord('同步中止：未解析出任何有效节点，已保留原有节点')
   }
 
   const normalizedProxies = applyProxyFiltersAndPrefix(
@@ -265,15 +241,7 @@ async function executeSubscriptionSync(
     }
   )
   if (normalizedProxies.length === 0) {
-    const errorMsg = '同步中止：过滤后未保留任何有效节点，已保留原有节点'
-    const nextSyncAt = await recordSyncFailure(subscription, errorMsg)
-    return {
-      ok: false,
-      id: subId,
-      status: 400,
-      error: errorMsg,
-      nextSyncAt: nextSyncAt ? nextSyncAt.toISOString() : null,
-    }
+    return await failWithRecord('同步中止：过滤后未保留任何有效节点，已保留原有节点')
   }
 
   const now = new Date()
@@ -638,14 +606,14 @@ export async function syncSubscriptionById(
   return task
 }
 
+const BATCH_SYNC_CONCURRENCY = 2
+
 /**
  * 批量同步所有已启用的远程订阅（低并发受控执行）
  */
 export async function syncAllEnabledRemoteSubscriptions(
-  options: { baseUrl?: string; concurrency?: number } = {}
+  options: { baseUrl?: string } = {}
 ): Promise<SyncAllResult> {
-  const concurrency = Math.max(1, Math.min(options.concurrency ?? 2, 5))
-
   const allSubscriptions = await prisma.subscription.findMany({
     select: { id: true, enabled: true, url: true },
     orderBy: { createdAt: 'desc' },
@@ -666,34 +634,22 @@ export async function syncAllEnabledRemoteSubscriptions(
     }
   }
 
-  const results = new Array<SyncSubscriptionResult>(targets.length)
-  let nextIndex = 0
-
-  const worker = async () => {
-    while (true) {
-      const idx = nextIndex
-      nextIndex += 1
-      if (idx >= targets.length) break
-      const target = targets[idx]
-      try {
-        results[idx] = await syncSubscriptionById(target.id, {
-          trigger: 'manual',
-          baseUrl: options.baseUrl,
-        })
-      } catch (err) {
-        console.error('[订阅同步] 批量同步单条异常:', err)
-        results[idx] = {
-          ok: false,
-          id: target.id,
-          status: 500,
-          error: formatSyncErrorMessage(err),
-        }
+  const results = await runWithConcurrency(targets, BATCH_SYNC_CONCURRENCY, async (target) => {
+    try {
+      return await syncSubscriptionById(target.id, {
+        trigger: 'manual',
+        baseUrl: options.baseUrl,
+      })
+    } catch (err) {
+      console.error('[订阅同步] 批量同步单条异常:', err)
+      return {
+        ok: false as const,
+        id: target.id,
+        status: 500,
+        error: formatSyncErrorMessage(err),
       }
     }
-  }
-
-  const workerCount = Math.min(concurrency, targets.length)
-  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  })
 
   let succeeded = 0
   let failed = 0

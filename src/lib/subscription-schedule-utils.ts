@@ -20,6 +20,12 @@ const SAFE_SYNC_ERROR_HINTS = [
   '超时',
   '体积超过限制',
   '解析 YAML 失败',
+  'YAML 根节点',
+  '无法解析主机',
+  '目标主机',
+  'SOCKS5',
+  '代理',
+  '出网',
   'HTTP ',
   '同步中止',
 ] as const
@@ -147,4 +153,30 @@ export function formatAutoSyncIntervalLabel(seconds: number | undefined): string
   if (value % 3600 === 0) return `${value / 3600}h`
   if (value % 60 === 0) return `${value / 60}m`
   return `${value}s`
+}
+
+/**
+ * 以受控并发度按索引顺序处理任务列表，返回与输入等长的结果数组
+ */
+export async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIndex
+      nextIndex += 1
+      if (idx >= items.length) break
+      results[idx] = await worker(items[idx], idx)
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()))
+  return results
 }

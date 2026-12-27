@@ -613,7 +613,7 @@ export async function PUT(request: NextRequest) {
       !existing.autoSync ||
       !existing.enabled ||
       !existing.nextSyncAt ||
-      autoSyncResult.value.syncInterval !== undefined
+      nextSyncInterval !== existing.syncInterval
 
     const nextSyncAt = scheduleEligible
       ? shouldRecomputeNextSync

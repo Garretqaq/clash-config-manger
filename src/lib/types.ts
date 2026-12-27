@@ -80,7 +80,7 @@ export interface Subscription {
   excludeFilter?: string
   autoSync?: boolean
   syncInterval?: number
-  lastSyncStatus?: 'success' | 'failed' | string | null
+  lastSyncStatus?: 'success' | 'failed' | null
   lastSyncError?: string | null
   nextSyncAt?: Date | string | null
   relayUrl?: string

@@ -104,6 +104,93 @@ function formatIntervalLabel(seconds: number | undefined): string {
   return `${value}s`
 }
 
+interface AutoSyncFieldsProps {
+  idPrefix: string
+  hasUrl: boolean
+  enabled: boolean
+  autoSync: boolean
+  syncInterval: string
+  onAutoSyncChange: (checked: boolean) => void
+  onSyncIntervalChange: (value: string) => void
+}
+
+function AutoSyncFields({
+  idPrefix,
+  hasUrl,
+  enabled,
+  autoSync,
+  syncInterval,
+  onAutoSyncChange,
+  onSyncIntervalChange,
+}: AutoSyncFieldsProps) {
+  const canConfigure = hasUrl && enabled
+  const checked = canConfigure && autoSync
+
+  return (
+    <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label
+          className={`flex items-center gap-2 text-[12px] font-medium ${
+            canConfigure ? "cursor-pointer" : "cursor-not-allowed text-muted-foreground"
+          }`}
+        >
+          <Checkbox
+            checked={checked}
+            disabled={!canConfigure}
+            onCheckedChange={(value) => onAutoSyncChange(value === true)}
+          />
+          <span>服务端自动同步到节点池</span>
+        </label>
+        {checked && (
+          <div className="flex flex-wrap items-center gap-1">
+            {AUTO_SYNC_INTERVAL_PRESETS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => onSyncIntervalChange(opt.value)}
+                className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
+                  syncInterval === opt.value
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {checked ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Label
+            htmlFor={`${idPrefix}-sync-interval`}
+            className="shrink-0 text-[11px] text-muted-foreground"
+          >
+            同步周期（秒）
+          </Label>
+          <Input
+            id={`${idPrefix}-sync-interval`}
+            value={syncInterval}
+            onChange={(e) => onSyncIntervalChange(e.target.value)}
+            className="h-7 w-28 font-mono text-[12px]"
+          />
+          <span className="text-[11px] text-muted-foreground">
+            300–604800 秒（与客户端刷新间隔独立）
+          </span>
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">
+          {!hasUrl
+            ? "本地 YAML 导入无远程链接，不支持服务端自动同步。"
+            : !enabled
+              ? "订阅已禁用，启用后可开启服务端自动同步。"
+              : "关闭后仅支持手动点击同步；开启后由后台按周期拉取最新节点并联动重生成配置。"}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export default function SubscriptionsPage() {
   const { canWrite } = useAuth()
   const canWriteSubscriptions = canWrite("subscriptions")
@@ -372,9 +459,10 @@ export default function SubscriptionsPage() {
 
     const syncIntervalNum = Number(editForm.syncInterval.trim())
     if (
-      !Number.isInteger(syncIntervalNum) ||
-      syncIntervalNum < MIN_AUTO_SYNC_INTERVAL ||
-      syncIntervalNum > MAX_AUTO_SYNC_INTERVAL
+      editForm.url.trim() &&
+      (!Number.isInteger(syncIntervalNum) ||
+        syncIntervalNum < MIN_AUTO_SYNC_INTERVAL ||
+        syncIntervalNum > MAX_AUTO_SYNC_INTERVAL)
     ) {
       showToast({
         title: `自动同步周期必须为 ${MIN_AUTO_SYNC_INTERVAL}-${MAX_AUTO_SYNC_INTERVAL} 秒之间的整数`,
@@ -411,8 +499,8 @@ export default function SubscriptionsPage() {
           enabled: editForm.enabled,
           proxyMode: trimmedUrl ? editForm.proxyMode : "relay",
           interval: intervalNum,
-          autoSync: trimmedUrl ? editForm.autoSync : false,
-          syncInterval: syncIntervalNum,
+          autoSync: trimmedUrl && editForm.enabled ? editForm.autoSync : false,
+          ...(trimmedUrl ? { syncInterval: syncIntervalNum } : {}),
           namePrefix: editForm.namePrefix,
           filter: editForm.filter.trim(),
           excludeFilter: editForm.excludeFilter.trim(),
@@ -975,44 +1063,17 @@ export default function SubscriptionsPage() {
               </div>
             </div>
 
-            <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium">
-                  <Checkbox
-                    checked={addTab === "url" && newSub.autoSync}
-                    disabled={addTab !== "url"}
-                    onCheckedChange={(checked) =>
-                      setNewSub((prev) => ({ ...prev, autoSync: checked === true }))
-                    }
-                  />
-                  <span>服务端自动同步到节点池</span>
-                </label>
-                {addTab === "url" && newSub.autoSync && (
-                  <Select
-                    value={newSub.syncInterval}
-                    onValueChange={(value) =>
-                      setNewSub((prev) => ({ ...prev, syncInterval: value }))
-                    }
-                  >
-                    <SelectTrigger className="h-7 w-28 text-[12px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {AUTO_SYNC_INTERVAL_PRESETS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          每 {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                {addTab === "url"
-                  ? "开启后由后台定期拉取最新节点入库，节点变化时自动联动重生成引用配置与代理网关（与上方客户端 proxy-providers 刷新间隔相互独立）。"
-                  : "本地 YAML 导入无远程链接，不支持服务端自动同步。"}
-              </p>
-            </div>
+            <AutoSyncFields
+              idPrefix="add-sub"
+              hasUrl={addTab === "url"}
+              enabled
+              autoSync={newSub.autoSync}
+              syncInterval={newSub.syncInterval}
+              onAutoSyncChange={(checked) => setNewSub((prev) => ({ ...prev, autoSync: checked }))}
+              onSyncIntervalChange={(value) =>
+                setNewSub((prev) => ({ ...prev, syncInterval: value }))
+              }
+            />
 
             <FetchProxyFields
               idPrefix="add-sub"
@@ -1180,64 +1241,19 @@ export default function SubscriptionsPage() {
               </div>
             </div>
 
-            <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium">
-                  <Checkbox
-                    checked={Boolean(editForm.url.trim()) && editForm.autoSync}
-                    disabled={!editForm.url.trim()}
-                    onCheckedChange={(checked) =>
-                      setEditForm((prev) => ({ ...prev, autoSync: checked === true }))
-                    }
-                  />
-                  <span>服务端自动同步到节点池</span>
-                </label>
-                {editForm.url.trim() && editForm.autoSync && (
-                  <div className="flex flex-wrap items-center gap-1">
-                    {AUTO_SYNC_INTERVAL_PRESETS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() =>
-                          setEditForm((prev) => ({ ...prev, syncInterval: opt.value }))
-                        }
-                        className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
-                          editForm.syncInterval === opt.value
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              {editForm.url.trim() && editForm.autoSync ? (
-                <div className="flex items-center gap-2">
-                  <Label htmlFor="edit-sub-sync-interval" className="shrink-0 text-[11px] text-muted-foreground">
-                    同步周期（秒）
-                  </Label>
-                  <Input
-                    id="edit-sub-sync-interval"
-                    value={editForm.syncInterval}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({ ...prev, syncInterval: e.target.value }))
-                    }
-                    className="h-7 w-28 font-mono text-[12px]"
-                  />
-                  <span className="text-[11px] text-muted-foreground">
-                    300–604800 秒（与客户端刷新间隔独立）
-                  </span>
-                </div>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">
-                  {editForm.url.trim()
-                    ? "关闭后仅支持手动点击同步；开启后由服务端按周期拉取最新节点并联动重生成配置。"
-                    : "本地 YAML 导入无远程链接，不支持服务端自动同步。"}
-                </p>
-              )}
-            </div>
+            <AutoSyncFields
+              idPrefix="edit-sub"
+              hasUrl={Boolean(editForm.url.trim())}
+              enabled={editForm.enabled}
+              autoSync={editForm.autoSync}
+              syncInterval={editForm.syncInterval}
+              onAutoSyncChange={(checked) =>
+                setEditForm((prev) => ({ ...prev, autoSync: checked }))
+              }
+              onSyncIntervalChange={(value) =>
+                setEditForm((prev) => ({ ...prev, syncInterval: value }))
+              }
+            />
 
             {(editForm.proxyMode === "relay" || !editForm.url.trim()) && editForm.relayUrl && (
               <div className="space-y-1.5 rounded-md border bg-muted/25 p-3">

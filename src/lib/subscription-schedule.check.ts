@@ -8,6 +8,7 @@ import {
   formatAutoSyncIntervalLabel,
   formatSyncErrorMessage,
   isSubscriptionDueForAutoSync,
+  runWithConcurrency,
   validateAutoSyncOptions,
 } from './subscription-schedule-utils'
 import { mappingReferencesNodes } from './node-group-references'
@@ -172,6 +173,18 @@ assert.strictEqual(
   'HTTP 502 Bad Gateway from https://s***e.com/••••'
 )
 assert.strictEqual(
+  formatSyncErrorMessage(new Error('无法解析主机: sub.example.com')),
+  '无法解析主机: sub.example.com'
+)
+assert.strictEqual(
+  formatSyncErrorMessage(new Error('SOCKS5 代理认证失败')),
+  'SOCKS5 代理认证失败'
+)
+assert.strictEqual(
+  formatSyncErrorMessage(new Error('YAML 根节点必须是配置对象')),
+  'YAML 根节点必须是配置对象'
+)
+assert.strictEqual(
   formatSyncErrorMessage(new Error('ECONNRESET socket hang up at 10.0.0.5:443')),
   '拉取或解析订阅失败，请检查订阅链接'
 )
@@ -210,4 +223,20 @@ assert.strictEqual(mappingReferencesNodes(testMapping, new Set(['node-3'])), fal
 assert.strictEqual(mappingReferencesNodes(testMapping, new Set(['Auto', 'g-1', 'sub-1'])), false)
 assert.strictEqual(mappingReferencesNodes(testMapping, new Set()), false)
 
-console.log('subscription-schedule.check.ts 全部通过')
+// ---------- runWithConcurrency ----------
+void (async () => {
+  const items = [1, 2, 3, 4, 5]
+  let active = 0
+  let peak = 0
+  const out = await runWithConcurrency(items, 2, async (n) => {
+    active += 1
+    peak = Math.max(peak, active)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    active -= 1
+    return n * 10
+  })
+  assert.deepStrictEqual(out, [10, 20, 30, 40, 50])
+  assert.ok(peak <= 2, `并发度不应超过 2，实际为 ${peak}`)
+  assert.deepStrictEqual(await runWithConcurrency([], 2, async (n) => n), [])
+  console.log('subscription-schedule.check.ts 全部通过')
+})()
