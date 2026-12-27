@@ -78,6 +78,11 @@ export interface Subscription {
   namePrefix?: string
   filter?: string
   excludeFilter?: string
+  autoSync?: boolean
+  syncInterval?: number
+  lastSyncStatus?: 'success' | 'failed' | string | null
+  lastSyncError?: string | null
+  nextSyncAt?: Date | string | null
   relayUrl?: string
   /** 拉取代理（服务端下发时已脱敏，不含密码） */
   fetchProxy?: {

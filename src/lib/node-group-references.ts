@@ -35,16 +35,32 @@ export function mappingReferencesSubscriptions(
   return false
 }
 
+/** nodeMapping 里是否有单节点引用命中给定节点 ID */
+export function mappingReferencesNodes(
+  nodeMapping: Record<string, NodeMappingItem[]>,
+  nodeIds: Set<string>
+): boolean {
+  if (nodeIds.size === 0) return false
+  for (const items of Object.values(nodeMapping)) {
+    for (const item of items) {
+      if (typeof item === 'string' && nodeIds.has(item)) return true
+    }
+  }
+  return false
+}
+
 /**
- * 找出引用了给定分组（整组引用）或给定订阅（代理集引用）的所有配置名（删除前的预警查询）
+ * 找出引用了给定分组（整组引用）、订阅（代理集引用）或节点（单选引用）的所有配置名（删除前的预警查询）
  */
 export async function findConfigsReferencingTargets(targets: {
   groupIds?: string[]
   subscriptionIds?: string[]
+  nodeIds?: string[]
 }): Promise<string[]> {
   const groupIdSet = new Set(targets.groupIds ?? [])
   const subscriptionIdSet = new Set(targets.subscriptionIds ?? [])
-  if (groupIdSet.size === 0 && subscriptionIdSet.size === 0) return []
+  const nodeIdSet = new Set(targets.nodeIds ?? [])
+  if (groupIdSet.size === 0 && subscriptionIdSet.size === 0 && nodeIdSet.size === 0) return []
 
   const configs = await prisma.config.findMany({
     select: { name: true, nodeMapping: true },
@@ -56,7 +72,8 @@ export async function findConfigsReferencingTargets(targets: {
       if (!nodeMapping) return false
       return (
         mappingReferencesGroups(nodeMapping, groupIdSet) ||
-        mappingReferencesSubscriptions(nodeMapping, subscriptionIdSet)
+        mappingReferencesSubscriptions(nodeMapping, subscriptionIdSet) ||
+        mappingReferencesNodes(nodeMapping, nodeIdSet)
       )
     })
     .map((config) => config.name)

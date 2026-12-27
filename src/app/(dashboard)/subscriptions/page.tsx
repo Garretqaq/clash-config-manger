@@ -42,6 +42,8 @@ import {
   Copy,
   KeyRound,
   Check,
+  Clock,
+  AlertCircle,
 } from "lucide-react"
 import type { Subscription } from "@/lib/types"
 import { copyToClipboard, formatDate } from "@/lib/utils"
@@ -50,6 +52,13 @@ import {
   DEFAULT_PROVIDER_INTERVAL,
   compileClashRegex,
 } from "@/lib/clash-proxy-providers"
+import {
+  AUTO_SYNC_INTERVAL_PRESETS,
+  DEFAULT_AUTO_SYNC_INTERVAL,
+  MAX_AUTO_SYNC_INTERVAL,
+  MIN_AUTO_SYNC_INTERVAL,
+  formatAutoSyncIntervalLabel,
+} from "@/lib/subscription-schedule-utils"
 import { retryDeleteWithReferenceGuard } from "@/lib/reference-guard"
 import {
   EMPTY_FETCH_PROXY,
@@ -101,6 +110,7 @@ export default function SubscriptionsPage() {
   const [subscriptions, setSubscriptions] = useState<SubscriptionWithGroups[]>([])
   const [loading, setLoading] = useState(true)
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set())
+  const [isSyncingAll, setIsSyncingAll] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [expandedSubs, setExpandedSubs] = useState<Set<string>>(new Set())
   const { confirm } = useConfirmDialog()
@@ -114,6 +124,8 @@ export default function SubscriptionsPage() {
     url: "",
     proxyMode: "direct" as "direct" | "relay",
     interval: String(DEFAULT_PROVIDER_INTERVAL),
+    autoSync: true,
+    syncInterval: String(DEFAULT_AUTO_SYNC_INTERVAL),
     namePrefix: "",
     filter: "",
     excludeFilter: DEFAULT_EXCLUDE_FILTER,
@@ -131,6 +143,8 @@ export default function SubscriptionsPage() {
     enabled: true,
     proxyMode: "direct" as "direct" | "relay",
     interval: String(DEFAULT_PROVIDER_INTERVAL),
+    autoSync: false,
+    syncInterval: String(DEFAULT_AUTO_SYNC_INTERVAL),
     namePrefix: "",
     filter: "",
     excludeFilter: "",
@@ -199,6 +213,8 @@ export default function SubscriptionsPage() {
         url: "",
         proxyMode: "direct",
         interval: String(DEFAULT_PROVIDER_INTERVAL),
+        autoSync: true,
+        syncInterval: String(DEFAULT_AUTO_SYNC_INTERVAL),
         namePrefix: "",
         filter: "",
         excludeFilter: DEFAULT_EXCLUDE_FILTER,
@@ -236,6 +252,20 @@ export default function SubscriptionsPage() {
       return
     }
 
+    const syncIntervalNum = Number(newSub.syncInterval.trim())
+    if (
+      addTab === "url" &&
+      (!Number.isInteger(syncIntervalNum) ||
+        syncIntervalNum < MIN_AUTO_SYNC_INTERVAL ||
+        syncIntervalNum > MAX_AUTO_SYNC_INTERVAL)
+    ) {
+      showToast({
+        title: `自动同步周期必须为 ${MIN_AUTO_SYNC_INTERVAL}-${MAX_AUTO_SYNC_INTERVAL} 秒之间的整数`,
+        variant: "destructive",
+      })
+      return
+    }
+
     if (newSub.filter.trim()) {
       const check = compileClashRegex(newSub.filter.trim())
       if (!check.ok) {
@@ -258,6 +288,8 @@ export default function SubscriptionsPage() {
         name: trimmedName,
         proxyMode: addTab === "yaml" ? "relay" : newSub.proxyMode,
         interval: intervalNum,
+        autoSync: addTab === "url" ? newSub.autoSync : false,
+        syncInterval: addTab === "url" ? syncIntervalNum : DEFAULT_AUTO_SYNC_INTERVAL,
         namePrefix: newSub.namePrefix,
         filter: newSub.filter.trim(),
         excludeFilter: newSub.excludeFilter.trim(),
@@ -308,6 +340,8 @@ export default function SubscriptionsPage() {
       enabled: sub.enabled,
       proxyMode: effectiveMode,
       interval: String(sub.interval ?? DEFAULT_PROVIDER_INTERVAL),
+      autoSync: hasUrl ? Boolean(sub.autoSync) : false,
+      syncInterval: String(sub.syncInterval ?? DEFAULT_AUTO_SYNC_INTERVAL),
       namePrefix: sub.namePrefix ?? "",
       filter: sub.filter ?? "",
       excludeFilter: sub.excludeFilter ?? "",
@@ -333,6 +367,19 @@ export default function SubscriptionsPage() {
     const intervalNum = Number(editForm.interval.trim())
     if (!Number.isInteger(intervalNum) || intervalNum < 60 || intervalNum > 604800) {
       showToast({ title: "刷新间隔必须为 60-604800 秒之间的整数", variant: "destructive" })
+      return
+    }
+
+    const syncIntervalNum = Number(editForm.syncInterval.trim())
+    if (
+      !Number.isInteger(syncIntervalNum) ||
+      syncIntervalNum < MIN_AUTO_SYNC_INTERVAL ||
+      syncIntervalNum > MAX_AUTO_SYNC_INTERVAL
+    ) {
+      showToast({
+        title: `自动同步周期必须为 ${MIN_AUTO_SYNC_INTERVAL}-${MAX_AUTO_SYNC_INTERVAL} 秒之间的整数`,
+        variant: "destructive",
+      })
       return
     }
 
@@ -364,6 +411,8 @@ export default function SubscriptionsPage() {
           enabled: editForm.enabled,
           proxyMode: trimmedUrl ? editForm.proxyMode : "relay",
           interval: intervalNum,
+          autoSync: trimmedUrl ? editForm.autoSync : false,
+          syncInterval: syncIntervalNum,
           namePrefix: editForm.namePrefix,
           filter: editForm.filter.trim(),
           excludeFilter: editForm.excludeFilter.trim(),
@@ -469,7 +518,9 @@ export default function SubscriptionsPage() {
       if (result?.success) {
         const linked = result.configsUpdated
           ? `，联动更新 ${result.configsUpdated} 份配置`
-          : ""
+          : result.skippedRegenerate
+            ? "，节点无变化"
+            : ""
         const failed = Array.isArray(result.configsFailed) && result.configsFailed.length > 0
         showToast({
           title: "同步成功",
@@ -495,6 +546,65 @@ export default function SubscriptionsPage() {
         next.delete(id)
         return next
       })
+      await fetchData().catch(() => undefined)
+    }
+  }
+
+  const handleSyncAll = async () => {
+    if (isSyncingAll) return
+    setIsSyncingAll(true)
+    try {
+      const res = await fetch("/api/subscriptions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "syncAll" }),
+      })
+      if (!res.ok) {
+        const errMsg = await readErrorMessage(res, "全部同步失败")
+        showToast({ title: "全部同步失败", description: errMsg, variant: "destructive" })
+        return
+      }
+      const result = (await res.json()) as {
+        total?: number
+        succeeded?: number
+        failed?: number
+        skipped?: number
+        configsUpdated?: number
+        configsFailed?: string[]
+      }
+      await fetchData()
+
+      const total = result.total ?? 0
+      if (total === 0) {
+        showToast({
+          title: "没有可同步的远程订阅",
+          description: "仅对已启用且填写了远程链接的订阅执行同步",
+        })
+        return
+      }
+
+      const succeeded = result.succeeded ?? 0
+      const failed = result.failed ?? 0
+      const updated = result.configsUpdated ?? 0
+      const cfgFailed = result.configsFailed?.length ?? 0
+      const parts = [`成功 ${succeeded}/${total}`]
+      if (failed > 0) parts.push(`失败 ${failed}`)
+      if (updated > 0) parts.push(`联动更新 ${updated} 份配置`)
+      if (cfgFailed > 0) parts.push(`${cfgFailed} 份配置重生成失败`)
+      showToast({
+        title: failed > 0 || cfgFailed > 0 ? "全部同步完成（部分失败）" : "全部同步完成",
+        description: parts.join("，"),
+        variant: failed > 0 || cfgFailed > 0 ? "destructive" : "success",
+      })
+    } catch (error) {
+      console.error("全部同步失败:", error)
+      showToast({
+        title: "全部同步失败",
+        description: "网络错误，请稍后重试",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSyncingAll(false)
     }
   }
 
@@ -539,18 +649,35 @@ export default function SubscriptionsPage() {
     }
   }
 
+  const enabledRemoteCount = subscriptions.filter(
+    (s) => s.enabled && Boolean(s.url && s.url.trim())
+  ).length
+
   if (loading) {
     return <PageLoading />
   }
 
   return (
     <>
-      <PageHeader title="订阅管理" description="管理 Clash 订阅链接、代理集拉取模式与节点过滤">
+      <PageHeader title="订阅管理" description="管理 Clash 订阅链接、定时自动同步、代理集拉取模式与节点过滤">
         {canWriteSubscriptions && (
-          <Button size="sm" onClick={() => setIsAddOpen(true)}>
-            <Plus />
-            添加订阅
-          </Button>
+          <>
+            {enabledRemoteCount > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleSyncAll}
+                disabled={isSyncingAll}
+              >
+                {isSyncingAll ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                全部同步
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setIsAddOpen(true)}>
+              <Plus />
+              添加订阅
+            </Button>
+          </>
         )}
       </PageHeader>
 
@@ -579,6 +706,9 @@ export default function SubscriptionsPage() {
             const isExpanded = expandedSubs.has(sub.id)
             const hasUrl = Boolean(sub.url && sub.url.trim())
             const isRelay = sub.proxyMode === "relay" || !hasUrl
+            const isAutoSyncOn = hasUrl && Boolean(sub.autoSync)
+            const isSyncFailed = sub.lastSyncStatus === "failed"
+            const hasSyncWarning = sub.lastSyncStatus === "success" && Boolean(sub.lastSyncError)
             const groupsCount = sub.groups?.length || 0
             const nodeCount = sub._count?.nodes || 0
 
@@ -598,6 +728,23 @@ export default function SubscriptionsPage() {
                       <Badge variant="secondary">
                         {isRelay ? "中转" : "直连"} · {formatIntervalLabel(sub.interval)}
                       </Badge>
+                      {isAutoSyncOn && (
+                        <Badge
+                          variant={sub.enabled ? "outline" : "secondary"}
+                          className="gap-1"
+                        >
+                          <Clock className="h-3 w-3" />
+                          {sub.enabled
+                            ? `自动同步 · ${formatAutoSyncIntervalLabel(sub.syncInterval)}`
+                            : "自动同步已暂停"}
+                        </Badge>
+                      )}
+                      {isSyncFailed && (
+                        <Badge variant="destructive" className="gap-1">
+                          <AlertCircle className="h-3 w-3" />
+                          同步失败
+                        </Badge>
+                      )}
                       {sub.namePrefix ? (
                         <Badge variant="mono" className="hidden sm:inline-flex">
                           前缀: {sub.namePrefix}
@@ -614,14 +761,29 @@ export default function SubscriptionsPage() {
                           : sub.url
                         : "本地 YAML 导入（通过本系统中转下发）"}
                     </p>
+                    {(sub.lastSyncAt || (isAutoSyncOn && sub.enabled && sub.nextSyncAt)) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                        {sub.lastSyncAt && <span>上次同步：{formatDate(sub.lastSyncAt)}</span>}
+                        {isAutoSyncOn && sub.enabled && sub.nextSyncAt && (
+                          <span>下次同步：{formatDate(sub.nextSyncAt)}</span>
+                        )}
+                      </div>
+                    )}
+                    {isSyncFailed && sub.lastSyncError && (
+                      <p className="mt-1 flex items-start gap-1 text-[11px] text-destructive">
+                        <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span className="break-all">失败原因：{sub.lastSyncError}</span>
+                      </p>
+                    )}
+                    {hasSyncWarning && sub.lastSyncError && (
+                      <p className="mt-1 flex items-start gap-1 text-[11px] text-[hsl(var(--warning))]">
+                        <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span className="break-all">{sub.lastSyncError}</span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:w-auto sm:justify-start">
-                    {sub.lastSyncAt && (
-                      <span className="mr-1 hidden text-[11px] text-muted-foreground lg:inline">
-                        {formatDate(sub.lastSyncAt)}
-                      </span>
-                    )}
                     {isRelay && sub.relayUrl && (
                       <Button
                         variant="ghost"
@@ -719,11 +881,11 @@ export default function SubscriptionsPage() {
 
       {/* 添加订阅对话框 */}
       <Dialog open={isAddOpen} onOpenChange={handleAddOpenChange}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>添加订阅</DialogTitle>
             <DialogDescription>
-              远程链接可手动同步到节点池，也可作为代理集（proxy-providers）由客户端定时自动拉取
+              远程链接可由服务端定时自动同步到节点池，也可作为代理集（proxy-providers）由客户端定时拉取
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-1">
@@ -811,6 +973,45 @@ export default function SubscriptionsPage() {
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium">
+                  <Checkbox
+                    checked={addTab === "url" && newSub.autoSync}
+                    disabled={addTab !== "url"}
+                    onCheckedChange={(checked) =>
+                      setNewSub((prev) => ({ ...prev, autoSync: checked === true }))
+                    }
+                  />
+                  <span>服务端自动同步到节点池</span>
+                </label>
+                {addTab === "url" && newSub.autoSync && (
+                  <Select
+                    value={newSub.syncInterval}
+                    onValueChange={(value) =>
+                      setNewSub((prev) => ({ ...prev, syncInterval: value }))
+                    }
+                  >
+                    <SelectTrigger className="h-7 w-28 text-[12px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {AUTO_SYNC_INTERVAL_PRESETS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          每 {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {addTab === "url"
+                  ? "开启后由后台定期拉取最新节点入库，节点变化时自动联动重生成引用配置与代理网关（与上方客户端 proxy-providers 刷新间隔相互独立）。"
+                  : "本地 YAML 导入无远程链接，不支持服务端自动同步。"}
+              </p>
             </div>
 
             <FetchProxyFields
@@ -903,11 +1104,11 @@ export default function SubscriptionsPage() {
           if (!open && !isSavingEdit && !isRotatingToken) setEditingSub(null)
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>编辑订阅</DialogTitle>
             <DialogDescription>
-              修改代理集模式、刷新间隔或筛选规则后，引用该订阅的配置将自动重生成
+              修改代理集模式、刷新间隔、自动同步或筛选规则后，引用该订阅的配置将自动重生成
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-1">
@@ -943,6 +1144,7 @@ export default function SubscriptionsPage() {
                     ...prev,
                     url: nextUrl,
                     proxyMode: nextUrl.trim() ? prev.proxyMode : "relay",
+                    autoSync: nextUrl.trim() ? prev.autoSync : false,
                   }))
                 }}
               />
@@ -976,6 +1178,65 @@ export default function SubscriptionsPage() {
                   className="h-8 font-mono text-[12px]"
                 />
               </div>
+            </div>
+
+            <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium">
+                  <Checkbox
+                    checked={Boolean(editForm.url.trim()) && editForm.autoSync}
+                    disabled={!editForm.url.trim()}
+                    onCheckedChange={(checked) =>
+                      setEditForm((prev) => ({ ...prev, autoSync: checked === true }))
+                    }
+                  />
+                  <span>服务端自动同步到节点池</span>
+                </label>
+                {editForm.url.trim() && editForm.autoSync && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {AUTO_SYNC_INTERVAL_PRESETS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          setEditForm((prev) => ({ ...prev, syncInterval: opt.value }))
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
+                          editForm.syncInterval === opt.value
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {editForm.url.trim() && editForm.autoSync ? (
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="edit-sub-sync-interval" className="shrink-0 text-[11px] text-muted-foreground">
+                    同步周期（秒）
+                  </Label>
+                  <Input
+                    id="edit-sub-sync-interval"
+                    value={editForm.syncInterval}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, syncInterval: e.target.value }))
+                    }
+                    className="h-7 w-28 font-mono text-[12px]"
+                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    300–604800 秒（与客户端刷新间隔独立）
+                  </span>
+                </div>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  {editForm.url.trim()
+                    ? "关闭后仅支持手动点击同步；开启后由服务端按周期拉取最新节点并联动重生成配置。"
+                    : "本地 YAML 导入无远程链接，不支持服务端自动同步。"}
+                </p>
+              )}
             </div>
 
             {(editForm.proxyMode === "relay" || !editForm.url.trim()) && editForm.relayUrl && (

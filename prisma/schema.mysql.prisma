@@ -69,11 +69,18 @@ model Subscription {
   namePrefix    String      @default("")
   filter        String      @default("") @db.VarChar(512)
   excludeFilter String      @default("") @db.VarChar(512)
+  autoSync       Boolean    @default(false)
+  syncInterval   Int        @default(21600)
+  lastSyncStatus String?    @db.VarChar(32)
+  lastSyncError  String?    @db.Text
+  nextSyncAt     DateTime?
   nodes         ProxyNode[]
   groups        Group[]
   lastSyncAt    DateTime?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
+
+  @@index([autoSync, enabled, nextSyncAt])
 }
 
 model Config {
