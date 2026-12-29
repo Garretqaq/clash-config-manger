@@ -66,6 +66,13 @@ import {
   toFetchProxyPayload,
   toFetchProxyValue,
 } from "@/components/subscription/FetchProxyFields"
+import { SubscriptionUrlsInput } from "@/components/subscription/SubscriptionUrlsInput"
+import {
+  MAX_SUBSCRIPTION_URLS,
+  hasSubscriptionUrls,
+  isValidHttpUrl,
+  parseSubscriptionUrls,
+} from "@/lib/subscription-urls"
 
 interface SubscriptionGroup {
   id: string
@@ -95,6 +102,38 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
     // 忽略非 JSON 错误体
   }
   return fallback
+}
+
+function validateUrlsBeforeSubmit(
+  rawUrls: string[]
+): { ok: true; urls: string[] } | { ok: false; title: string; description?: string } {
+  const lines = rawUrls
+    .flatMap((entry) => entry.split(/\r?\n/))
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!isValidHttpUrl(lines[i])) {
+      return {
+        ok: false,
+        title:
+          lines.length === 1
+            ? "订阅链接格式无效"
+            : `第 ${i + 1} 条订阅链接格式无效`,
+        description: "订阅链接必须为有效的 http 或 https URL",
+      }
+    }
+  }
+
+  const deduped = parseSubscriptionUrls(lines)
+  if (deduped.length > MAX_SUBSCRIPTION_URLS) {
+    return {
+      ok: false,
+      title: `单条订阅最多支持 ${MAX_SUBSCRIPTION_URLS} 个链接`,
+    }
+  }
+
+  return { ok: true, urls: deduped }
 }
 
 function formatIntervalLabel(seconds: number | undefined): string {
@@ -208,7 +247,7 @@ export default function SubscriptionsPage() {
   const [addTab, setAddTab] = useState("url")
   const [newSub, setNewSub] = useState({
     name: "",
-    url: "",
+    urls: [""],
     proxyMode: "direct" as "direct" | "relay",
     interval: String(DEFAULT_PROVIDER_INTERVAL),
     autoSync: true,
@@ -226,7 +265,7 @@ export default function SubscriptionsPage() {
   const [isRotatingToken, setIsRotatingToken] = useState(false)
   const [editForm, setEditForm] = useState({
     name: "",
-    url: "",
+    urls: [""],
     enabled: true,
     proxyMode: "direct" as "direct" | "relay",
     interval: String(DEFAULT_PROVIDER_INTERVAL),
@@ -297,7 +336,7 @@ export default function SubscriptionsPage() {
       setAddTab("url")
       setNewSub({
         name: "",
-        url: "",
+        urls: [""],
         proxyMode: "direct",
         interval: String(DEFAULT_PROVIDER_INTERVAL),
         autoSync: true,
@@ -315,7 +354,6 @@ export default function SubscriptionsPage() {
     if (isAdding) return
 
     const trimmedName = newSub.name.trim()
-    const trimmedUrl = newSub.url.trim()
     const trimmedYaml = yamlContent.trim()
 
     if (!trimmedName) {
@@ -323,9 +361,22 @@ export default function SubscriptionsPage() {
       return
     }
 
-    if (addTab === "url" && !trimmedUrl) {
-      showToast({ title: "请填写订阅链接", variant: "destructive" })
-      return
+    let cleanedUrls: string[] = []
+    if (addTab === "url") {
+      const checked = validateUrlsBeforeSubmit(newSub.urls)
+      if (!checked.ok) {
+        showToast({
+          title: checked.title,
+          description: checked.description,
+          variant: "destructive",
+        })
+        return
+      }
+      if (checked.urls.length === 0) {
+        showToast({ title: "请填写订阅链接", variant: "destructive" })
+        return
+      }
+      cleanedUrls = checked.urls
     }
 
     if (addTab === "yaml" && !trimmedYaml) {
@@ -383,7 +434,8 @@ export default function SubscriptionsPage() {
         fetchProxy: toFetchProxyPayload(newSub.fetchProxy),
       }
       if (addTab === "url") {
-        payload.url = trimmedUrl
+        payload.urls = cleanedUrls
+        payload.url = cleanedUrls.join("\n")
       } else {
         payload.yamlContent = trimmedYaml
       }
@@ -416,14 +468,15 @@ export default function SubscriptionsPage() {
   }
 
   const openEditDialog = (sub: SubscriptionWithGroups) => {
-    const hasUrl = Boolean(sub.url && sub.url.trim())
+    const parsedUrls = parseSubscriptionUrls(sub.urls ?? sub.url)
+    const hasUrl = parsedUrls.length > 0
     const effectiveMode: "direct" | "relay" =
       sub.proxyMode === "relay" || !hasUrl ? "relay" : "direct"
 
     setEditingSub(sub)
     setEditForm({
       name: sub.name,
-      url: sub.url,
+      urls: parsedUrls.length > 0 ? parsedUrls : [""],
       enabled: sub.enabled,
       proxyMode: effectiveMode,
       interval: String(sub.interval ?? DEFAULT_PROVIDER_INTERVAL),
@@ -441,12 +494,24 @@ export default function SubscriptionsPage() {
     if (!editingSub || isSavingEdit) return
 
     const trimmedName = editForm.name.trim()
-    const trimmedUrl = editForm.url.trim()
     if (!trimmedName) {
       showToast({ title: "订阅名称不能为空", variant: "destructive" })
       return
     }
-    if (editForm.proxyMode === "direct" && !trimmedUrl) {
+
+    const checkedUrls = validateUrlsBeforeSubmit(editForm.urls)
+    if (!checkedUrls.ok) {
+      showToast({
+        title: checkedUrls.title,
+        description: checkedUrls.description,
+        variant: "destructive",
+      })
+      return
+    }
+    const cleanedUrls = checkedUrls.urls
+    const hasUrl = cleanedUrls.length > 0
+
+    if (editForm.proxyMode === "direct" && !hasUrl) {
       showToast({ title: "直连模式必须填写远程订阅链接", variant: "destructive" })
       return
     }
@@ -459,7 +524,7 @@ export default function SubscriptionsPage() {
 
     const syncIntervalNum = Number(editForm.syncInterval.trim())
     if (
-      editForm.url.trim() &&
+      hasUrl &&
       (!Number.isInteger(syncIntervalNum) ||
         syncIntervalNum < MIN_AUTO_SYNC_INTERVAL ||
         syncIntervalNum > MAX_AUTO_SYNC_INTERVAL)
@@ -495,12 +560,13 @@ export default function SubscriptionsPage() {
         body: JSON.stringify({
           id: editingSub.id,
           name: trimmedName,
-          url: trimmedUrl,
+          url: cleanedUrls.join("\n"),
+          urls: cleanedUrls,
           enabled: editForm.enabled,
-          proxyMode: trimmedUrl ? editForm.proxyMode : "relay",
+          proxyMode: hasUrl ? editForm.proxyMode : "relay",
           interval: intervalNum,
-          autoSync: trimmedUrl && editForm.enabled ? editForm.autoSync : false,
-          ...(trimmedUrl ? { syncInterval: syncIntervalNum } : {}),
+          autoSync: hasUrl && editForm.enabled ? editForm.autoSync : false,
+          ...(hasUrl ? { syncInterval: syncIntervalNum } : {}),
           namePrefix: editForm.namePrefix,
           filter: editForm.filter.trim(),
           excludeFilter: editForm.excludeFilter.trim(),
@@ -738,7 +804,7 @@ export default function SubscriptionsPage() {
   }
 
   const enabledRemoteCount = subscriptions.filter(
-    (s) => s.enabled && Boolean(s.url && s.url.trim())
+    (s) => s.enabled && hasSubscriptionUrls(s.urls ?? s.url)
   ).length
 
   if (loading) {
@@ -792,7 +858,9 @@ export default function SubscriptionsPage() {
           {subscriptions.map((sub) => {
             const isSyncing = syncingIds.has(sub.id)
             const isExpanded = expandedSubs.has(sub.id)
-            const hasUrl = Boolean(sub.url && sub.url.trim())
+            const subUrls = parseSubscriptionUrls(sub.urls ?? sub.url)
+            const hasUrl = subUrls.length > 0
+            const isMultiUrl = subUrls.length > 1
             const isRelay = sub.proxyMode === "relay" || !hasUrl
             const isAutoSyncOn = hasUrl && Boolean(sub.autoSync)
             const isSyncFailed = sub.lastSyncStatus === "failed"
@@ -816,6 +884,9 @@ export default function SubscriptionsPage() {
                       <Badge variant="secondary">
                         {isRelay ? "中转" : "直连"} · {formatIntervalLabel(sub.interval)}
                       </Badge>
+                      {isMultiUrl && (
+                        <Badge variant="outline">{subUrls.length} 个链接</Badge>
+                      )}
                       {isAutoSyncOn && (
                         <Badge
                           variant={sub.enabled ? "outline" : "secondary"}
@@ -844,9 +915,11 @@ export default function SubscriptionsPage() {
                     </div>
                     <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                       {hasUrl
-                        ? sub.urlMasked
-                          ? `${sub.url}（机场链接已脱敏）`
-                          : sub.url
+                        ? isMultiUrl
+                          ? `${subUrls[0]} 等 ${subUrls.length} 个链接${sub.urlMasked ? "（机场链接已脱敏）" : ""}`
+                          : sub.urlMasked
+                            ? `${subUrls[0]}（机场链接已脱敏）`
+                            : subUrls[0]
                         : "本地 YAML 导入（通过本系统中转下发）"}
                     </p>
                     {(sub.lastSyncAt || (isAutoSyncOn && sub.enabled && sub.nextSyncAt)) && (
@@ -933,32 +1006,57 @@ export default function SubscriptionsPage() {
                   </div>
                 </div>
 
-                {/* 展开显示分组信息（空分组也给出明确提示） */}
+                {/* 展开显示多条订阅链接与分组信息（空分组也给出明确提示） */}
                 {isExpanded && (
-                  <div className="mt-4 pl-12">
-                    <p className="text-label">分组列表</p>
-                    {groupsCount > 0 ? (
-                      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {sub.groups!.map((group) => (
-                          <div
-                            key={group.id}
-                            className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5"
-                          >
-                            <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                            <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">
-                              {group.name}
-                            </span>
-                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                              {group._count?.nodes || 0}
-                            </span>
-                          </div>
-                        ))}
+                  <div className="mt-4 space-y-4 pl-12">
+                    {isMultiUrl && (
+                      <div>
+                        <p className="text-label">订阅链接（{subUrls.length}）</p>
+                        <div className="mt-2 space-y-1.5">
+                          {subUrls.map((itemUrl, idx) => (
+                            <div
+                              key={`${sub.id}-url-${idx}`}
+                              className="flex items-center gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5"
+                            >
+                              <span className="w-5 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {idx + 1}.
+                              </span>
+                              <span
+                                className="min-w-0 flex-1 break-all font-mono text-[11px] text-foreground"
+                                title={itemUrl}
+                              >
+                                {itemUrl}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    ) : (
-                      <p className="mt-1.5 text-[12px] text-muted-foreground">
-                        暂无节点池分组。配置页可直接将该订阅作为代理集拖入分组，或点上方「同步」拉取节点入库。
-                      </p>
                     )}
+                    <div>
+                      <p className="text-label">分组列表</p>
+                      {groupsCount > 0 ? (
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {sub.groups!.map((group) => (
+                            <div
+                              key={group.id}
+                              className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5"
+                            >
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                              <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">
+                                {group.name}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {group._count?.nodes || 0}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 text-[12px] text-muted-foreground">
+                          暂无节点池分组。配置页可直接将该订阅作为代理集拖入分组，或点上方「同步」拉取节点入库。
+                        </p>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1000,12 +1098,12 @@ export default function SubscriptionsPage() {
               </TabsList>
 
               <TabsContent value="url" className="space-y-1.5">
-                <Label htmlFor="sub-url">订阅链接</Label>
-                <Input
-                  id="sub-url"
-                  placeholder="https://…"
-                  value={newSub.url}
-                  onChange={(e) => setNewSub((prev) => ({ ...prev, url: e.target.value }))}
+                <SubscriptionUrlsInput
+                  idPrefix="add-sub"
+                  label="订阅链接"
+                  urls={newSub.urls}
+                  onChange={(nextUrls) => setNewSub((prev) => ({ ...prev, urls: nextUrls }))}
+                  disabled={isAdding}
                 />
               </TabsContent>
 
@@ -1193,30 +1291,29 @@ export default function SubscriptionsPage() {
               </label>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="edit-sub-url">订阅链接（本地导入可留空）</Label>
-              <Input
-                id="edit-sub-url"
-                placeholder="https://…"
-                value={editForm.url}
-                onChange={(e) => {
-                  const nextUrl = e.target.value
-                  setEditForm((prev) => ({
-                    ...prev,
-                    url: nextUrl,
-                    proxyMode: nextUrl.trim() ? prev.proxyMode : "relay",
-                    autoSync: nextUrl.trim() ? prev.autoSync : false,
-                  }))
-                }}
-              />
-            </div>
+            <SubscriptionUrlsInput
+              idPrefix="edit-sub"
+              label="订阅链接（本地导入可留空）"
+              urls={editForm.urls}
+              allowEmpty
+              disabled={isSavingEdit || isRotatingToken}
+              onChange={(nextUrls) => {
+                const hasNextUrl = hasSubscriptionUrls(nextUrls)
+                setEditForm((prev) => ({
+                  ...prev,
+                  urls: nextUrls,
+                  proxyMode: hasNextUrl ? prev.proxyMode : "relay",
+                  autoSync: hasNextUrl ? prev.autoSync : false,
+                }))
+              }}
+            />
 
             <div className="grid grid-cols-1 gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-[12px]">代理集下发模式</Label>
                 <Select
-                  value={editForm.url.trim() ? editForm.proxyMode : "relay"}
-                  disabled={!editForm.url.trim()}
+                  value={hasSubscriptionUrls(editForm.urls) ? editForm.proxyMode : "relay"}
+                  disabled={!hasSubscriptionUrls(editForm.urls)}
                   onValueChange={(value) =>
                     setEditForm((prev) => ({ ...prev, proxyMode: value as "direct" | "relay" }))
                   }
@@ -1243,7 +1340,7 @@ export default function SubscriptionsPage() {
 
             <AutoSyncFields
               idPrefix="edit-sub"
-              hasUrl={Boolean(editForm.url.trim())}
+              hasUrl={hasSubscriptionUrls(editForm.urls)}
               enabled={editForm.enabled}
               autoSync={editForm.autoSync}
               syncInterval={editForm.syncInterval}
@@ -1255,7 +1352,8 @@ export default function SubscriptionsPage() {
               }
             />
 
-            {(editForm.proxyMode === "relay" || !editForm.url.trim()) && editForm.relayUrl && (
+            {(editForm.proxyMode === "relay" || !hasSubscriptionUrls(editForm.urls)) &&
+              editForm.relayUrl && (
               <div className="space-y-1.5 rounded-md border bg-muted/25 p-3">
                 <Label className="text-[12px]">中转代理集链接（供客户端 proxy-providers 拉取）</Label>
                 <div className="flex flex-wrap items-center gap-1.5">

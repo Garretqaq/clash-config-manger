@@ -70,6 +70,7 @@ export interface Subscription {
   id: string
   name: string
   url: string
+  urls?: string[]
   urlMasked?: boolean
   enabled: boolean
   providerToken?: string | null

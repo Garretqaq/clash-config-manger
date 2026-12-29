@@ -3,6 +3,7 @@ import { ClashParser } from './clash-parser'
 import { applyProxyFiltersAndPrefix } from './clash-proxy-providers'
 import { safeParseJsonObject } from './config-build'
 import { parseFetchProxy, resolveFetchProxy } from './subscription-fetch-proxy'
+import { hasSubscriptionUrls, parseSubscriptionUrls } from './subscription-urls'
 import { regenerateConfigsReferencingTargets } from './subscription-sync'
 import { detachNodesFromChannels } from './proxy-runtime/store'
 import { reconcileProxyRuntime } from './proxy-runtime/manager'
@@ -139,7 +140,7 @@ async function recordSyncFailure(
   const nextSyncAt = computeNextSyncAt({
     autoSync: sub.autoSync,
     enabled: sub.enabled,
-    hasUrl: Boolean(sub.url.trim()),
+    hasUrl: hasSubscriptionUrls(sub.url),
     syncInterval: sub.syncInterval,
     now: new Date(),
   })
@@ -198,15 +199,66 @@ async function executeSubscriptionSync(
     }
   }
 
-  // 在事务外拉取并解析配置：优先从 URL 拉最新，纯粘贴订阅才回退到存储的 yamlContent
-  let config
+  // 在事务外拉取并解析配置：优先从 URL 列表拉最新，纯粘贴订阅才回退到存储的 yamlContent
+  const urls = parseSubscriptionUrls(subscription.url)
+  let proxies: ReturnType<typeof ClashParser.extractProxies> = []
   try {
-    if (subscription.url.trim()) {
-      config = await ClashParser.fetchFromUrl(subscription.url.trim(), {
+    if (urls.length === 1) {
+      const config = await ClashParser.fetchFromUrl(urls[0], {
         proxy: await resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
       })
+      proxies = ClashParser.extractProxies(config)
+    } else if (urls.length > 1) {
+      const fetchProxy = await resolveFetchProxy(parseFetchProxy(subscription.fetchProxy))
+      const results = await runWithConcurrency(urls, 3, async (targetUrl, idx) => {
+        try {
+          const cfg = await ClashParser.fetchFromUrl(targetUrl, { proxy: fetchProxy })
+          return {
+            ok: true as const,
+            index: idx,
+            proxies: ClashParser.extractProxies(cfg),
+          }
+        } catch (err) {
+          console.warn(
+            `${logPrefix} ${subscription.name}: 第 ${idx + 1} 个链接拉取失败:`,
+            err instanceof Error ? err.message : String(err)
+          )
+          return {
+            ok: false as const,
+            index: idx,
+            error: formatSyncErrorMessage(err),
+          }
+        }
+      })
+
+      const failures = results.filter(
+        (item): item is { ok: false; index: number; error: string } => !item.ok
+      )
+      if (failures.length > 0) {
+        const preview = failures
+          .slice(0, 2)
+          .map((item) => `第 ${item.index + 1} 个链接拉取失败：${item.error}`)
+          .join('；')
+        const summary =
+          failures.length > 2
+            ? `${preview}（共 ${failures.length}/${urls.length} 个链接失败），已保留原有节点`
+            : `${preview}，已保留原有节点`
+        return await failWithRecord(summary.slice(0, 300))
+      }
+
+      const counts: number[] = []
+      for (const item of results) {
+        if (item.ok) {
+          counts.push(item.proxies.length)
+          proxies.push(...item.proxies)
+        }
+      }
+      console.log(
+        `${logPrefix} ${subscription.name}: 合并 ${urls.length} 个链接（各链接节点数: ${counts.join('/')}，总计 ${proxies.length}）`
+      )
     } else if (subscription.yamlContent) {
-      config = ClashParser.parseContent(subscription.yamlContent)
+      const config = ClashParser.parseContent(subscription.yamlContent)
+      proxies = ClashParser.extractProxies(config)
     } else {
       return await failWithRecord('订阅没有可用的配置内容')
     }
@@ -218,7 +270,6 @@ async function executeSubscriptionSync(
     return await failWithRecord(formatSyncErrorMessage(err))
   }
 
-  const proxies = ClashParser.extractProxies(config)
   console.log(`${logPrefix} ${subscription.name}: 获取到 ${proxies.length} 个原始节点`)
 
   const validatedProxies = proxies.filter(ClashParser.validateProxy)
@@ -237,7 +288,7 @@ async function executeSubscriptionSync(
       filter: subscription.filter,
       excludeFilter: subscription.excludeFilter,
       namePrefix: subscription.namePrefix,
-      dedupeNames: false,
+      dedupeNames: urls.length > 1,
     }
   )
   if (normalizedProxies.length === 0) {
@@ -248,7 +299,7 @@ async function executeSubscriptionSync(
   const nextSyncAt = computeNextSyncAt({
     autoSync: subscription.autoSync,
     enabled: subscription.enabled,
-    hasUrl: Boolean(subscription.url.trim()),
+    hasUrl: urls.length > 0,
     syncInterval: subscription.syncInterval,
     now,
   })
@@ -619,7 +670,7 @@ export async function syncAllEnabledRemoteSubscriptions(
     orderBy: { createdAt: 'desc' },
   })
 
-  const targets = allSubscriptions.filter((sub) => sub.enabled && Boolean(sub.url.trim()))
+  const targets = allSubscriptions.filter((sub) => sub.enabled && hasSubscriptionUrls(sub.url))
   const skipped = allSubscriptions.length - targets.length
 
   if (targets.length === 0) {

@@ -6,6 +6,8 @@ import { ClashParser } from '@/lib/clash-parser'
 import { ClashGenerator } from '@/lib/clash-generator'
 import { applyProxyFiltersAndPrefix } from '@/lib/clash-proxy-providers'
 import { parseFetchProxy, resolveFetchProxy } from '@/lib/subscription-fetch-proxy'
+import { runWithConcurrency } from '@/lib/subscription-schedule-utils'
+import { parseSubscriptionUrls } from '@/lib/subscription-urls'
 import type { ClashProxyConfig } from '@/lib/types'
 
 export const runtime = 'nodejs'
@@ -153,12 +155,13 @@ export async function GET(
     let upstreamUserinfo: string | undefined
     let upstreamUpdateInterval: string | undefined
     let usedFallbackCache = false
+    let partialFailed = false
     let loadedFromDb = false
 
-    const trimmedUrl = subscription.url.trim()
-    if (trimmedUrl) {
+    const urls = parseSubscriptionUrls(subscription.url)
+    if (urls.length === 1) {
       try {
-        const fetched = await ClashParser.fetchFromUrlWithMeta(trimmedUrl, {
+        const fetched = await ClashParser.fetchFromUrlWithMeta(urls[0], {
           proxy: await resolveFetchProxy(parseFetchProxy(subscription.fetchProxy)),
         })
         upstreamUserinfo = sanitizeUserinfoHeader(fetched.subscriptionUserinfo)
@@ -173,6 +176,71 @@ export async function GET(
         }
       } catch (err) {
         console.error('中转拉取上游订阅失败，尝试回退数据库缓存:', err)
+      }
+
+      if (rawProxies.length === 0) {
+        const dbNodes = await loadNodesFromDb(subscription.id)
+        if (dbNodes.length > 0) {
+          rawProxies = dbNodes
+          usedFallbackCache = true
+          loadedFromDb = true
+        }
+      }
+    } else if (urls.length > 1) {
+      const fetchProxy = await resolveFetchProxy(parseFetchProxy(subscription.fetchProxy))
+      const results = await runWithConcurrency(urls, 3, async (targetUrl, idx) => {
+        try {
+          const fetched = await ClashParser.fetchFromUrlWithMeta(targetUrl, {
+            proxy: fetchProxy,
+          })
+          const validated = ClashParser.extractProxies(fetched.config).filter(
+            ClashParser.validateProxy
+          )
+          return {
+            ok: true as const,
+            userinfo: sanitizeUserinfoHeader(fetched.subscriptionUserinfo),
+            updateInterval: parsePositiveIntString(fetched.profileUpdateInterval),
+            proxies:
+              validated.length > 0
+                ? ClashGenerator.generateProxies(
+                    validated.map((proxy) => ClashParser.normalizeProxy(proxy))
+                  )
+                : [],
+          }
+        } catch (err) {
+          console.error(`中转拉取第 ${idx + 1} 个上游订阅失败:`, err)
+          return { ok: false as const }
+        }
+      })
+
+      let succeededCount = 0
+      let failedCount = 0
+      const userinfos: string[] = []
+      const updateIntervals: number[] = []
+
+      for (const item of results) {
+        if (item.ok) {
+          succeededCount += 1
+          if (item.proxies.length > 0) {
+            rawProxies.push(...item.proxies)
+          }
+          if (item.userinfo) {
+            userinfos.push(item.userinfo)
+          }
+          if (item.updateInterval) {
+            updateIntervals.push(Number(item.updateInterval))
+          }
+        } else {
+          failedCount += 1
+        }
+      }
+
+      partialFailed = failedCount > 0 && succeededCount > 0
+      if (userinfos.length === 1) {
+        upstreamUserinfo = userinfos[0]
+      }
+      if (updateIntervals.length > 0) {
+        upstreamUpdateInterval = String(Math.min(...updateIntervals))
       }
 
       if (rawProxies.length === 0) {
@@ -239,8 +307,8 @@ export async function GET(
       upstreamUpdateInterval ||
       String(Math.max(1, Math.round((subscription.interval || 3600) / 3600)))
 
-    // 只有非降级缓存才写入 60s 内存缓存，降级期间允许下次请求及时恢复
-    if (!usedFallbackCache) {
+    // 只有完全成功（非降级缓存、非部分失败）才写入 60s 内存缓存，以便下次请求及时恢复
+    if (!usedFallbackCache && !partialFailed) {
       setCacheEntry(cacheKey, {
         yamlText,
         subscriptionUserinfo: upstreamUserinfo,
@@ -259,6 +327,9 @@ export async function GET(
     }
     if (usedFallbackCache) {
       headers['X-Proxy-Provider-Fallback'] = 'db-cache'
+    }
+    if (partialFailed) {
+      headers['X-Proxy-Provider-Partial'] = 'true'
     }
 
     return new NextResponse(yamlText, { status: 200, headers })

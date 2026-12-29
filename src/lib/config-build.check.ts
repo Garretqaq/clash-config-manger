@@ -117,6 +117,23 @@ assert.deepStrictEqual(
   ),
   { Proxy: ['机场A', '机场B'] }
 )
+// 多链接直连订阅展开为多个 provider key（保序去重）
+assert.deepStrictEqual(
+  buildUseMapping(
+    {
+      Proxy: [
+        { type: 'subscription', id: 'subMulti' },
+        { type: 'subscription', id: 'subSingle' },
+        { type: 'subscription', id: 'subMulti' },
+      ],
+    },
+    new Map<string, string | string[]>([
+      ['subMulti', ['机场M-1', '机场M-2', '机场M-1']],
+      ['subSingle', '机场S'],
+    ])
+  ),
+  { Proxy: ['机场M-1', '机场M-2', '机场S'] }
+)
 
 // ---------- findConflictingProxyNames ----------
 assert.deepStrictEqual(

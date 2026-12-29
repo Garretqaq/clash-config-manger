@@ -129,10 +129,19 @@ const dueBase = {
   lastSyncAt: null as Date | null,
   nextSyncAt: null as Date | null,
 }
-// 禁用 / 关闭自动同步 / 空 URL 均不到期
+// 禁用 / 关闭自动同步 / 空 URL（含仅空白换行）均不到期
 assert.strictEqual(isSubscriptionDueForAutoSync({ ...dueBase, enabled: false }, baseNow), false)
 assert.strictEqual(isSubscriptionDueForAutoSync({ ...dueBase, autoSync: false }, baseNow), false)
 assert.strictEqual(isSubscriptionDueForAutoSync({ ...dueBase, url: '   ' }, baseNow), false)
+assert.strictEqual(isSubscriptionDueForAutoSync({ ...dueBase, url: '  \r\n  ' }, baseNow), false)
+// 多行 URL 合法到期
+assert.strictEqual(
+  isSubscriptionDueForAutoSync(
+    { ...dueBase, url: 'https://a.example/sub\nhttps://b.example/sub' },
+    baseNow
+  ),
+  true
+)
 // nextSyncAt 非空时以 nextSyncAt 为准
 assert.strictEqual(
   isSubscriptionDueForAutoSync(

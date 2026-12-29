@@ -1,6 +1,7 @@
 import yaml from 'js-yaml'
 import type { ClashConfig } from './types'
 import { maskUrlText } from './permissions'
+import { parseSubscriptionUrls } from './subscription-urls'
 
 export const PROXY_GROUP_TYPES = ['select', 'url-test', 'fallback', 'load-balance'] as const
 export type ProxyGroupType = (typeof PROXY_GROUP_TYPES)[number]
@@ -387,22 +388,58 @@ export function buildProxyProvidersMap(
 ): {
   proxyProviders: Record<string, object>
   providerKeyBySubId: Map<string, string>
+  providerKeysBySubId: Map<string, string[]>
 } {
   const proxyProviders: Record<string, object> = {}
   const providerKeyBySubId = new Map<string, string>()
+  const providerKeysBySubId = new Map<string, string[]>()
   const usedKeys = new Set<string>()
   const usedPaths = new Set<string>()
 
   const normalizedBaseUrl = options.baseUrl ? options.baseUrl.replace(/\/+$/, '') : ''
   const effectiveUa = options.userAgent?.trim() || DEFAULT_SUBSCRIPTION_UA
 
+  const allocateKey = (candidateBase: string, fallbackSuffix: string): string => {
+    let key = candidateBase
+    if (usedKeys.has(key)) {
+      key = `${candidateBase}-${fallbackSuffix}`
+      let counter = 2
+      while (usedKeys.has(key)) {
+        key = `${candidateBase}-${fallbackSuffix}-${counter}`
+        counter += 1
+      }
+    }
+    usedKeys.add(key)
+    return key
+  }
+
+  const allocatePathName = (key: string, subId: string): string => {
+    const basePathName = sanitizeProviderPathName(key, subId)
+    let pathName = basePathName
+    let pathCounter = 2
+    while (usedPaths.has(pathName)) {
+      pathName = `${basePathName}_${pathCounter}`
+      pathCounter += 1
+    }
+    usedPaths.add(pathName)
+    return pathName
+  }
+
   for (const sub of subs) {
     if (!sub.enabled) continue
 
+    const urls = parseSubscriptionUrls(sub.url)
+    const hasUrls = urls.length > 0
     const effectiveMode =
-      options.forceRelay || sub.proxyMode === 'relay' || !sub.url.trim() ? 'relay' : 'direct'
-    let url = ''
+      options.forceRelay || sub.proxyMode === 'relay' || !hasUrls ? 'relay' : 'direct'
+    const baseKey = sub.name.trim() || `sub-${sub.id.slice(-4)}`
+    const interval =
+      Number.isInteger(sub.interval) && sub.interval > 0
+        ? sub.interval
+        : DEFAULT_PROVIDER_INTERVAL
+
     if (effectiveMode === 'relay') {
+      let url = ''
       if (sub.relayUrl && sub.relayUrl.trim()) {
         url = sub.relayUrl.trim()
       } else if (sub.providerToken && sub.providerToken.trim()) {
@@ -413,45 +450,40 @@ export function buildProxyProvidersMap(
       } else {
         continue
       }
-    } else {
-      url = sub.url.trim()
-    }
 
-    const baseKey = sub.name.trim() || `sub-${sub.id.slice(-4)}`
-    let key = baseKey
-    if (usedKeys.has(key)) {
-      key = `${baseKey}-${sub.id.slice(-4)}`
-      let counter = 2
-      while (usedKeys.has(key)) {
-        key = `${baseKey}-${sub.id.slice(-4)}-${counter}`
-        counter += 1
+      const key = allocateKey(baseKey, sub.id.slice(-4))
+      const pathName = allocatePathName(key, sub.id)
+      proxyProviders[key] = {
+        type: 'http',
+        url,
+        interval,
+        path: `./proxy_providers/${pathName}.yaml`,
+        'health-check': {
+          enable: true,
+          url: DEFAULT_HEALTH_CHECK_URL,
+          interval: DEFAULT_HEALTH_CHECK_INTERVAL,
+        },
       }
-    }
-    usedKeys.add(key)
-
-    const basePathName = sanitizeProviderPathName(key, sub.id)
-    let pathName = basePathName
-    let pathCounter = 2
-    while (usedPaths.has(pathName)) {
-      pathName = `${basePathName}_${pathCounter}`
-      pathCounter += 1
-    }
-    usedPaths.add(pathName)
-
-    const interval =
-      Number.isInteger(sub.interval) && sub.interval > 0
-        ? sub.interval
-        : DEFAULT_PROVIDER_INTERVAL
-
-    const entry: Record<string, unknown> = {
-      type: 'http',
-      url,
-      interval,
-      path: `./proxy_providers/${pathName}.yaml`,
+      providerKeyBySubId.set(sub.id, key)
+      providerKeysBySubId.set(sub.id, [key])
+      continue
     }
 
-    if (effectiveMode === 'direct') {
-      entry.header = { 'User-Agent': [effectiveUa] }
+    const keys: string[] = []
+    const isMulti = urls.length > 1
+    for (let idx = 0; idx < urls.length; idx += 1) {
+      const targetUrl = urls[idx]
+      const keyBase = isMulti ? `${baseKey}-${idx + 1}` : baseKey
+      const key = allocateKey(keyBase, sub.id.slice(-4))
+      const pathName = allocatePathName(key, sub.id)
+
+      const entry: Record<string, unknown> = {
+        type: 'http',
+        url: targetUrl,
+        interval,
+        path: `./proxy_providers/${pathName}.yaml`,
+        header: { 'User-Agent': [effectiveUa] },
+      }
       if (sub.namePrefix.length > 0) {
         entry.override = { 'additional-prefix': sub.namePrefix }
       }
@@ -461,24 +493,28 @@ export function buildProxyProvidersMap(
       if (sub.excludeFilter.trim()) {
         entry['exclude-filter'] = sub.excludeFilter.trim()
       }
+      entry['health-check'] = {
+        enable: true,
+        url: DEFAULT_HEALTH_CHECK_URL,
+        interval: DEFAULT_HEALTH_CHECK_INTERVAL,
+      }
+
+      proxyProviders[key] = entry
+      keys.push(key)
     }
 
-    entry['health-check'] = {
-      enable: true,
-      url: DEFAULT_HEALTH_CHECK_URL,
-      interval: DEFAULT_HEALTH_CHECK_INTERVAL,
+    if (keys.length > 0) {
+      providerKeyBySubId.set(sub.id, keys[0])
+      providerKeysBySubId.set(sub.id, keys)
     }
-
-    proxyProviders[key] = entry
-    providerKeyBySubId.set(sub.id, key)
   }
 
-  return { proxyProviders, providerKeyBySubId }
+  return { proxyProviders, providerKeyBySubId, providerKeysBySubId }
 }
 
 /**
  * 将配置 YAML 的 proxy-providers 中暴露的直连机场 URL 替换为本系统中转链接（未匹配到的外部 URL 做掩码脱敏）。
- * 同时移除可能泄漏机场信息的原始 header/override/filter 等直连参数，保持中转语义一致。
+ * 多链接直连分片会合并回单个中转条目，并同步重写/去重 proxy-groups[].use 引用。
  */
 export function sanitizeProxyProvidersInYaml(
   content: string,
@@ -493,8 +529,8 @@ export function sanitizeProxyProvidersInYaml(
     }
 
     const normalizedBaseUrl = baseUrl ? baseUrl.replace(/\/+$/, '') : ''
-    const byUrl = new Map<string, string>()
-    const byName = new Map<string, string>()
+    const byUrl = new Map<string, { subId: string; relayUrl: string }>()
+    const byName = new Map<string, { subId: string; relayUrl: string }>()
 
     for (const sub of subscriptions) {
       const token = sub.providerToken?.trim()
@@ -502,31 +538,60 @@ export function sanitizeProxyProvidersInYaml(
       const relayUrl = normalizedBaseUrl
         ? `${normalizedBaseUrl}/api/proxy-provider/${token}`
         : `/api/proxy-provider/${token}`
-      if (sub.url.trim()) {
-        byUrl.set(sub.url.trim(), relayUrl)
+      const meta = { subId: sub.id, relayUrl }
+      for (const singleUrl of parseSubscriptionUrls(sub.url)) {
+        byUrl.set(singleUrl, meta)
       }
       if (sub.name.trim()) {
-        byName.set(sub.name.trim(), relayUrl)
+        byName.set(sub.name.trim(), meta)
       }
     }
 
     let changed = false
     const providers = parsed['proxy-providers'] as Record<string, unknown>
+    const keptKeyBySubId = new Map<string, string>()
+    const removedKeyRedirect = new Map<string, string>()
+
     for (const [key, rawEntry] of Object.entries(providers)) {
       if (!isPlainObject(rawEntry)) continue
       const rawUrl = typeof rawEntry.url === 'string' ? rawEntry.url.trim() : ''
       if (!rawUrl) continue
       if (rawUrl.includes('/api/proxy-provider/')) continue
 
-      const matchedRelay = byUrl.get(rawUrl) ?? byName.get(key.trim())
-      rawEntry.url = matchedRelay ?? maskUrlText(rawUrl)
-      if (matchedRelay) {
-        delete rawEntry.header
-        delete rawEntry.override
-        delete rawEntry.filter
-        delete rawEntry['exclude-filter']
+      const matched = byUrl.get(rawUrl) ?? byName.get(key.trim())
+      if (matched) {
+        const keptKey = keptKeyBySubId.get(matched.subId)
+        if (!keptKey) {
+          rawEntry.url = matched.relayUrl
+          delete rawEntry.header
+          delete rawEntry.override
+          delete rawEntry.filter
+          delete rawEntry['exclude-filter']
+          keptKeyBySubId.set(matched.subId, key)
+        } else {
+          delete providers[key]
+          removedKeyRedirect.set(key, keptKey)
+        }
+      } else {
+        rawEntry.url = maskUrlText(rawUrl)
       }
       changed = true
+    }
+
+    if (removedKeyRedirect.size > 0 && Array.isArray(parsed['proxy-groups'])) {
+      for (const rawGroup of parsed['proxy-groups']) {
+        if (!isPlainObject(rawGroup) || !Array.isArray(rawGroup.use)) continue
+        const nextUse: string[] = []
+        const seen = new Set<string>()
+        for (const item of rawGroup.use) {
+          if (typeof item !== 'string') continue
+          const mapped = removedKeyRedirect.get(item) ?? item
+          if (seen.has(mapped)) continue
+          seen.add(mapped)
+          nextUse.push(mapped)
+        }
+        rawGroup.use = nextUse
+      }
     }
 
     if (!changed) return content

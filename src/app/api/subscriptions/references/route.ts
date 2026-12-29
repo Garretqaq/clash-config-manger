@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { hasPermission, shouldMaskSubscriptionUrls } from '@/lib/permissions'
+import { parseSubscriptionUrls } from '@/lib/subscription-urls'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -73,6 +74,7 @@ export async function GET(request: NextRequest) {
             id: sub.id,
             name: sub.name,
             url: '',
+            urls: [],
             urlMasked: true,
             enabled: sub.enabled,
             providerToken: token,
@@ -93,6 +95,7 @@ export async function GET(request: NextRequest) {
           id: sub.id,
           name: sub.name,
           url: sub.url,
+          urls: parseSubscriptionUrls(sub.url),
           urlMasked: false,
           enabled: sub.enabled,
           providerToken: token,

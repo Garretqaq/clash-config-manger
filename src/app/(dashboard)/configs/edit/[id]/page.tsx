@@ -550,12 +550,12 @@ export default function EditConfigPage() {
         }))
 
       const origin = typeof window !== "undefined" ? window.location.origin : ""
-      const { proxyProviders, providerKeyBySubId } = buildProxyProvidersMap(referencedSubs, {
+      const { proxyProviders, providerKeysBySubId } = buildProxyProvidersMap(referencedSubs, {
         baseUrl: origin,
       })
 
       const nodeMappingNames = generateNodeMappingNames(nodeMapping)
-      const useMapping = generateUseMapping(nodeMapping, providerKeyBySubId)
+      const useMapping = generateUseMapping(nodeMapping, providerKeysBySubId)
 
       const preview = ClashGenerator.generate({
         template: templateContent,

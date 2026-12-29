@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { nanoid } from 'nanoid'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
-import { maskUrlText, shouldMaskSubscriptionUrls } from '@/lib/permissions'
+import { shouldMaskSubscriptionUrls } from '@/lib/permissions'
 import { getTrustedBaseUrl } from '@/lib/base-url'
 import { ClashParser } from '@/lib/clash-parser'
 import {
@@ -32,6 +32,12 @@ import {
   maskUrlsInText,
   validateAutoSyncOptions,
 } from '@/lib/subscription-schedule-utils'
+import {
+  hasSubscriptionUrls,
+  maskSubscriptionUrls,
+  parseSubscriptionUrls,
+  validateSubscriptionUrlsInput,
+} from '@/lib/subscription-urls'
 import { findConfigsReferencingTargets } from '@/lib/node-group-references'
 import { detachGroupFromChannels, detachNodesFromChannels } from '@/lib/proxy-runtime/store'
 import { reconcileProxyRuntime } from '@/lib/proxy-runtime/manager'
@@ -83,15 +89,6 @@ async function listSubscriptionGroupIds(subscriptionId: string): Promise<string[
     select: { id: true },
   })
   return groups.map((group) => group.id)
-}
-
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-  } catch {
-    return false
-  }
 }
 
 function buildRelayUrl(baseUrl: string, token: string): string {
@@ -260,10 +257,13 @@ export async function GET(request: NextRequest) {
       subscriptions.map(async (sub) => {
         const token = await ensureProviderToken(sub)
         const fetchProxyConfig = parseFetchProxy(sub.fetchProxy)
-        const hasUrl = Boolean(sub.url && sub.url.trim())
+        const parsedUrls = parseSubscriptionUrls(sub.url)
+        const maskedUrls =
+          maskUrls && parsedUrls.length > 0 ? maskSubscriptionUrls(parsedUrls) : parsedUrls
         return {
           ...sub,
-          url: maskUrls && hasUrl ? maskUrlText(sub.url) : sub.url,
+          url: maskedUrls.join('\n'),
+          urls: maskedUrls,
           lastSyncError:
             maskUrls && sub.lastSyncError ? maskUrlsInText(sub.lastSyncError) : sub.lastSyncError,
           ...(maskUrls ? { urlMasked: true, proxyMode: 'relay' } : {}),
@@ -295,13 +295,14 @@ export async function POST(request: NextRequest) {
     if (!parsedBody.ok) {
       return NextResponse.json({ error: '请求体 JSON 格式无效' }, { status: 400 })
     }
-    const { name, url, yamlContent } = parsedBody.data
+    const { name, url, urls, yamlContent } = parsedBody.data
 
     if (typeof name !== 'string' || !name.trim()) {
       return NextResponse.json({ error: '订阅名称不能为空' }, { status: 400 })
     }
-    if (url !== undefined && url !== null && typeof url !== 'string') {
-      return NextResponse.json({ error: '订阅链接格式无效' }, { status: 400 })
+    const urlsResult = validateSubscriptionUrlsInput({ url, urls })
+    if (!urlsResult.ok) {
+      return NextResponse.json({ error: urlsResult.error }, { status: 400 })
     }
     if (yamlContent !== undefined && yamlContent !== null && typeof yamlContent !== 'string') {
       return NextResponse.json({ error: 'YAML 内容格式无效' }, { status: 400 })
@@ -329,38 +330,35 @@ export async function POST(request: NextRequest) {
     }
 
     const trimmedName = name.trim()
-    const trimmedUrl = typeof url === 'string' ? url.trim() : ''
+    const serializedUrl = urlsResult.serialized
+    const hasUrl = urlsResult.urls.length > 0
     const hasYaml = typeof yamlContent === 'string' && yamlContent.trim() !== ''
 
-    if (!trimmedUrl && !hasYaml) {
+    if (!hasUrl && !hasYaml) {
       return NextResponse.json({ error: '请提供订阅链接或订阅内容' }, { status: 400 })
-    }
-
-    if (trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
-      return NextResponse.json({ error: '订阅链接必须为有效的 http 或 https URL' }, { status: 400 })
     }
 
     const autoSyncResult = validateAutoSyncOptions(parsedBody.data, {
       partial: false,
-      hasUrl: Boolean(trimmedUrl),
+      hasUrl,
     })
     if (!autoSyncResult.ok) {
       return NextResponse.json({ error: autoSyncResult.error }, { status: 400 })
     }
 
     // 纯 YAML 导入没有远程链接，强制使用中转模式；有链接时默认直连
-    const proxyMode = trimmedUrl ? (optsResult.value.proxyMode ?? 'direct') : 'relay'
+    const proxyMode = hasUrl ? (optsResult.value.proxyMode ?? 'direct') : 'relay'
     const interval = optsResult.value.interval ?? DEFAULT_PROVIDER_INTERVAL
     const namePrefix = optsResult.value.namePrefix ?? ''
     const filter = optsResult.value.filter ?? ''
     const excludeFilter = optsResult.value.excludeFilter ?? ''
     const fetchProxy = optsResult.value.fetchProxy ?? serializeFetchProxy(parseFetchProxy(null))
-    const autoSync = autoSyncResult.value.autoSync ?? Boolean(trimmedUrl)
+    const autoSync = autoSyncResult.value.autoSync ?? hasUrl
     const syncInterval = autoSyncResult.value.syncInterval ?? DEFAULT_AUTO_SYNC_INTERVAL
     const nextSyncAt = computeNextSyncAt({
       autoSync,
       enabled: true,
-      hasUrl: Boolean(trimmedUrl),
+      hasUrl,
       syncInterval,
     })
 
@@ -394,8 +392,8 @@ export async function POST(request: NextRequest) {
       const sub = await tx.subscription.create({
         data: {
           name: trimmedName,
-          url: trimmedUrl,
-          yamlContent: trimmedUrl ? null : (yamlContent as string) || null,
+          url: serializedUrl,
+          yamlContent: hasUrl ? null : (yamlContent as string) || null,
           providerToken: token,
           proxyMode,
           interval,
@@ -443,6 +441,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         ...subscription,
+        urls: urlsResult.urls,
         relayUrl: buildRelayUrl(baseUrl, token),
         nodeCount: normalizedProxies.length,
       },
@@ -538,18 +537,14 @@ export async function PUT(request: NextRequest) {
     }
 
     // 更新订阅基础信息与代理集参数
-    const { name, url, enabled } = body
+    const { name, url, urls, enabled } = body
 
     if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
       return NextResponse.json({ error: '订阅名称不能为空' }, { status: 400 })
     }
-    if (url !== undefined) {
-      if (typeof url !== 'string') {
-        return NextResponse.json({ error: '订阅链接格式无效' }, { status: 400 })
-      }
-      if (url.trim() && !isValidHttpUrl(url.trim())) {
-        return NextResponse.json({ error: '订阅链接必须为有效的 http 或 https URL' }, { status: 400 })
-      }
+    const urlsResult = validateSubscriptionUrlsInput({ url, urls })
+    if (!urlsResult.ok) {
+      return NextResponse.json({ error: urlsResult.error }, { status: 400 })
     }
     if (enabled !== undefined && typeof enabled !== 'boolean') {
       return NextResponse.json({ error: 'enabled 必须为布尔值' }, { status: 400 })
@@ -578,10 +573,11 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: '订阅不存在' }, { status: 404 })
     }
 
-    const nextUrl = typeof url === 'string' ? url.trim() : existing.url
+    const nextUrl = urlsResult.provided ? urlsResult.serialized : existing.url
+    const hasNextUrl = hasSubscriptionUrls(nextUrl)
     const autoSyncResult = validateAutoSyncOptions(body, {
       partial: true,
-      hasUrl: Boolean(nextUrl.trim()),
+      hasUrl: hasNextUrl,
     })
     if (!autoSyncResult.ok) {
       return NextResponse.json({ error: autoSyncResult.error }, { status: 400 })
@@ -589,7 +585,7 @@ export async function PUT(request: NextRequest) {
 
     const hasAnyField =
       name !== undefined ||
-      url !== undefined ||
+      urlsResult.provided ||
       enabled !== undefined ||
       Object.keys(optsResult.value).length > 0 ||
       Object.keys(autoSyncResult.value).length > 0
@@ -599,16 +595,16 @@ export async function PUT(request: NextRequest) {
     }
 
     const nextProxyMode = optsResult.value.proxyMode ?? existing.proxyMode
-    if (nextProxyMode === 'direct' && !nextUrl.trim()) {
+    if (nextProxyMode === 'direct' && !hasNextUrl) {
       return NextResponse.json({ error: '直连模式必须填写远程订阅链接' }, { status: 400 })
     }
 
     const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled
-    const nextAutoSync = nextUrl.trim()
+    const nextAutoSync = hasNextUrl
       ? (autoSyncResult.value.autoSync ?? existing.autoSync)
       : false
     const nextSyncInterval = autoSyncResult.value.syncInterval ?? existing.syncInterval
-    const scheduleEligible = nextAutoSync && nextEnabled && Boolean(nextUrl.trim())
+    const scheduleEligible = nextAutoSync && nextEnabled && hasNextUrl
     const shouldRecomputeNextSync =
       !existing.autoSync ||
       !existing.enabled ||
@@ -620,7 +616,7 @@ export async function PUT(request: NextRequest) {
         ? computeNextSyncAt({
             autoSync: nextAutoSync,
             enabled: nextEnabled,
-            hasUrl: Boolean(nextUrl.trim()),
+            hasUrl: hasNextUrl,
             syncInterval: nextSyncInterval,
           })
         : existing.nextSyncAt
@@ -648,7 +644,7 @@ export async function PUT(request: NextRequest) {
       where: { id: subId },
       data: {
         ...(typeof name === 'string' ? { name: name.trim() } : {}),
-        ...(typeof url === 'string' ? { url: nextUrl } : {}),
+        ...(urlsResult.provided ? { url: nextUrl } : {}),
         ...(typeof enabled === 'boolean' ? { enabled } : {}),
         ...(optsResult.value.proxyMode !== undefined ? { proxyMode: optsResult.value.proxyMode } : {}),
         ...(optsResult.value.interval !== undefined ? { interval: optsResult.value.interval } : {}),
@@ -680,6 +676,7 @@ export async function PUT(request: NextRequest) {
     await resyncProxyRuntime()
     return NextResponse.json({
       ...subscription,
+      urls: parseSubscriptionUrls(subscription.url),
       relayUrl: buildRelayUrl(baseUrl, nextToken),
       fetchProxy: toFetchProxyPayload(
         updatedFetchProxy,

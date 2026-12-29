@@ -345,4 +345,145 @@ proxy-providers:
   assert.ok(!sanitized.includes('User-Agent'))
 }
 
+// ---------- 多链接 buildProxyProvidersMap ----------
+{
+  const multiSubs: SubscriptionProviderInput[] = [
+    {
+      id: 'sub_multi_direct',
+      name: '多链机场',
+      url: 'https://m1.example/sub\nhttps://m2.example/sub\nhttps://m1.example/sub',
+      enabled: true,
+      providerToken: 'tok_multi_d',
+      proxyMode: 'direct',
+      interval: 3600,
+      namePrefix: '[M] ',
+      filter: '(?i)HK',
+      excludeFilter: '(?i)流量',
+    },
+    {
+      id: 'sub_multi_direct_dup',
+      name: '多链机场', // 同名消歧测试
+      url: 'https://d1.example/sub\nhttps://d2.example/sub',
+      enabled: true,
+      providerToken: 'tok_multi_d2',
+      proxyMode: 'direct',
+      interval: 7200,
+      namePrefix: '',
+      filter: '',
+      excludeFilter: '',
+    },
+    {
+      id: 'sub_multi_relay',
+      name: '多链中转',
+      url: 'https://r1.example/sub\nhttps://r2.example/sub',
+      enabled: true,
+      providerToken: 'tok_multi_r',
+      proxyMode: 'relay',
+      interval: 1800,
+      namePrefix: '[R] ',
+      filter: 'JP',
+      excludeFilter: '',
+    },
+  ]
+
+  const { proxyProviders, providerKeyBySubId, providerKeysBySubId } = buildProxyProvidersMap(
+    multiSubs,
+    { baseUrl: 'https://panel.example.com' }
+  )
+
+  const directKeys = providerKeysBySubId.get('sub_multi_direct')!
+  assert.deepStrictEqual(directKeys, ['多链机场-1', '多链机场-2'])
+  assert.strictEqual(providerKeyBySubId.get('sub_multi_direct'), '多链机场-1')
+
+  const d1 = proxyProviders['多链机场-1'] as Record<string, unknown>
+  const d2 = proxyProviders['多链机场-2'] as Record<string, unknown>
+  assert.strictEqual(d1.url, 'https://m1.example/sub')
+  assert.strictEqual(d2.url, 'https://m2.example/sub')
+  assert.deepStrictEqual(d1.override, { 'additional-prefix': '[M] ' })
+  assert.deepStrictEqual(d2.override, { 'additional-prefix': '[M] ' })
+  assert.strictEqual(d1.filter, '(?i)HK')
+  assert.strictEqual(d2['exclude-filter'], '(?i)流量')
+  assert.notStrictEqual(d1.path, d2.path)
+
+  const dupKeys = providerKeysBySubId.get('sub_multi_direct_dup')!
+  assert.strictEqual(dupKeys.length, 2)
+  assert.ok(!directKeys.includes(dupKeys[0]))
+  assert.ok(!directKeys.includes(dupKeys[1]))
+
+  // 多链接中转模式合并为单个条目
+  assert.deepStrictEqual(providerKeysBySubId.get('sub_multi_relay'), ['多链中转'])
+  assert.strictEqual(providerKeyBySubId.get('sub_multi_relay'), '多链中转')
+  const relayEntry = proxyProviders['多链中转'] as Record<string, unknown>
+  assert.strictEqual(relayEntry.url, 'https://panel.example.com/api/proxy-provider/tok_multi_r')
+  assert.strictEqual(relayEntry.override, undefined)
+  assert.strictEqual(relayEntry.filter, undefined)
+
+  // forceRelay 强制将多链接直连合并为单个中转条目
+  const forcedMulti = buildProxyProvidersMap([multiSubs[0]], {
+    baseUrl: 'https://panel.example.com',
+    forceRelay: true,
+  })
+  assert.deepStrictEqual(forcedMulti.providerKeysBySubId.get('sub_multi_direct'), ['多链机场'])
+  assert.strictEqual(
+    (forcedMulti.proxyProviders['多链机场'] as Record<string, unknown>).url,
+    'https://panel.example.com/api/proxy-provider/tok_multi_d'
+  )
+}
+
+// ---------- 多链接 sanitizeProxyProvidersInYaml 合并并重写 proxy-groups.use ----------
+{
+  const rawMultiYaml = `
+proxy-providers:
+  机场M-1:
+    type: http
+    url: https://m1.secret.example/sub?k=111
+    interval: 3600
+    header:
+      User-Agent:
+        - clash-verge/v2.0.3
+  机场M-2:
+    type: http
+    url: https://m2.secret.example/sub?k=222
+    interval: 3600
+    override:
+      additional-prefix: "[M] "
+  其他机场:
+    type: http
+    url: https://other.secret.example/sub?k=333
+    interval: 3600
+proxy-groups:
+  - name: Proxy
+    type: select
+    use:
+      - 机场M-1
+      - 机场M-2
+      - 其他机场
+      - 机场M-2
+`
+  const sanitized = sanitizeProxyProvidersInYaml(
+    rawMultiYaml,
+    [
+      {
+        id: 'sub_m',
+        name: '机场M',
+        url: 'https://m1.secret.example/sub?k=111\nhttps://m2.secret.example/sub?k=222',
+        providerToken: 'tok_sub_m',
+      },
+    ],
+    'https://panel.example.com'
+  )
+  const doc = yaml.load(sanitized) as {
+    'proxy-providers': Record<string, Record<string, unknown>>
+    'proxy-groups': Array<{ name: string; use: string[] }>
+  }
+  assert.strictEqual(
+    doc['proxy-providers']['机场M-1'].url,
+    'https://panel.example.com/api/proxy-provider/tok_sub_m'
+  )
+  assert.strictEqual(doc['proxy-providers']['机场M-1'].header, undefined)
+  assert.strictEqual(doc['proxy-providers']['机场M-2'], undefined)
+  assert.ok(!String(doc['proxy-providers']['其他机场'].url).includes('333'))
+  assert.deepStrictEqual(doc['proxy-groups'][0].use, ['机场M-1', '其他机场'])
+}
+
 console.log('clash-proxy-providers.check.ts 全部通过')

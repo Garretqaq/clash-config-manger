@@ -1,4 +1,5 @@
 import { maskUrlText } from './permissions'
+import { hasSubscriptionUrls } from './subscription-urls'
 
 export const DEFAULT_AUTO_SYNC_INTERVAL = 21600 // 6 小时
 export const MIN_AUTO_SYNC_INTERVAL = 300 // 5 分钟
@@ -115,7 +116,7 @@ export function isSubscriptionDueForAutoSync(
   },
   now: Date = new Date()
 ): boolean {
-  if (!sub.enabled || !sub.autoSync || !sub.url.trim()) {
+  if (!sub.enabled || !sub.autoSync || !hasSubscriptionUrls(sub.url)) {
     return false
   }
   if (sub.nextSyncAt) {

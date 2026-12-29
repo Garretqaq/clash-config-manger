@@ -774,7 +774,7 @@ export function convertToSaveFormat(
 // ============== 生成分组 use 映射（供预览和 YAML 生成） ==============
 export function generateUseMapping(
   nodeMapping: Record<string, NodeMappingValue[]>,
-  providerKeyBySubId: Map<string, string>
+  providerKeysBySubId: Map<string, string | string[]>
 ): Record<string, string[]> {
   const result: Record<string, string[]> = {}
 
@@ -783,10 +783,14 @@ export function generateUseMapping(
     const seen = new Set<string>()
     for (const item of items) {
       if (!isSubscriptionProviderMount(item)) continue
-      const key = providerKeyBySubId.get(item.id)
-      if (!key || seen.has(key)) continue
-      seen.add(key)
-      keys.push(key)
+      const entry = providerKeysBySubId.get(item.id)
+      if (!entry) continue
+      const list = Array.isArray(entry) ? entry : [entry]
+      for (const key of list) {
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        keys.push(key)
+      }
     }
     result[groupName] = keys
   }

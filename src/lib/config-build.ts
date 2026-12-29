@@ -26,6 +26,7 @@ import {
 import { validateDns, type DnsConfig } from './clash-dns'
 import { serializeGeneral, validateGeneral, type GeneralConfig } from './clash-general'
 import { parsePermissions, shouldMaskSubscriptionUrls } from './permissions'
+import { hasSubscriptionUrls } from './subscription-urls'
 import type { NodeMappingItem } from './types'
 
 export { findConflictingProxyNames, findDuplicateProxyNames }
@@ -213,11 +214,11 @@ export function buildNodeNameMapping(
 }
 
 /**
- * 按 nodeMapping 与 providerKeyBySubId 计算每个 proxy-group 的 use 列表（保序去重）
+ * 按 nodeMapping 与 providerKeysBySubId 计算每个 proxy-group 的 use 列表（保序去重）
  */
 export function buildUseMapping(
   nodeMapping: Record<string, NodeMappingItem[]>,
-  providerKeyBySubId: Map<string, string>
+  providerKeysBySubId: Map<string, string | string[]>
 ): Record<string, string[]> {
   const result: Record<string, string[]> = {}
 
@@ -227,10 +228,14 @@ export function buildUseMapping(
 
     for (const item of items) {
       if (!isSubscriptionRef(item)) continue
-      const key = providerKeyBySubId.get(item.id)
-      if (!key || seen.has(key)) continue
-      seen.add(key)
-      keys.push(key)
+      const entry = providerKeysBySubId.get(item.id)
+      if (!entry) continue
+      const list = Array.isArray(entry) ? entry : [entry]
+      for (const key of list) {
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        keys.push(key)
+      }
     }
 
     result[groupName] = keys
@@ -342,7 +347,8 @@ export async function resolveProxies(
   // 为处于中转模式、强制脱敏中转（或无 URL）且缺少 providerToken 的订阅懒生成令牌并落库
   const subscriptions = await Promise.all(
     subscriptionsRaw.map(async (sub) => {
-      const needsRelay = Boolean(options.forceRelay) || sub.proxyMode === 'relay' || !sub.url.trim()
+      const needsRelay =
+        Boolean(options.forceRelay) || sub.proxyMode === 'relay' || !hasSubscriptionUrls(sub.url)
       if (needsRelay && !sub.providerToken) {
         const nextToken = nanoid(32)
         await prisma.subscription.update({
@@ -366,7 +372,7 @@ export async function resolveProxies(
       ? resolveEffectiveBaseUrl(options.baseUrl, options.existingContent)
       : ''
 
-  const { proxyProviders, providerKeyBySubId } = buildProxyProvidersMap(
+  const { proxyProviders, providerKeysBySubId } = buildProxyProvidersMap(
     orderedSubscriptions,
     {
       baseUrl: effectiveBaseUrl,
@@ -409,7 +415,7 @@ export async function resolveProxies(
 
   const nodeNames = new Map(nodes.map((node) => [node.id, node.name]))
   const nodeNameMapping = buildNodeNameMapping(nodeMapping, nodeNames, nodeGroupSnapshots)
-  const useMapping = buildUseMapping(nodeMapping, providerKeyBySubId)
+  const useMapping = buildUseMapping(nodeMapping, providerKeysBySubId)
   const duplicateProxyNames = await describeDuplicateProxyNames(nodes, proxies, nodeGroupSnapshots)
 
   return { proxies, nodeNameMapping, useMapping, proxyProviders, duplicateProxyNames }
